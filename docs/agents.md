@@ -92,8 +92,12 @@ type, and the open cards that need a person: labelled `decision` or waiting for
 confirmation). These come from the built-in message, or from the variables
 listed under "The first message" in a custom template. A worker, and an agent
 not registered for the project, gets none of it. The pin, its Edit link and the
-controls to pin and unpin are in the "Coordinator notes" box on the project
-page; the role is a field of the agent form.
+controls to pin and unpin are under **Project settings › Coordinator notes**;
+the role is **Sort** in the agent team's window, under Overview.
+
+On the pages an agent is an **agent team**, and everything in the table above is
+in its window (**Settings › Teams**). The old addresses `/agents`, `/agents/{id}`
+and `/agents/{id}/contexts...` lead there.
 
 A registered agent is **restricted**: its key can use only the projects in
 `projects`, cannot create projects, cannot read the consumers or webhook
@@ -109,7 +113,7 @@ writes a file that points the program at Aurora's MCP endpoint with the run's
 key, and adds `--mcp-config <that file>` itself:
 
 To edit files, use Aurora's tools and commit without asking, `args` are these,
-one per line (the form's defaults for a new agent):
+one per line (the defaults of a new agent team):
 
 ```text
 -p
@@ -150,13 +154,13 @@ the whole first message in place of the built-in one, so the program gets the
 card only if your text includes it, for example with `{{issue.key}}`,
 `{{issue.title}}` and `{{issue.description}}` (see "The first message").
 
-#### Claude Code settings in the agent form
+#### Claude Code settings in the team window
 
-When the command is named `claude`, the create and edit forms offer settings
-instead of a plain argument box. They only write `args`: the API and the stored
-data are the same as for any other program, which keeps the plain box. The form
-shows the resulting command line. The flags were checked against the `--help` of
-version 2.1.337.
+When the command is named `claude`, the team window offers settings instead of a
+plain argument box (under Rights, Base session and Engine). They only write
+`args`: the API and the stored data are the same as for any other program, which
+keeps the plain box. Engine, under **More**, shows the resulting command line.
+The flags were checked against the `--help` of version 2.1.337.
 
 | Setting | Arguments | New agent |
 |---|---|---|
@@ -184,13 +188,13 @@ their arguments: tick the setting (or add the two patterns) to let them commit.
   `args` untouched. Changing one rewrites `args` in the order above, which also
   adds the fixed flags if they were missing.
 - **Keep one session** sets the default context `main`; clearing it removes the
-  default context, but context rules still apply. The session grows with every
+  default context, but context rules (set through the API) still apply. The session grows with every
   run, so each run costs more. A run of a context starts in the context's
   folder, so the form also passes the working copy as `{workdir}`. An agent that
   gets contexts only from rules, or was given its default context outside the
   form, needs `--add-dir {workdir}` too: add `{workdir}` under Extra folders.
 - **Instructions** that are not empty replace the built-in first message; the
-  form says so. Preview the message on the agent's page.
+  form says so. Preview the message in the team window, under Instructions.
 
 Not run on the reference machine: it needs the `claude` program and a model
 account, and a run costs money. Check the arguments against the program's own
@@ -200,8 +204,8 @@ account, and a run costs money. Check the arguments against the program's own
 
 An agent can run on another machine, a **worker** (for example your PC while
 the server is on a NAS). Setting up the worker program is described in
-[workers.md](workers.md). To place an agent there (owner only; the agent form
-does not show these fields yet):
+[workers.md](workers.md). To place an agent there (owner only), set **Runs on**
+and **Tool a worker must have** in the team window under Engine, or:
 
 ```bash
 curl -s -X PATCH -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
@@ -605,11 +609,24 @@ run of the card takes over that state.
 
 ## Project contexts
 
-Open **Project settings** in the project to create a context such as UI or
-Packaging (`/p/{key}/settings/contexts`).
-Write the project instructions and link the agents that should use them. The
-link can override model and effort for supported commands. Leave those fields
-blank to inherit the agent's settings.
+A **project context** (also called an area) is a part of one project, such as UI
+or Packaging: instructions, folders and a path limit. On the pages it is what a
+team holds in a project:
+
+- **Settings › Teams**, the team's window, **Projects**: add a project to the
+  team, then edit that project's instructions, folders and path limit, approve
+  instructions the team wrote, read earlier versions, or remove the project.
+- **Project settings › Teams** (`/p/{key}/settings/teams`): who holds what, the
+  areas no team holds (give one to a team, or archive it) and the shared paths.
+
+There is no separate contexts page. The old addresses
+`/p/{key}/settings/contexts...`, `/p/{key}/contexts` and `/p/{key}/areas` lead to
+Project settings › Teams; the address of one context leads the owner to the
+window of the team that holds it.
+
+A context's name, its one-line `owns`, the agents linked to it and their model
+and effort, and restoring an archived context are set through the API only
+([api.md](api.md#get-apiv1projectskeycontexts)).
 
 Choose a **Context** when creating or editing an issue. The assignee picker
 shows which agents will use that context. You can still select another agent
@@ -638,7 +655,7 @@ were added to it.
 
 With **Limit changes to these paths** on, a run in the context reads everything
 but may change only the context's paths and the project's **shared paths**
-(edited by the owner on the same page). The switch is on for a new context and
+(edited by the owner under Project settings › Teams). The switch is on for a new context and
 off for contexts that existed before it. The task's own areas do not extend the
 limit. The run keeps the limit it was created with, and its first message
 states it.
@@ -663,11 +680,10 @@ unassigned, and blocks the task that asked. That task shows what it waits on;
 once the blockers are completed or canceled it says it can be started. Nothing
 starts it by itself.
 
-Use **Import legacy contexts** on the project tab to copy approved instructions
-from an agent context. Review the suggested issue tags and select the ones to
-apply. Link agents after importing. Old sessions and run history stay attached
-to their original records. After the first project context is created, runs
-in that project use the issue tag and agent link to select a context. A context
+`POST /api/v1/projects/{key}/contexts/import` copies approved instructions
+from an agent context into a project context. Old sessions and run history stay
+attached to their original records. After the first project context is created,
+runs in that project use the issue tag and agent link to select a context. A context
 that only lists paths, with no instructions or linked agents, does not switch
 this on.
 
@@ -738,6 +754,9 @@ Editing or disabling the original later does not change its copies. Runs already
 queued stay with the original. An agent with copies cannot be deleted.
 
 ## Legacy agent contexts
+
+These have no pages: they are made and changed through the REST API and the MCP
+tools. Past runs keep the context's name, and **Runs** can be filtered by team.
 
 A context keeps an agent program's own session (its working memory) from one
 run to the next. Aurora stores the name, the instructions and an opaque

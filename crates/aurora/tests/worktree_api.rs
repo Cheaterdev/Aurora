@@ -1525,7 +1525,7 @@ async fn named_areas_hold_a_run_and_the_run_page_offers_run_anyway_to_people_onl
         map["areas"],
         json!([{"name": "@store", "prefixes": ["src"]}])
     );
-    let listed = server.page("/p/AA/settings/contexts", &server.owner).await;
+    let listed = server.page("/p/AA/settings/teams", &server.owner).await;
     assert!(listed.body.contains("Store"), "{}", listed.body);
 
     // A name the map lacks is refused for an issue; a known one expands.

@@ -16,7 +16,7 @@ use aurora_store::rusqlite::Connection;
 use aurora_store::{
     Rejection, Store, StoreError, documents, now_millis, project_contexts, webhooks,
 };
-use axum::extract::{Path, RawQuery, State};
+use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{Redirect, Response};
 use axum::{Extension, Form};
@@ -34,7 +34,6 @@ pub(super) struct Shell {
     pub columns: usize,
     pub types: usize,
     pub labels: usize,
-    pub contexts: usize,
     /// The teams that hold an area here.
     pub teams: usize,
     pub approvers: usize,
@@ -102,14 +101,12 @@ fn shell(conn: &Connection, actor: &Principal, key: &str) -> Result<Shell, Store
     } else {
         Some(webhooks::list(conn, actor, key)?.len())
     };
-    let areas = project_contexts::list(conn, key)?;
     Ok(Shell {
         owner: actor.is_owner(),
         columns: projects::list_columns(conn, key)?.len(),
         types: projects::list_issue_types(conn, key)?.len(),
         labels: projects::list_labels(conn, key)?.len(),
-        contexts: areas.len(),
-        teams: super::project_teams::count(&areas),
+        teams: super::project_teams::count(&project_contexts::list(conn, key)?),
         approvers: ideas::list_approvers(conn, key)?.len(),
         webhooks,
         project,
@@ -286,12 +283,6 @@ pub(super) async fn approvers(
     Path(key): Path<String>,
 ) -> PageResult {
     section(store, actor, headers, key, Some("approvers".to_string())).await
-}
-
-/// The addresses contexts had before: `/p/{key}/contexts`, `/p/{key}/areas`.
-pub(super) async fn contexts_moved(Path(key): Path<String>, RawQuery(query): RawQuery) -> Redirect {
-    let query = query.map(|query| format!("?{query}")).unwrap_or_default();
-    Redirect::to(&format!("/p/{key}/settings/contexts{query}"))
 }
 
 #[derive(Deserialize)]

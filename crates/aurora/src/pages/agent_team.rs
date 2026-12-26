@@ -383,18 +383,6 @@ fn rights(agent: &Agent) -> Markup {
     }
 }
 
-fn session(data: &AgentData) -> Markup {
-    let agent = &data.agent;
-    html! {
-        (claude_form::session(agent, data.default_context.as_deref()))
-        div {
-            a.btn data-variant="outline" data-size="sm" href={ "/agents/" (agent.id) "/contexts" } {
-                "Legacy contexts"
-            }
-        }
-    }
-}
-
 fn engine(agent: &Agent) -> Markup {
     let private = agent.private.as_ref();
     let claude = private.is_some_and(|p| crate::runner::is_claude(&p.command));
@@ -707,7 +695,8 @@ pub(super) fn window(shown: &Shown<'_>) -> Markup {
                 (section(OVERVIEW, "Overview", "Who it is and what it is for.", open, overview(shown)))
                 (section(INSTRUCTIONS, "Instructions", "Told to every run of the team, in every project.", open, instructions(data)))
                 (section(RIGHTS, "Rights", "What it may do.", open, rights(agent)))
-                (section(SESSION, "Base session", "What a card's runs start from.", open, session(data)))
+                (section(SESSION, "Base session", "What a card's runs start from.", open,
+                    claude_form::session(agent, data.default_context.as_deref())))
                 (section(ENGINE, "Engine", "Which program does the work.", open, engine(agent)))
             }
             (team_areas::sections(shown.page, shown.team, shown.projects, open, None))

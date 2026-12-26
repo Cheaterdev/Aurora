@@ -2551,14 +2551,6 @@
     if (event.target.id === 'project-key') { event.target.value = event.target.value.toUpperCase(); }
   });
 
-  document.addEventListener('change', function (event) {
-    var picker = event.target.closest('[data-context-agent-picker]');
-    if (!picker) { return; }
-    $$('[data-context-agent-option]', picker.closest('.context-add-agent')).forEach(function (choice) {
-      choice.hidden = choice.dataset.contextAgentOption !== picker.value;
-    });
-  });
-
   // ---- issue page ----
 
   function issuePath() {
@@ -3751,39 +3743,6 @@
 
   window.addEventListener('pagehide', function () { if (source) { source.close(); source = null; } });
 
-  // ---- agent contexts: the instructions preview ----
-
-  function startContextPreview() {
-    var box = $('#ctx-instructions');
-    var preview = $('#ctx-preview');
-    if (page !== 'contexts' || !box || !preview) { return; }
-    var count = $('#ctx-counter [data-count]');
-    var name = $('#ctx-name');
-    var timer = null;
-    var latest = 0;
-    function refresh() {
-      var ticket = ++latest;
-      var form = new URLSearchParams();
-      form.set('name', name ? name.value : '');
-      form.set('instructions', box.value);
-      fetch(box.dataset.previewUrl, {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: { 'X-Requested-With': 'aurora' },
-        body: form
-      }).then(function (res) { return res.ok ? res.text() : null; }).then(function (text) {
-        if (text !== null && ticket === latest) { preview.textContent = text; }
-      }, function () {});
-    }
-    function changed() {
-      if (count) { count.textContent = String(Array.from(box.value).length); }
-      clearTimeout(timer);
-      timer = setTimeout(refresh, 250);
-    }
-    box.addEventListener('input', changed);
-    if (name) { name.addEventListener('input', changed); }
-  }
-
   // ---- server-rendered forms ----
 
   // These forms post and reload without the script. With it, a second submit
@@ -4332,14 +4291,6 @@
     return settingsSaved();
   }
 
-  function contextSaved(context) {
-    settingsDirty(false);
-    settingsChanged = true;
-    toast('Saved');
-    return loadSettings('/p/' + encodeURIComponent($('#project-window').dataset.project) +
-      '/settings/contexts/' + context.id, 'replace');
-  }
-
   Object.assign(formHandlers, {
     'project-general': function (form) {
       return api('PATCH', settingsPath(''), {
@@ -4391,34 +4342,6 @@
     },
     'shared-paths': function (form) {
       return api('PUT', settingsPath('/shared-paths'), { paths: pathLines(form.elements.paths) }).then(formSaved);
-    },
-    'project-context': function (form, submitter) {
-      var id = form.dataset.contextId;
-      var fields = form.elements;
-      var asked = submitter && submitter.value;
-      return api(id ? 'PUT' : 'POST', settingsPath('/contexts' + (id ? '/' + id : '')), {
-        name: fields.name.value,
-        owns: fields.owns.value,
-        instructions: fields.instructions.value,
-        archived: asked === 'archive' || (asked !== 'restore' && form.hasAttribute('data-archived')),
-        paths: pathLines(fields.paths),
-        limit_paths: fields.limit_paths.checked
-      }).then(contextSaved);
-    },
-    'project-context-link': function (form) {
-      var fields = form.elements;
-      return api('PUT', settingsPath('/contexts/' + form.dataset.contextId + '/agents/' + form.dataset.agentId), {
-        model: fields.model ? fields.model.value : null,
-        effort: fields.effort ? fields.effort.value : null,
-        unlink: false
-      }).then(function () { return settingsSaved(); });
-    },
-    'project-context-import': function (form) {
-      return api('POST', settingsPath('/contexts/import'), {
-        source_id: Number(form.dataset.sourceId),
-        name: form.elements.name.value,
-        issues: $$('input[name="issue"]:checked', form).map(function (item) { return Number(item.value); })
-      }).then(contextSaved);
     }
   });
 
@@ -4497,10 +4420,6 @@
       askSettingsDelete(button);
     } else if (action === 'move-column') {
       moveColumn(button.closest('li'), Number(button.dataset.step));
-    } else if (action === 'unlink-context-agent') {
-      api('PUT', settingsPath('/contexts/' + button.dataset.contextId + '/agents/' + button.dataset.agentId),
-        { model: null, effort: null, unlink: true }).then(function () { return settingsSaved('Unlinked'); },
-        function (err) { toast(err.message, 'error'); });
     }
   });
 
@@ -6443,7 +6362,6 @@
   startDependencies();
   startWorkflowEditor();
   startWorkflowSetup();
-  startContextPreview();
   colorize(document);
   localizeTimes(document);
   $$('[data-field]').forEach(remember);

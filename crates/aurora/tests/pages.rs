@@ -2895,7 +2895,7 @@ async fn project_settings_are_one_window_with_the_sections_a_person_may_use() {
         ("columns", false),
         ("types", false),
         ("labels", false),
-        ("contexts", false),
+        ("teams", false),
         ("notes", true),
         ("repository", true),
         ("integration", true),
@@ -2921,7 +2921,7 @@ async fn project_settings_are_one_window_with_the_sections_a_person_may_use() {
         let current = format!("href=\"{path}\" aria-current=\"page\"");
         assert!(alone.body.contains(&current), "{path}");
     }
-    for nothing in ["nope", "contexts/99"] {
+    for nothing in ["nope", "teams/99"] {
         let path = format!("/p/WEB/settings/{nothing}");
         assert_eq!(get(server.addr, &path, Some(&cookie)).await.status, 404);
     }
@@ -3112,7 +3112,7 @@ async fn every_signed_in_page_has_the_rail_and_the_stylesheet_fits_it_to_a_phone
         "/p/WEB/cycles",
         "/p/WEB/documents",
         "/p/WEB/graph",
-        "/p/WEB/settings/contexts",
+        "/p/WEB/settings/teams",
         "/p/WEB/workflows",
         "/p/WEB/settings/webhooks",
     ] {
@@ -3242,7 +3242,7 @@ async fn the_sidebar_and_top_bar_keep_every_link_with_a_name_and_an_icon() {
 }
 
 #[tokio::test]
-async fn the_view_of_one_project_context_offers_the_agents_to_link() {
+async fn the_old_context_addresses_lead_to_the_teams() {
     let server = Server::start().await;
     let cookie = server.owner_cookie().await;
     seed(&server, &cookie).await;
@@ -3265,35 +3265,65 @@ async fn the_view_of_one_project_context_offers_the_agents_to_link() {
         )
         .await;
     assert_eq!(status, 201);
-    let agent_id = agent["id"].as_i64().unwrap();
-
-    for old in ["/p/WEB/contexts?setup=1", "/p/WEB/areas"] {
+    let (agent_id, team) = (
+        agent["id"].as_i64().unwrap(),
+        agent["user_id"].as_i64().unwrap(),
+    );
+    let section = "/p/WEB/settings/teams".to_string();
+    let leads = async |old: &str, to: &str| {
         let moved = get(server.addr, old, Some(&cookie)).await;
         assert_eq!(moved.status, 303, "{old}");
-        let query = old
-            .split_once('?')
-            .map_or(String::new(), |(_, q)| format!("?{q}"));
-        assert_eq!(
-            moved.header("location").unwrap(),
-            format!("/p/WEB/settings/contexts{query}")
-        );
+        assert_eq!(moved.header("location"), Some(to), "{old}");
+    };
+
+    for old in [
+        "/p/WEB/contexts",
+        "/p/WEB/areas",
+        "/p/WEB/settings/contexts",
+        "/p/WEB/settings/contexts/new",
+        "/p/WEB/settings/contexts/999",
+        // An area no team holds is in the section itself.
+        &format!("/p/WEB/settings/contexts/{context_id}"),
+    ] {
+        leads(old, &section).await;
     }
 
-    let old = format!("/p/WEB/settings/contexts?setup={context_id}&tab=agents");
-    let moved = get(server.addr, &old, Some(&cookie)).await;
-    let path = format!("/p/WEB/settings/contexts/{context_id}");
-    assert_eq!(moved.header("location"), Some(path.as_str()));
-    let response = get(server.addr, &path, Some(&cookie)).await;
-    assert_eq!(response.status, 200);
-    let body = response.body;
-    assert!(body.contains("Check the layout."));
-    assert!(body.contains("id=\"context-owns\" name=\"owns\""));
-    let dialog = body
-        .split_once("<dialog class=\"dialog\" id=\"context-link-new\"")
-        .unwrap()
-        .1;
-    assert!(dialog.contains("data-context-agent-picker"));
-    assert!(dialog.contains(&format!("data-context-agent-option=\"{agent_id}\"")));
+    let (status, given) = server
+        .api(
+            &cookie,
+            "POST",
+            "/projects/WEB/contexts",
+            json!({"name": "Held"}),
+        )
+        .await;
+    assert_eq!(status, 201);
+    let held = given["id"].as_i64().unwrap();
+    server
+        .store
+        .write(move |tx| {
+            tx.execute(
+                "UPDATE project_context SET team_user_id = ?1 WHERE id = ?2",
+                [team, held],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let window =
+        format!("/settings/teams?team={team}&section=area-{held}#team-window-{team}/area-{held}");
+    leads(&format!("/p/WEB/settings/contexts/{held}"), &window).await;
+    leads(
+        &format!("/p/WEB/settings/contexts?setup={held}&tab=agents"),
+        &window,
+    )
+    .await;
+
+    let team_page = format!("/settings/teams?team={team}");
+    for old in ["", "/7", "/7/confirm/reset"] {
+        leads(&format!("/agents/{agent_id}/contexts{old}"), &team_page).await;
+    }
+    let unknown = get(server.addr, "/p/NONE/settings/contexts", Some(&cookie)).await;
+    assert_eq!(unknown.status, 404);
     server.shutdown().await;
 }
 

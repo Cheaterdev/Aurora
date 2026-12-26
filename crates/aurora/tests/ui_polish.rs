@@ -436,7 +436,7 @@ async fn every_list_page_with_no_data_says_what_is_missing_and_where_to_start() 
         ("/p/WEB/initiatives", "No initiatives yet."),
         ("/p/WEB/documents", "No documents yet."),
         ("/p/WEB/settings/webhooks", "No webhooks yet"),
-        ("/p/WEB/settings/contexts", "No contexts yet"),
+        ("/p/WEB/settings/teams", "No team holds anything here"),
         ("/p/WEB/settings/labels", "No labels yet"),
         ("/search?q=nothing", "Nothing found"),
     ] {
@@ -470,17 +470,12 @@ async fn every_list_page_with_no_data_says_what_is_missing_and_where_to_start() 
 }
 
 #[tokio::test]
-async fn an_issue_without_runs_comments_or_links_says_so_and_a_new_agent_has_no_contexts() {
+async fn an_issue_without_runs_comments_or_links_says_so() {
     let (server, number) = full().await;
     let issue = server.page(&format!("/p/WEB/{number}")).await;
     assert_eq!(issue.status, 200);
     assert!(issue.body.contains("No runs yet."));
     assert!(issue.body.contains("No comments yet."));
-    let (_, agents) = server.api("GET", "/agents", Value::Null).await;
-    let id = agents.as_array().unwrap()[0]["id"].as_i64().unwrap();
-    let contexts = server.page(&format!("/agents/{id}/contexts")).await;
-    assert_eq!(contexts.status, 200);
-    assert!(contexts.body.contains("No contexts yet"));
     server.shutdown().await;
 }
 
@@ -488,7 +483,6 @@ async fn an_issue_without_runs_comments_or_links_says_so_and_a_new_agent_has_no_
 
 async fn main_paths(server: &Server, number: i64) -> Vec<String> {
     let (_, agents) = server.api("GET", "/agents", Value::Null).await;
-    let agent = agents.as_array().unwrap()[0]["id"].as_i64().unwrap();
     let team = agents.as_array().unwrap()[0]["user_id"].as_i64().unwrap();
     vec![
         "/?list=1".to_string(),
@@ -497,7 +491,6 @@ async fn main_paths(server: &Server, number: i64) -> Vec<String> {
         "/dashboards".to_string(),
         "/settings/teams".to_string(),
         format!("/settings/teams?team={team}"),
-        format!("/agents/{agent}/contexts"),
         "/settings/workers".to_string(),
         "/settings/network".to_string(),
         "/settings/access".to_string(),
@@ -512,8 +505,7 @@ async fn main_paths(server: &Server, number: i64) -> Vec<String> {
         "/p/WEB/settings/columns".to_string(),
         "/p/WEB/settings/types".to_string(),
         "/p/WEB/settings/labels".to_string(),
-        "/p/WEB/settings/contexts".to_string(),
-        "/p/WEB/settings/contexts/new".to_string(),
+        "/p/WEB/settings/teams".to_string(),
         "/p/WEB/settings/notes".to_string(),
         "/p/WEB/settings/repository".to_string(),
         "/p/WEB/settings/integration".to_string(),

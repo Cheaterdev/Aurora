@@ -66,7 +66,7 @@ const GLOBAL: [Entry; 7] = [
         name: "Settings",
         path: "/settings",
         icon: ICON_SETTINGS,
-        pages: &["settings", "contexts", "workers"],
+        pages: &["settings", "workers"],
     },
 ];
 

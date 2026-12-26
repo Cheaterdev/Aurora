@@ -24,7 +24,6 @@ mod blocks;
 mod changes_view;
 mod claude_form;
 mod contexts;
-mod contexts_view;
 mod cycles;
 mod dashboard_view;
 mod dashboards;
@@ -47,7 +46,6 @@ mod mcp_allow;
 mod mcp_check;
 mod mcp_setup;
 mod notifications;
-mod project_contexts;
 mod project_settings;
 mod project_settings_view;
 mod project_teams;
@@ -147,13 +145,9 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
         .route("/agents", get(|| async { Redirect::to("/settings/teams") }))
         .route("/agents/{id}", get(agent_page))
         .route("/agents/claude-args", post(claude_form::compose))
-        .route("/agents/{id}/contexts", get(contexts::list_page))
-        .route("/agents/{id}/contexts/preview", post(contexts::preview))
-        .route("/agents/{id}/contexts/{context}", get(contexts::edit_page))
-        .route(
-            "/agents/{id}/contexts/{context}/confirm/{action}",
-            get(contexts::confirm_page),
-        )
+        // The agent context pages are gone; old addresses lead to the team.
+        .route("/agents/{id}/contexts", get(agent_page))
+        .route("/agents/{id}/contexts/{*rest}", get(agent_page))
         .route("/p/{key}", get(board_page))
         .route("/p/{key}/board", get(board_fragment))
         .route("/p/{key}/initiatives", get(initiatives_page))
@@ -182,14 +176,14 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
             get(project_settings::approvers),
         )
         .route("/p/{key}/settings/teams", get(project_teams::page))
-        .route("/p/{key}/settings/contexts", get(project_contexts::page))
-        .route("/p/{key}/settings/contexts/new", get(project_contexts::new))
+        // The project contexts window is gone too.
+        .route("/p/{key}/settings/contexts", get(project_teams::moved))
         .route(
-            "/p/{key}/settings/contexts/{id}",
-            get(project_contexts::one),
+            "/p/{key}/settings/contexts/{*rest}",
+            get(project_teams::moved),
         )
-        .route("/p/{key}/areas", get(project_settings::contexts_moved))
-        .route("/p/{key}/contexts", get(project_settings::contexts_moved))
+        .route("/p/{key}/areas", get(project_teams::moved))
+        .route("/p/{key}/contexts", get(project_teams::moved))
         .route("/p/{key}/automations", get(automations::page))
         .route("/p/{key}/settings/webhooks", get(webhooks::page))
         .route("/p/{key}/settings/webhooks/new", get(webhooks::new_page))
@@ -402,17 +396,6 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
         .route(
             "/settings/teams/copies/{run}/remove",
             post(teams::remove_copy),
-        )
-        .route("/agents/{id}/contexts", post(contexts::create))
-        .route("/agents/{id}/context-rules", post(contexts::save_rules))
-        .route("/agents/{id}/contexts/{context}/save", post(contexts::save))
-        .route(
-            "/agents/{id}/contexts/{context}/approve",
-            post(contexts::approve),
-        )
-        .route(
-            "/agents/{id}/contexts/{context}/{action}",
-            post(contexts::confirmed),
         )
         .layer(middleware::from_fn_with_state(
             store.clone(),
@@ -917,11 +900,17 @@ fn no_store(mut response: Response) -> Response {
     response
 }
 
-/// The address an agent's page had; its team's window took its place.
+#[derive(Deserialize)]
+struct AgentAddress {
+    id: i64,
+}
+
+/// The addresses an agent's page and context pages had; its team's window took
+/// their place.
 async fn agent_page(
     State(store): State<Store>,
     Extension(principal): Extension<Principal>,
-    Path(id): Path<i64>,
+    Path(AgentAddress { id }): Path<AgentAddress>,
 ) -> PageResult {
     let agent = store
         .read(move |c| aurora_store::agents::get_agent(c, &principal, id))

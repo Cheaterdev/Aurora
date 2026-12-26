@@ -3057,42 +3057,12 @@ mark {
 
 @layer app {
 
-/* Agent contexts */
 .table-wrap {
   overflow-x: auto;
   margin: 0 0 var(--gap);
 }
 
-.ctx-table {
-  border-collapse: collapse;
-  width: 100%;
-  min-width: 640px;
-  font-size: var(--text-small);
-}
-
-.ctx-table th,
-.ctx-table td {
-  text-align: left;
-  vertical-align: top;
-  padding: 6px 8px;
-  border-bottom: 1px solid var(--border);
-}
-
-.ctx-table td input,
-.ctx-table td select {
-  min-width: 90px;
-}
-
-.ctx-table td input[type="checkbox"] {
-  min-width: 0;
-  width: auto;
-}
-
-.ctx-table td input[type="number"] {
-  min-width: 60px;
-  width: 70px;
-}
-
+/* The text of an area's instructions. */
 .ctx-preview {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -3104,58 +3074,6 @@ mark {
   max-height: 24rem;
   overflow: auto;
   font-family: var(--font-mono);
-  font-size: var(--text-small);
-}
-
-.context-usage {
-  margin-top: var(--space-2);
-  font-size: var(--text-small);
-}
-
-.context-usage summary,
-.context-settings summary {
-  cursor: pointer;
-}
-
-.context-settings summary {
-  font-weight: 600;
-}
-
-.context-settings > .context-form {
-  display: grid;
-  gap: var(--space-3);
-}
-
-.contexts-page > .item-group,
-.contexts-page > .empty {
-  margin-bottom: var(--space-4);
-}
-
-.context-editor-columns {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  align-items: start;
-  gap: var(--space-4);
-}
-
-.context-form .field :is(.input, .textarea) {
-  width: 100%;
-}
-
-.context-editor-columns .ctx-preview {
-  min-height: 12rem;
-}
-
-@media (max-width: 700px) {
-  .context-editor-columns {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-.label-like {
-  display: block;
-  margin-bottom: 4px;
-  font-weight: 600;
   font-size: var(--text-small);
 }
 
@@ -3449,26 +3367,9 @@ ul.wf-problems {
   padding: 0;
 }
 
-.ctx-table th {
-  color: var(--muted-foreground);
-  font-weight: 400;
-}
-
-.ctx-table tbody tr:last-child > td {
-  border-bottom: 0;
-}
-
 .page fieldset:not(.checks) {
   margin: 0 0 var(--gap);
   padding: var(--space-3) var(--space-4);
-}
-
-/* Larger parts of a context page. */
-.page > .context-form,
-.contexts-page > .context-settings {
-  padding: var(--space-3) var(--space-4);
-  margin: 0 0 var(--space-4);
-  min-width: 0;
 }
 
 /* The workflow editor takes the width of the window: canvas and fields. */
@@ -4484,7 +4385,7 @@ dialog:is(#new-issue, .dash-how, #team-templates) {
   --dialog-width: 640px;
 }
 
-dialog:is(.wf-json, :has(> .context-form)) {
+dialog.wf-json {
   --dialog-width: 760px;
 }
 
@@ -5525,10 +5426,6 @@ dialog.dialog > :is(form, div) > button[data-action="close-dialog"] {
   align-items: center;
   gap: 10px;
   font-weight: 400;
-}
-
-.context-editor-columns .textarea {
-  min-height: 12rem;
 }
 
 .claude-more summary {
@@ -11958,7 +11855,6 @@ button.window-back {
 .rows-labels > li { grid-template-columns: 14px minmax(0, 1fr) auto 32px; }
 .rows-contexts > li { grid-template-columns: 36px minmax(0, 1fr) auto auto 20px; }
 .rows-hooks > li { grid-template-columns: 36px minmax(0, 1fr) auto auto 20px; }
-.rows-agents > li { grid-template-columns: 36px minmax(0, 1fr) auto auto 32px; }
 .rows-people > li { grid-template-columns: 32px minmax(0, 1fr) auto; }
 
 .rows-people > li > div {
@@ -12581,34 +12477,6 @@ fieldset[data-compact][data-all] .check-list {
   font-size: 1.125rem;
 }
 
-.link-form,
-.context-add-agent {
-  display: grid;
-  gap: var(--space-3);
-  margin: 0;
-}
-
-.link-form footer {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-}
-
-.link-form fieldset {
-  margin: 0;
-  padding: 0;
-  border: 0;
-}
-
-.context-source {
-  display: grid;
-  gap: var(--space-2);
-}
-
-.context-source summary {
-  cursor: pointer;
-}
-
 @media (max-width: 760px) {
   dialog.window,
   dialog.window:is([data-size="small"], [data-size="large"]) {
@@ -12715,7 +12583,6 @@ fieldset[data-compact][data-all] .check-list {
   .rows-columns > li { grid-template-columns: 18px 10px minmax(0, 1fr) auto 32px; }
   .rows-contexts > li { grid-template-columns: 36px minmax(0, 1fr) 20px; }
   .rows-hooks > li { grid-template-columns: 36px minmax(0, 1fr) auto 20px; }
-  .rows-agents > li { grid-template-columns: 36px minmax(0, 1fr) 32px; }
 
   .window .add-row {
     flex-wrap: wrap;

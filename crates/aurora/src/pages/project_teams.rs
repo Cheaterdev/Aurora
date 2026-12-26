@@ -6,9 +6,9 @@ use aurora_store::auth::Principal;
 use aurora_store::project_contexts::{self, ProjectContext};
 use aurora_store::teams::{self, Duty, Team, TeamSort};
 use aurora_store::{Store, StoreError, now_millis, projects, team_areas, write_limit};
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::response::Redirect;
+use axum::response::{IntoResponse, Redirect};
 use axum::{Extension, Form};
 use maud::{Markup, html};
 use serde::Deserialize;
@@ -120,12 +120,54 @@ fn icon(team: &Team) -> &'static str {
 }
 
 /// The team's window, at `section` of it.
-fn window_address(team: &Team, section: &str) -> String {
+fn window_address(team: i64, section: &str) -> String {
     format!(
-        "/settings/teams?team={}&section={section}#{}/{section}",
-        team.user_id,
-        super::teams::window_id(team.user_id)
+        "/settings/teams?team={team}&section={section}#{}/{section}",
+        super::teams::window_id(team)
     )
+}
+
+#[derive(Deserialize)]
+pub(super) struct OldAddress {
+    key: String,
+    /// What followed `settings/contexts/`: `new` or a context's id.
+    rest: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct OldQuery {
+    setup: Option<i64>,
+}
+
+/// The addresses of the contexts that are gone. One context leads the owner to
+/// the window of the team that holds it, everything else to this section.
+pub(super) async fn moved(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path(address): Path<OldAddress>,
+    Query(query): Query<OldQuery>,
+) -> PageResult {
+    let key = address.key.clone();
+    let asked = address
+        .rest
+        .and_then(|rest| rest.parse::<i64>().ok())
+        .or(query.setup);
+    let held = store
+        .read(move |conn| {
+            let areas = project_contexts::list(conn, &key)?;
+            Ok(asked.filter(|_| actor.is_owner()).and_then(|id| {
+                areas
+                    .iter()
+                    .find(|area| area.id == id && !area.archived)
+                    .and_then(|area| Some((area.team_user_id?, id)))
+            }))
+        })
+        .await?;
+    let to = match held {
+        Some((team, area)) => window_address(team, &format!("area-{area}")),
+        None => format!("/p/{}/settings/teams", address.key),
+    };
+    Ok(Redirect::to(&to).into_response())
 }
 
 fn path_badges(paths: &[&String]) -> Markup {
@@ -191,7 +233,7 @@ fn body(key: &str, section: &Section) -> Markup {
                         (listing::tile(listing::hue(team.user_id), icon(team)))
                         div {
                             span.row-name {
-                                a.row-link href=(window_address(team, &format!("area-{}", areas[0].id))) {
+                                a.row-link href=(window_address(team.user_id, &format!("area-{}", areas[0].id))) {
                                     (team.name)
                                 }
                                 @if areas.iter().any(|area| area.pending_version.is_some()) {
@@ -214,7 +256,7 @@ fn body(key: &str, section: &Section) -> Markup {
                 div.window-badges {
                     @for team in &section.roles {
                         a.badge data-variant="outline"
-                            href=(window_address(team, "projects")) { (team.name) }
+                            href=(window_address(team.user_id, "projects")) { (team.name) }
                     }
                 }
             }))

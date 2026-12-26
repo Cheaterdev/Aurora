@@ -24,7 +24,6 @@ mod comments_api;
 mod completion_api;
 mod completion_crash;
 mod containment;
-mod context_pages;
 mod context_resume_api;
 mod contexts_api;
 mod contrast;

@@ -81,13 +81,6 @@ pub struct SuggestedIssue {
     pub title: String,
 }
 
-pub struct LegacySource {
-    pub id: i64,
-    pub name: String,
-    pub agent_name: String,
-    pub suggestions: Vec<SuggestedIssue>,
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LegacyImport {
@@ -107,41 +100,6 @@ fn require_manager(actor: &Principal) -> Result<(), StoreError> {
     } else {
         Err(Rejection::Forbidden("managing project contexts requires the owner".into()).into())
     }
-}
-
-pub fn legacy_sources(
-    conn: &Connection,
-    project: &str,
-    actor: &Principal,
-) -> Result<Vec<LegacySource>, StoreError> {
-    require_manager(actor)?;
-    let project = get_project(conn, project)?;
-    let mut stmt = conn.prepare(
-        "SELECT c.id, c.name, a.id, u.name, a.context_mode FROM agent_context c
-         JOIN agent a ON a.id = c.agent_id JOIN user u ON u.id = a.user_id
-         JOIN agent_project ap ON ap.agent_id = a.id WHERE ap.project_id = ?1
-         AND c.project_owned = 0 AND c.status = 'active' ORDER BY u.name, c.name",
-    )?;
-    let rows = stmt.query_map([project.id], |row| {
-        Ok((
-            row.get(0)?,
-            row.get::<_, String>(1)?,
-            row.get(2)?,
-            row.get(3)?,
-            row.get::<_, String>(4)?,
-        ))
-    })?;
-    rows.map(|row| {
-        let (id, name, agent, agent_name, mode) = row?;
-        let suggestions = contexts::suggested_tags(conn, project.id, agent, &mode, &name)?;
-        Ok(LegacySource {
-            id,
-            name,
-            agent_name,
-            suggestions,
-        })
-    })
-    .collect()
 }
 
 pub fn import_legacy(
@@ -339,20 +297,6 @@ pub(crate) fn set_owner(
         "project_context.owner_changed",
         &json!({"from": current, "to": team}),
     )
-}
-
-pub fn linked_to_agent(
-    conn: &Connection,
-    agent: i64,
-) -> Result<Vec<(String, i64, String)>, StoreError> {
-    let mut stmt = conn.prepare(
-        "SELECT p.key, c.id, c.name FROM project_context_agent l
-         JOIN project_context c ON c.id = l.context_id JOIN project p ON p.id = c.project_id
-         WHERE l.agent_id = ?1 AND l.active = 1 AND c.archived = 0 ORDER BY p.key, c.name",
-    )?;
-    Ok(stmt
-        .query_map([agent], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
-        .collect::<Result<_, _>>()?)
 }
 
 pub(crate) fn check_tag(conn: &Connection, project: i64, context: i64) -> Result<(), StoreError> {

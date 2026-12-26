@@ -516,17 +516,14 @@ async fn teams_and_workers_are_tabs_and_their_old_addresses_lead_there() {
         "{}",
         old.head
     );
-    for path in [team.clone(), format!("/agents/{id}/contexts")] {
-        let page = server.get(&path, &owner).await;
-        assert_eq!(page.status, 200, "{path}: {}", page.body);
-        assert!(
-            page.body
-                .contains("href=\"/settings/teams\" aria-current=\"page\">Teams</a>"),
-            "{path}"
-        );
-        assert!(page.body.contains("id=\"settings-tab-heading\""), "{path}");
-        assert!(!page.body.contains("href=\"/agents\""), "{path}");
-    }
+    let page = server.get(&team, &owner).await;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert!(
+        page.body
+            .contains("href=\"/settings/teams\" aria-current=\"page\">Teams</a>")
+    );
+    assert!(page.body.contains("id=\"settings-tab-heading\""));
+    assert!(!page.body.contains("href=\"/agents\""));
 
     // A member opens Teams and is never offered Workers, which stays the owner's.
     let member = server.member().await;

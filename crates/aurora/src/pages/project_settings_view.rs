@@ -1,6 +1,6 @@
 //! Markup of the project settings window (see `project_settings.rs`): the
 //! frame with the list of sections, the parts every section is made of, and
-//! the sections that are only a form or a list. Contexts and webhooks have
+//! the sections that are only a form or a list. Teams and webhooks have
 //! files of their own.
 
 use aurora_store::ideas::Approver;
@@ -45,12 +45,7 @@ fn groups(shell: &Shell) -> Vec<(&'static str, Vec<Entry>)> {
         icon,
         count,
     };
-    let mut agents = vec![entry(
-        "contexts",
-        "Contexts",
-        listing::ICON_BRAIN,
-        Some(shell.contexts),
-    )];
+    let mut agents = Vec::new();
     let mut code = Vec::new();
     if shell.owner {
         agents.push(entry("notes", "Coordinator notes", ICON_PIN, None));

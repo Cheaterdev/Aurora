@@ -273,7 +273,7 @@ async fn the_page_creates_shows_the_secret_once_and_switches_webhooks() {
     );
     let new = server.page("/p/WEB/settings/webhooks/new").await;
     assert!(new.body.contains("name=\"url\""));
-    assert!(empty.body.contains("href=\"/p/WEB/settings/contexts\""));
+    assert!(empty.body.contains("href=\"/p/WEB/settings/teams\""));
     assert!(
         !empty.body.contains("href=\"/p/WEB/webhooks\""),
         "no menu entry"

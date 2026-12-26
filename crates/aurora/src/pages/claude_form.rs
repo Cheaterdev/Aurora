@@ -124,7 +124,7 @@ pub fn session(agent: &Agent, default_context: Option<&str>) -> Markup {
                 }
                 "The session grows with every run, and each run costs more. Such a run "
                 "starts in the context's folder, so changing these settings also passes "
-                "the working copy as an extra folder. Context rules still apply."
+                "the working copy as an extra folder. Context rules set through the API still apply."
             }
         }
     }
