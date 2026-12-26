@@ -402,6 +402,89 @@ fn read(conn: &Connection, target: &Target) -> Result<Bases, StoreError> {
     })
 }
 
+/// What a new thread forks.
+#[derive(Debug)]
+pub(crate) struct ForkSource {
+    pub session: String,
+    pub commit: Option<String>,
+    /// The standing mark the base was told.
+    pub mark: String,
+    /// The name of the base's folder, which each machine finds under its own.
+    pub folder: String,
+}
+
+fn agent_target(
+    conn: &Connection,
+    agent_id: i64,
+    project_id: i64,
+) -> Result<Option<Target>, StoreError> {
+    let (user, project): (i64, String) = conn.query_row(
+        "SELECT a.user_id, p.key FROM agent a JOIN project p ON p.id = ?2 WHERE a.id = ?1",
+        [agent_id, project_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    Ok(teams::brief(conn, user)?.map(|team| Target {
+        team,
+        agent_id,
+        project_id,
+        project,
+    }))
+}
+
+/// The base a thread started by a run on `worker_id` forks: `None` when the
+/// team has none in use, `Err` with why the one there is cannot be forked.
+pub(crate) fn fork_source(
+    conn: &Connection,
+    agent_id: i64,
+    project_id: i64,
+    worker_id: Option<i64>,
+) -> Result<Option<Result<ForkSource, String>>, StoreError> {
+    let Some(target) = agent_target(conn, agent_id, project_id)? else {
+        return Ok(None);
+    };
+    let engine = engine_of(conn, &target)?;
+    let Some(base) = slot(conn, &target, &engine, "in_use")? else {
+        return Ok(None);
+    };
+    if let Some(why) = base.unusable {
+        return Ok(Some(Err(why)));
+    }
+    let made_on: Option<i64> = conn.query_row(
+        "SELECT worker_id FROM team_base WHERE id = ?1",
+        [base.id],
+        |row| row.get(0),
+    )?;
+    if made_on != worker_id {
+        return Ok(Some(Err(format!(
+            "it was made on {}, and this run is on another computer",
+            base.computer
+        ))));
+    }
+    // Only a numbered folder is taken, as the worker takes it.
+    let folder = base.folder.rsplit(['/', '\\']).next().unwrap_or_default();
+    if folder.is_empty() || !folder.bytes().all(|b| b.is_ascii_digit() || b == b'-') {
+        return Ok(Some(Err("its folder is not one Aurora made".to_string())));
+    }
+    Ok(Some(Ok(ForkSource {
+        folder: folder.to_string(),
+        session: base.session_ref,
+        commit: base.commit,
+        mark: base.standing_mark,
+    })))
+}
+
+/// The mark of the team's standing text composed now.
+pub(crate) fn standing_mark(
+    conn: &Connection,
+    agent_id: i64,
+    project_id: i64,
+) -> Result<String, StoreError> {
+    match agent_target(conn, agent_id, project_id)? {
+        Some(target) => Ok(base::mark(&text_of(conn, &target)?)),
+        None => Ok(String::new()),
+    }
+}
+
 pub fn get(
     conn: &Connection,
     actor: &Principal,

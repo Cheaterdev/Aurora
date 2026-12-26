@@ -43,7 +43,8 @@
 //!   "session_id":"fake-session-<run id>"}` and remembers it as a file; when the
 //!   runner adds `--resume <session>` it reports that session if the file exists
 //!   and otherwise prints `No conversation found with session ID: <session>` on
-//!   standard error and exits with code 1, like the real program does
+//!   standard error and exits with code 1, like the real program does; with
+//!   `--fork-session` as well it reports `forked-session-<run id>` instead
 //! * `--session-id <id>`  report this session id instead of the run's
 //!
 //! It never prints the key unless asked to with `--echo-key`.
@@ -205,7 +206,16 @@ fn main() {
                     eprintln!("No conversation found with session ID: {session}");
                     std::process::exit(1);
                 }
-                session
+                if args.iter().any(|a| a == "--fork-session") {
+                    let fork = format!(
+                        "forked-session-{}",
+                        std::env::var("AURORA_RUN_ID").unwrap_or_default()
+                    );
+                    let _ = std::fs::write(std::path::Path::new(&store).join(&fork), "kept\n");
+                    fork
+                } else {
+                    session
+                }
             }
             None => {
                 let session = option("--session-id").unwrap_or_else(|| {

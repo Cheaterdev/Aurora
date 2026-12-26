@@ -32,13 +32,21 @@ pub struct Provider {
     resume_args: fn(&str) -> Vec<String>,
     /// The session the program reports in one line of its standard output.
     session_in_line: fn(&str) -> Option<String>,
-    /// Whether text from the program says the session to continue is gone.
-    session_gone: fn(&str) -> bool,
+    /// What the program says when the session to continue is gone.
+    pub gone_text: &'static str,
 }
 
 impl Provider {
     pub fn resume_args(&self, session: &str) -> Vec<String> {
         (self.resume_args)(session)
+    }
+
+    /// The arguments that make the program start a session of its own from
+    /// `session`, which is not written to.
+    pub fn fork_args(&self, session: &str) -> Vec<String> {
+        let mut args = self.resume_args(session);
+        args.push("--fork-session".to_string());
+        args
     }
 
     pub fn session_in_line(&self, line: &str) -> Option<String> {
@@ -50,7 +58,7 @@ impl Provider {
     }
 
     pub fn session_gone(&self, text: &str) -> bool {
-        (self.session_gone)(text)
+        text.contains(self.gone_text)
     }
 
     /// Whether a run that tried to continue a session ended in a way that says
@@ -88,15 +96,11 @@ fn claude_session(line: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-fn claude_gone(text: &str) -> bool {
-    text.contains("No conversation found with session ID")
-}
-
 pub(crate) static CLAUDE: Provider = Provider {
     name: "claude",
     resume_args: claude_resume,
     session_in_line: claude_session,
-    session_gone: claude_gone,
+    gone_text: "No conversation found with session ID",
 };
 
 /// The provider for an agent's command, if there is one.

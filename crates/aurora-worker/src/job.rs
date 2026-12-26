@@ -58,8 +58,45 @@ struct RunSpec {
     context_id: Option<i64>,
     /// `None` from an older server: the context names the build folder.
     build_key: Option<i64>,
+    /// How the program is told which session to start from.
+    session: Session,
     server_url: String,
     limit: Option<Duration>,
+}
+
+/// What the server says beside `extra_args` and the message, in an offer and
+/// again when a session is to be started over.
+#[derive(Default)]
+struct Session {
+    /// The base's folder a forked thread runs in.
+    thread_folder: Option<String>,
+    /// The commit of the base about to be forked.
+    changes_since: Option<String>,
+    /// What the program prints when it cannot continue the session.
+    gone: Option<String>,
+}
+
+impl Session {
+    fn read(value: &Value) -> Session {
+        let text = |name: &str| value[name].as_str().map(str::to_string);
+        Session {
+            // It names a folder of this machine, so only a base's number.
+            thread_folder: text("thread_folder").filter(|name| {
+                !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit() || b == b'-')
+            }),
+            changes_since: text("changes_since"),
+            gone: text("gone").filter(|gone| !gone.is_empty()),
+        }
+    }
+}
+
+/// Adds to the message what changed in the code since the base it forks, and
+/// returns that text for the server.
+async fn tell_changes(spec: &mut RunSpec, code: Option<&Path>) -> Option<String> {
+    let commit = spec.session.changes_since.take()?;
+    let changes = Git::system().changes_since(code?, &commit).await;
+    spec.message = format!("{}\n\n{changes}", spec.message.trim_end());
+    Some(changes)
 }
 
 fn strings(value: &Value) -> Vec<String> {
@@ -112,6 +149,7 @@ impl RunSpec {
             message: text("message")?,
             context_id: offer["context_id"].as_i64(),
             build_key: offer["build_key"].as_i64(),
+            session: Session::read(offer),
             server_url: text("server_url")?,
             limit,
         })
@@ -210,6 +248,27 @@ impl Reporter {
         }
     }
 
+    /// Asks how to start the program again without the session it could not
+    /// continue; `None` when the server does not say.
+    async fn start_over(&self, pid: u32) -> Option<Value> {
+        match self
+            .report("started", json!({"pid": pid, "fresh": true}))
+            .await
+        {
+            Reported::Answered(200, mut answer) => {
+                Some(answer["restart"].take()).filter(Value::is_object)
+            }
+            Reported::Answered(status, answer) => {
+                self.log(&format!(
+                    "the server refused a new start (HTTP {status}): {}",
+                    error_of(&answer)
+                ));
+                None
+            }
+            Reported::Lost => None,
+        }
+    }
+
     pub(crate) async fn finish(&self, body: Value) {
         match self.report("finish", body).await {
             Reported::Answered(200, answer) => {
@@ -287,7 +346,7 @@ async fn drive(
     folder: &Path,
     tool_path: Option<String>,
     offer: &Value,
-    spec: RunSpec,
+    mut spec: RunSpec,
     mut watch: watch::Receiver<Stop>,
 ) {
     let made = match CopySpec::from_spec(offer) {
@@ -319,8 +378,15 @@ async fn drive(
         return;
     }
 
-    let spawned = start(&spec, work_dir, tool_path, made.as_ref()).await;
-    let (mut child, contained, stdin) = match spawned {
+    let code = made
+        .as_ref()
+        .map(|made| made.path.clone())
+        .or_else(|| spec.work_dir.as_ref().map(PathBuf::from));
+    let changes = tell_changes(&mut spec, code.as_deref()).await;
+    // For a session forked after a new start, told with `finish`.
+    let mut later_changes = None;
+    let spawned = start(&spec, work_dir, tool_path.clone(), made.as_ref()).await;
+    let (mut child, mut contained, mut stdin) = match spawned {
         Ok(spawned) => spawned,
         Err(why) => {
             reporter.log(&format!("could not start: {why}"));
@@ -332,14 +398,8 @@ async fn drive(
             return;
         }
     };
-    let pid = child.id().unwrap_or(0);
+    let mut pid = child.id().unwrap_or(0);
     reporter.log(&format!("started, pid {pid}"));
-    if let (Some(mut pipe), Some(text)) = (child.stdin.take(), stdin) {
-        tokio::spawn(async move {
-            let _ = pipe.write_all(text.as_bytes()).await;
-            let _ = pipe.shutdown().await;
-        });
-    }
 
     let spool = match Spool::create(&folder.join(OUTPUT_FILE)) {
         Ok(spool) => Arc::new(Mutex::new(spool)),
@@ -354,30 +414,16 @@ async fn drive(
             return;
         }
     };
-    let mut readers = Vec::new();
     // Bytes read from the pipes, to tell a reader still at work from one
     // waiting on a pipe held open.
     let read = Arc::new(AtomicU64::new(0));
-    if let Some(out) = child.stdout.take() {
-        readers.push(tokio::spawn(pump(
-            out,
-            Feed::new(Stream::Out, &spec.key),
-            spool.clone(),
-            read.clone(),
-        )));
-    }
-    if let Some(err) = child.stderr.take() {
-        readers.push(tokio::spawn(pump(
-            err,
-            Feed::new(Stream::Err, &spec.key),
-            spool.clone(),
-            read.clone(),
-        )));
-    }
     let (closed, closed_watch) = watch::channel(false);
     let mut started = json!({"pid": pid});
     if let Some(made) = made.as_ref() {
         started["worktree"] = copies::started_report(made);
+    }
+    if let Some(changes) = changes {
+        started["changes"] = json!(changes);
     }
     let sender = send_output(
         reporter,
@@ -390,34 +436,106 @@ async fn drive(
     let mut sent = None;
 
     let deadline = spec.limit.map(|limit| Instant::now() + limit);
+    // A lost session forks the base again, and a failed fork starts fresh.
+    let mut restarts = 0_u8;
     let ended = loop {
-        let stop_now = *watch.borrow_and_update();
-        match stop_now {
-            Stop::Cancel => break Ended::Canceled,
-            Stop::Abandon => break Ended::Abandoned,
-            Stop::No => {}
+        let from = lock(&spool).written();
+        if let (Some(mut pipe), Some(text)) = (child.stdin.take(), stdin.take()) {
+            tokio::spawn(async move {
+                let _ = pipe.write_all(text.as_bytes()).await;
+                let _ = pipe.shutdown().await;
+            });
         }
-        tokio::select! {
-            status = child.wait() => break Ended::Exited(status.ok().and_then(|s| s.code())),
-            () = sleep_until(deadline) => break Ended::TimedOut,
-            changed = watch.changed() => if changed.is_err() { break Ended::Abandoned },
-            done = &mut sender, if sent.is_none() => sent = Some(done),
+        let mut readers = Vec::new();
+        if let Some(out) = child.stdout.take() {
+            readers.push(tokio::spawn(pump(
+                out,
+                Feed::new(Stream::Out, &spec.key),
+                spool.clone(),
+                read.clone(),
+            )));
         }
+        if let Some(err) = child.stderr.take() {
+            readers.push(tokio::spawn(pump(
+                err,
+                Feed::new(Stream::Err, &spec.key),
+                spool.clone(),
+                read.clone(),
+            )));
+        }
+        let ended = loop {
+            let stop_now = *watch.borrow_and_update();
+            match stop_now {
+                Stop::Cancel => break Ended::Canceled,
+                Stop::Abandon => break Ended::Abandoned,
+                Stop::No => {}
+            }
+            tokio::select! {
+                status = child.wait() => break Ended::Exited(status.ok().and_then(|s| s.code())),
+                () = sleep_until(deadline) => break Ended::TimedOut,
+                changed = watch.changed() => if changed.is_err() { break Ended::Abandoned },
+                done = &mut sender, if sent.is_none() => sent = Some(done),
+            }
+        };
+        match ended {
+            Ended::Exited(_) => contained.release(),
+            _ => {
+                contained.kill(pid).await;
+                let _ = tokio::time::timeout(KILL_WAIT, child.wait()).await;
+            }
+        }
+        reporter.log(match &ended {
+            Ended::Exited(_) => "the process ended",
+            Ended::TimedOut => "the time limit passed; stopped",
+            Ended::Canceled => "stopped: a person canceled it",
+            Ended::Abandoned => "stopped: the lease is lost",
+        });
+        drain(readers, || read.load(Ordering::Relaxed), READER_GRACE).await;
+
+        let gone = matches!(&ended, Ended::Exited(code) if *code != Some(0))
+            && restarts < 2
+            && spec
+                .session
+                .gone
+                .as_deref()
+                .is_some_and(|gone| lock(&spool).says_since(from, gone));
+        if !gone {
+            break ended;
+        }
+        // The server hears the new start only after what led to it.
+        while sent.is_none() {
+            let delivered = {
+                let spool = lock(&spool);
+                spool.sent() >= spool.written()
+            };
+            if delivered {
+                break;
+            }
+            tokio::select! {
+                done = &mut sender => sent = Some(done),
+                () = tokio::time::sleep(Duration::from_millis(50)) => {}
+            }
+        }
+        let Some(next) = reporter.start_over(pid).await else {
+            break ended;
+        };
+        restarts += 1;
+        if let Some(message) = next["message"].as_str() {
+            spec.message = message.to_string();
+        }
+        spec.extra_args = strings(&next["extra_args"]);
+        spec.session = Session::read(&next);
+        later_changes = tell_changes(&mut spec, code.as_deref()).await;
+        match start(&spec, work_dir, tool_path.clone(), made.as_ref()).await {
+            Ok(next) => (child, contained, stdin) = next,
+            Err(why) => {
+                reporter.log(&format!("could not start again: {why}"));
+                break ended;
+            }
+        }
+        pid = child.id().unwrap_or(pid);
+        reporter.log(&format!("started again, pid {pid}"));
     };
-    match ended {
-        Ended::Exited(_) => contained.release(),
-        _ => {
-            contained.kill(pid).await;
-            let _ = tokio::time::timeout(KILL_WAIT, child.wait()).await;
-        }
-    }
-    reporter.log(match &ended {
-        Ended::Exited(_) => "the process ended",
-        Ended::TimedOut => "the time limit passed; stopped",
-        Ended::Canceled => "stopped: a person canceled it",
-        Ended::Abandoned => "stopped: the lease is lost",
-    });
-    drain(readers, || read.load(Ordering::Relaxed), READER_GRACE).await;
     closed.send_replace(true);
     if matches!(ended, Ended::Abandoned) {
         return;
@@ -436,6 +554,9 @@ async fn drive(
     };
     if let Some(report) = end_of_copy(made.as_ref()).await {
         body["worktree"] = report;
+    }
+    if let Some(changes) = later_changes {
+        body["changes"] = json!(changes);
     }
     reporter.finish(body).await;
 }
@@ -466,9 +587,12 @@ async fn start(
     made: Option<&Made>,
 ) -> Result<Started, String> {
     let command = tool_path.unwrap_or_else(|| spec.command.clone());
-    let context_dir = spec
-        .context_id
-        .map(|id| work_dir.join("contexts").join(id.to_string()));
+    let context_dir = match &spec.session.thread_folder {
+        Some(name) => Some(work_dir.join("base-folders").join(name)),
+        None => spec
+            .context_id
+            .map(|id| work_dir.join("contexts").join(id.to_string())),
+    };
     let build_vars = aurora_exec::build::vars_from_env();
     let build_dir = spec
         .build_key

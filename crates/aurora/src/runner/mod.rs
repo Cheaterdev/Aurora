@@ -99,7 +99,8 @@ use aurora_store::runs::{
     self, BudgetLimit, BudgetStop, Created, Limits, NewRun, OUTPUT_TAIL_BYTES, Outcome, RunDetail,
     RunReason, RunStatus, Scheduled, TranscriptEnd, WorktreeEnd, WorktreeState, WorktreeTarget,
 };
-use aurora_store::rusqlite::Transaction;
+use aurora_store::rusqlite::{Connection, Transaction};
+use aurora_store::threads;
 use aurora_store::{Store, StoreError, now_millis};
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
@@ -742,6 +743,158 @@ fn spoken_name(run: &runs::Run, context: &contexts::Context) -> String {
     }
 }
 
+/// `text`, and for a session about to be forked from the team's base what it
+/// has to know about that.
+fn with_fork_note(conn: &Connection, context_id: i64, text: String) -> Result<String, StoreError> {
+    let Some(fork) = threads::pending_fork(conn, context_id)? else {
+        return Ok(text);
+    };
+    let at = fork
+        .commit
+        .as_deref()
+        .map(|commit| format!(" made at commit {}", commit.get(..12).unwrap_or(commit)))
+        .unwrap_or_default();
+    let rules = if fork.rules_changed {
+        "The team's rules or areas have changed since then."
+    } else {
+        "The team's rules and areas have not changed since then."
+    };
+    Ok(format!(
+        "{}\n\n## Your session\nIt was forked from your team's base{at}. {rules} What this \
+         message says replaces what you were told there.",
+        text.trim_end()
+    ))
+}
+
+/// What a run whose session could not be continued or forked is started with.
+pub(crate) struct StartOver {
+    pub message: String,
+    pub fork: Option<threads::PendingFork>,
+    /// The base's folder to run in.
+    pub folder: Option<String>,
+}
+
+/// Drops the session of a run's context and prepares a new start, in one
+/// transaction: the run's note, a comment on the card and a first message that
+/// matches. A thread whose saved session is gone forks the base in use again;
+/// after a failed fork (`forked`) it starts without one.
+pub(crate) fn start_over(
+    tx: &Transaction<'_>,
+    now: i64,
+    run_id: i64,
+    context_id: i64,
+    edited: bool,
+    forked: bool,
+    public_url: Option<&str>,
+) -> Result<StartOver, StoreError> {
+    contexts::restart_context(tx, now, context_id, run_id)?;
+    if forked {
+        threads::fork_failed(tx, context_id)?;
+    } else {
+        threads::choose_base(tx, context_id, run_id)?;
+    }
+    let (message, note) = render_fresh(tx, now, run_id, context_id, edited, forked, public_url)?;
+    runs::record_fresh_start(tx, now, run_id, &note, message.as_deref())?;
+    Ok(StartOver {
+        message: runs::get_run(tx, run_id)?.message,
+        fork: threads::pending_fork(tx, context_id)?,
+        folder: threads::folder(tx, context_id)?,
+    })
+}
+
+/// The first message of a run started over without a saved session, and
+/// the note for the run. `None` for a message a person wrote.
+fn render_fresh(
+    tx: &Transaction<'_>,
+    now: i64,
+    run_id: i64,
+    context_id: i64,
+    edited: bool,
+    forked: bool,
+    public_url: Option<&str>,
+) -> Result<(Option<String>, String), StoreError> {
+    let mut note = if forked {
+        "forking the team's base failed, so this run started a fresh session"
+    } else if threads::pending_fork(tx, context_id)?.is_some() {
+        "resuming the saved session failed, so this run forked the team's base again"
+    } else {
+        "resuming the saved session failed, so this run started a fresh session in the same context"
+    }
+    .to_string();
+    let detail = runs::get_run(tx, run_id)?;
+    let handoffs = {
+        let project: i64 = tx
+            .query_row(
+                "SELECT project_id FROM run WHERE id = ?1",
+                [run_id],
+                |row| row.get(0),
+            )
+            .map_err(StoreError::from)?;
+        prompt::handoffs_block(tx, project, detail.run.issue_number)?
+    };
+    if edited && detail.run.project_context_id.is_none() {
+        return Ok((None, note));
+    }
+    let run = detail.run;
+    let comment_id: Option<i64> = tx
+        .query_row(
+            "SELECT trigger_comment_id FROM run WHERE id = ?1",
+            [run_id],
+            |row| row.get(0),
+        )
+        .map_err(StoreError::from)?;
+    let context = contexts::context_config(tx, context_id)?;
+    let plan = contexts::plan_start(&context);
+    if let Some(held) = &plan.note {
+        note.push_str("; ");
+        note.push_str(held);
+    }
+    let layer = prompt::ContextLayer {
+        name: spoken_name(&run, &context),
+        resumed: false,
+        instructions: plan.instructions.as_ref().map(|(text, _)| text.clone()),
+        standing_sent: None,
+    };
+    if edited {
+        let block = prompt::render_context_layer(&layer)?;
+        if let Some((_, version)) = &plan.instructions {
+            contexts::mark_instructions_sent(tx, context_id, run_id, *version)?;
+        }
+        return Ok((Some(format!("{block}\n\n{}", detail.message)), note));
+    }
+    let rendered = prompt::render_prompt_with(
+        tx,
+        now,
+        &PromptRequest {
+            agent_id: run.agent_id,
+            project: &run.project,
+            number: run.issue_number,
+            trigger: TriggerCtx {
+                kind: kind_of(run.reason),
+                comment_id,
+                actor_id: run.created_by,
+            },
+            workdir: run.worktree_path.as_deref(),
+            branch: run.branch.as_deref(),
+            run_id: Some(run_id),
+            public_url,
+            override_template: None,
+        },
+        Some(&layer),
+    )?;
+    if let Some((_, version)) = &plan.instructions {
+        contexts::mark_instructions_sent(tx, context_id, run_id, *version)?;
+    }
+    if let Some(mark) = &rendered.standing {
+        contexts::mark_standing_sent(tx, context_id, run_id, mark)?;
+    }
+    let text = match handoffs {
+        Some(handoffs) => format!("{}\n\n{handoffs}", rendered.text.trim_end()),
+        None => rendered.text,
+    };
+    Ok((Some(with_fork_note(tx, context_id, text)?), note))
+}
+
 /// A program that can continue a session keeps one per card for its team.
 fn join_thread(tx: &Transaction<'_>, now: i64, run_id: i64) -> Result<(), StoreError> {
     let agent = agents::agent_config(tx, runs::get_run(tx, run_id)?.run.agent_id)?;
@@ -844,10 +997,16 @@ pub(crate) fn render_first_message(
     );
     match rendered {
         Ok(rendered) => {
+            let text = match &context {
+                Some((context, plan)) if !plan.resume => {
+                    with_fork_note(tx, context.id, rendered.text.clone())?
+                }
+                _ => rendered.text.clone(),
+            };
             runs::set_message(
                 tx,
                 id,
-                &rendered.text,
+                &text,
                 rendered.template_source.as_str(),
                 rendered.template_id,
             )?;
@@ -1610,7 +1769,7 @@ impl Runner {
         control: &Control,
     ) -> Option<(Outcome, Option<i64>)> {
         let fail = |text: String| Some((Outcome::new(RunStatus::Failed).error(text), None));
-        let (detail, agent, context, build_key) = match self
+        let (detail, agent, context, build_key, pending, base_folder) = match self
             .inner
             .store
             .read(move |c| {
@@ -1628,9 +1787,13 @@ impl Runner {
                 let build_key = detail
                     .run
                     .context_id
-                    .map(|id| aurora_store::threads::build_key(c, id))
+                    .map(|id| threads::build_key(c, id))
                     .transpose()?;
-                Ok((detail, agent, context, build_key))
+                let (pending, base_folder) = match detail.run.context_id {
+                    Some(id) => (threads::pending_fork(c, id)?, threads::folder(c, id)?),
+                    None => (None, None),
+                };
+                Ok((detail, agent, context, build_key, pending, base_folder))
             })
             .await
         {
@@ -1651,16 +1814,21 @@ impl Runner {
             (Some(context), Some(_)) if detail.run.context_resumed => context.session_ref.clone(),
             _ => None,
         };
-        let context_dir = (self.inner.config.options.context_folders
-            && context.is_some()
-            && private.work_dir.is_none())
-        .then(|| {
-            self.inner
-                .config
-                .data_dir
-                .join("contexts")
-                .join(detail.run.context_id.unwrap_or_default().to_string())
-        });
+        let mut fork = pending.filter(|_| resume.is_none() && provider.is_some());
+        // A thread forked from a base lives in the base's folder.
+        let context_dir = match base_folder {
+            Some(name) => Some(self.base_folder(&name)),
+            None => (self.inner.config.options.context_folders
+                && context.is_some()
+                && private.work_dir.is_none())
+            .then(|| {
+                self.inner
+                    .config
+                    .data_dir
+                    .join("contexts")
+                    .join(detail.run.context_id.unwrap_or_default().to_string())
+            }),
+        };
         let timeout = self
             .inner
             .config
@@ -1693,9 +1861,20 @@ impl Runner {
 
         let RunDetail {
             run: started_run,
-            message: first_message,
+            message: mut first_message,
             ..
         } = detail;
+        let code_dir = tree
+            .as_ref()
+            .map(|(path, _)| path.clone())
+            .or_else(|| private.work_dir.as_ref().map(PathBuf::from));
+        if !started_run.edited
+            && let Some(changes) = self
+                .tell_changes(run_id, code_dir.as_deref(), fork.as_ref())
+                .await
+        {
+            first_message = changes;
+        }
         let mut args = match spawn::context_args(
             &private.command,
             private.args,
@@ -1705,7 +1884,7 @@ impl Runner {
             Ok(args) => args,
             Err(why) => return fail(why),
         };
-        if context_dir.is_some() && tree.is_some() {
+        if context_dir.is_some() && code_dir.is_some() {
             args.extend(adapter::reach_working_copy(adapter));
         }
         let base_url = self
@@ -1714,7 +1893,7 @@ impl Runner {
             .public_url()
             .unwrap_or_else(|| self.inner.config.listen_url.clone());
         let mcp = adapter::mcp(adapter, &args, &base_url, key);
-        let launch = Launch {
+        let mut launch = Launch {
             run_id,
             issue: started_run.issue.clone(),
             project: started_run.project.clone(),
@@ -1733,12 +1912,20 @@ impl Runner {
             base_url,
             secret: key.to_string(),
         };
-        let resume_args = |session: &Option<String>| match (session, provider) {
-            (Some(session), Some(provider)) => provider.resume_args(session),
+        let session_args = |resume: &Option<String>, fork: &Option<threads::PendingFork>| match (
+            resume, fork, provider,
+        ) {
+            (Some(session), _, Some(provider)) => provider.resume_args(session),
+            (None, Some(fork), Some(provider)) => provider.fork_args(&fork.session),
             _ => Vec::new(),
         };
         let mut spawned = match self
-            .spawn_agent(&launch, &first_message, resume_args(&resume), control)
+            .spawn_agent(
+                &launch,
+                &first_message,
+                session_args(&resume, &fork),
+                control,
+            )
             .await
         {
             Ok(spawned) => spawned,
@@ -1819,9 +2006,12 @@ impl Runner {
             .and_then(|s| u64::try_from(s).ok())
             .map(Duration::from_secs);
         let began = std::time::Instant::now();
-        let mut fresh_after_failed_resume = false;
+        // At most two: a lost session forks the base again, and a failed fork
+        // starts fresh.
+        let mut restarts = 0_u8;
         let (end, code, output_tail, truncated) = loop {
             let attempt_began = std::time::Instant::now();
+            let seen_before = lock(&tail).seen();
             let Spawned {
                 mut child,
                 contained,
@@ -1861,7 +2051,7 @@ impl Runner {
                 .inner
                 .store
                 .write_background(move |tx| {
-                    if fresh_after_failed_resume {
+                    if restarts > 0 {
                         runs::set_process(tx, run_id, i64::from(pid), started_at)
                     } else {
                         runs::mark_running_process(
@@ -1939,14 +2129,21 @@ impl Runner {
             }
             drain(readers, || lock(&tail).seen(), READER_GRACE).await;
             let (output_tail, truncated) = lock(&tail).finish();
-            // A resume the agent program could not do starts the context fresh,
-            // once: the saved session is dropped, the run and the issue say so, and
-            // the agent is started again with a first message that matches.
-            if let (Some(_), Some(provider), End::Exited(Ok(status)), Some(context)) =
-                (&resume, provider, &end, &context)
-                && !fresh_after_failed_resume
+            // A resume or a fork the agent program could not do: the saved
+            // session is dropped, the run and the issue say so, and the agent
+            // is started again with a first message that matches.
+            let said = lock(&tail).seen().saturating_sub(seen_before);
+            let mut from = output_tail
+                .len()
+                .saturating_sub(usize::try_from(said).unwrap_or(usize::MAX));
+            while !output_tail.is_char_boundary(from) {
+                from += 1;
+            }
+            if let (true, Some(provider), End::Exited(Ok(status)), Some(context)) =
+                (resume.is_some() || fork.is_some(), provider, &end, &context)
+                && restarts < 2
                 && provider.resume_failed(
-                    &output_tail,
+                    &output_tail[from..],
                     status.success(),
                     feed.session().is_some(),
                     attempt_began.elapsed(),
@@ -1957,15 +2154,30 @@ impl Runner {
                 }
                 feed.forget_session();
                 match self
-                    .restart_fresh(run_id, context.id, started_run.edited)
+                    .restart_fresh(run_id, context.id, started_run.edited, resume.is_none())
                     .await
                 {
-                    Ok(message) => {
-                        fresh_after_failed_resume = true;
+                    Ok(next) => {
+                        restarts += 1;
                         resume = None;
+                        fork = next.fork;
                         saver = start_saver();
+                        if let Some(name) = next.folder {
+                            if launch.context_dir.is_none() && code_dir.is_some() {
+                                launch.args.extend(adapter::reach_working_copy(adapter));
+                            }
+                            launch.context_dir = Some(self.base_folder(&name));
+                        }
+                        let mut message = next.message;
+                        if !started_run.edited
+                            && let Some(changed) = self
+                                .tell_changes(run_id, code_dir.as_deref(), fork.as_ref())
+                                .await
+                        {
+                            message = changed;
+                        }
                         match self
-                            .spawn_agent(&launch, &message, resume_args(&resume), control)
+                            .spawn_agent(&launch, &message, session_args(&resume, &fork), control)
                             .await
                         {
                             Ok(next) => {
@@ -2161,114 +2373,62 @@ impl Runner {
         }
     }
 
-    /// A resume failed: the context starts fresh. One transaction drops the
-    /// saved session (event), writes the run's note and a first message that
-    /// matches a fresh session (a person's own message stays as written), and
-    /// comments on the issue. Returns the message the agent is started with.
+    /// See [`start_over`].
     async fn restart_fresh(
         &self,
         run_id: i64,
         context_id: i64,
         edited: bool,
-    ) -> Result<String, StoreError> {
-        let me = self.clone();
+        forked: bool,
+    ) -> Result<StartOver, StoreError> {
+        let public_url = self.inner.store.public_url();
         self.inner
             .store
             .write_background(move |tx| {
-                let now = now_millis();
-                contexts::restart_context(tx, now, context_id, run_id)?;
-                let (message, note) = me.render_fresh(tx, now, run_id, context_id, edited)?;
-                runs::record_fresh_start(tx, now, run_id, &note, message.as_deref())?;
-                Ok(runs::get_run(tx, run_id)?.message)
+                start_over(
+                    tx,
+                    now_millis(),
+                    run_id,
+                    context_id,
+                    edited,
+                    forked,
+                    public_url.as_deref(),
+                )
             })
             .await
     }
 
-    /// The first message of a run started over without a saved session, and
-    /// the note for the run. `None` for a message a person wrote.
-    fn render_fresh(
+    /// Where a thread forked from a base runs on this computer.
+    fn base_folder(&self, name: &str) -> PathBuf {
+        self.inner.config.data_dir.join("base-folders").join(name)
+    }
+
+    /// Tells a session about to be forked what changed in the code since its
+    /// base was made: the run's first message with that added, `None` when
+    /// there is nothing to add.
+    async fn tell_changes(
         &self,
-        tx: &Transaction<'_>,
-        now: i64,
         run_id: i64,
-        context_id: i64,
-        edited: bool,
-    ) -> Result<(Option<String>, String), StoreError> {
-        let mut note = "resuming the saved session failed, so this run started a fresh session \
-                        in the same context"
-            .to_string();
-        let detail = runs::get_run(tx, run_id)?;
-        let handoffs = {
-            let project: i64 = tx
-                .query_row(
-                    "SELECT project_id FROM run WHERE id = ?1",
-                    [run_id],
-                    |row| row.get(0),
-                )
-                .map_err(StoreError::from)?;
-            prompt::handoffs_block(tx, project, detail.run.issue_number)?
-        };
-        if edited && detail.run.project_context_id.is_none() {
-            return Ok((None, note));
-        }
-        let run = detail.run;
-        let comment_id: Option<i64> = tx
-            .query_row(
-                "SELECT trigger_comment_id FROM run WHERE id = ?1",
-                [run_id],
-                |row| row.get(0),
-            )
-            .map_err(StoreError::from)?;
-        let context = contexts::context_config(tx, context_id)?;
-        let plan = contexts::plan_start(&context);
-        if let Some(held) = &plan.note {
-            note.push_str("; ");
-            note.push_str(held);
-        }
-        let layer = prompt::ContextLayer {
-            name: spoken_name(&run, &context),
-            resumed: false,
-            instructions: plan.instructions.as_ref().map(|(text, _)| text.clone()),
-            standing_sent: None,
-        };
-        if edited {
-            let block = prompt::render_context_layer(&layer)?;
-            if let Some((_, version)) = &plan.instructions {
-                contexts::mark_instructions_sent(tx, context_id, run_id, *version)?;
+        code: Option<&Path>,
+        fork: Option<&threads::PendingFork>,
+    ) -> Option<String> {
+        let commit = fork?.commit.as_deref()?;
+        let changes = self.inner.git.changes_since(code?, commit).await;
+        let written = self
+            .inner
+            .store
+            .write_background(move |tx| {
+                runs::append_message(tx, run_id, &changes)?;
+                Ok(runs::get_run(tx, run_id)?.message)
+            })
+            .await;
+        match written {
+            Ok(message) => Some(message),
+            Err(err) => {
+                tracing::warn!(run = run_id, error = %err, "could not tell a run what changed since its base");
+                None
             }
-            return Ok((Some(format!("{block}\n\n{}", detail.message)), note));
         }
-        let rendered = prompt::render_prompt_with(
-            tx,
-            now,
-            &PromptRequest {
-                agent_id: run.agent_id,
-                project: &run.project,
-                number: run.issue_number,
-                trigger: TriggerCtx {
-                    kind: kind_of(run.reason),
-                    comment_id,
-                    actor_id: run.created_by,
-                },
-                workdir: run.worktree_path.as_deref(),
-                branch: run.branch.as_deref(),
-                run_id: Some(run_id),
-                public_url: self.inner.store.public_url().as_deref(),
-                override_template: None,
-            },
-            Some(&layer),
-        )?;
-        if let Some((_, version)) = &plan.instructions {
-            contexts::mark_instructions_sent(tx, context_id, run_id, *version)?;
-        }
-        if let Some(mark) = &rendered.standing {
-            contexts::mark_standing_sent(tx, context_id, run_id, mark)?;
-        }
-        let text = match handoffs {
-            Some(handoffs) => format!("{}\n\n{handoffs}", rendered.text.trim_end()),
-            None => rendered.text,
-        };
-        Ok((Some(text), note))
     }
 
     // ---- cancel and shutdown ----

@@ -4045,6 +4045,7 @@ fn run_side(data: &RunPageData) -> Markup {
                                 @if run.context_resumed { "Continued" } @else { "Started over" }
                                 ", begun by " a href={ "/p/" (key) "/runs/" (first) } { "run " (first) }
                             }
+                            @if run.thread_forked { " · Forked from the team's base" }
                             @if let Some(note) = &run.context_note { " · " (note) }
                         }))
                     }

@@ -27,6 +27,7 @@ use aurora_store::request_log::{self, Reply};
 use aurora_store::run_continue;
 use aurora_store::runs::{self, Outcome, RunStatus, WorktreeEnd};
 use aurora_store::rusqlite::Transaction;
+use aurora_store::threads;
 use aurora_store::workers::{self, SettingsVersion, Tool};
 use aurora_store::{Rejection, Store, StoreError, now_millis};
 use axum::Extension;
@@ -40,7 +41,7 @@ use tokio::sync::watch;
 use crate::auth::{Access, no_store};
 use crate::idem;
 use crate::routes::{ApiError, ApiJson, ApiResult};
-use crate::runner::{adapter, render_first_message, settle_context, spawn};
+use crate::runner::{self, adapter, render_first_message, settle_context, spawn};
 use crate::shield::Guard;
 use crate::worker_builds::{self, BuildSpec, HeldBuild};
 use crate::worker_output::Outputs;
@@ -156,6 +157,15 @@ struct RunSpec {
     command: String,
     args: Vec<String>,
     extra_args: Vec<String>,
+    /// The base's folder (under `base-folders`) a forked thread runs in,
+    /// instead of the context's own.
+    thread_folder: Option<String>,
+    /// The commit of the base about to be forked: the worker adds to the
+    /// message what changed in its copy since.
+    changes_since: Option<String>,
+    /// What the program prints when `extra_args` name a session it cannot
+    /// continue: the worker then asks for a new start.
+    gone: Option<&'static str>,
     /// The MCP config file the tool's adapter asks for (it holds the key):
     /// the worker writes `text` privately as the run's `mcp.json`, substitutes
     /// `{mcp_config}` and adds `args` after the agent's own.
@@ -229,6 +239,90 @@ struct PollAnswer {
     notice: Option<&'static str>,
 }
 
+/// How a run's program is told which session to start from.
+struct SessionStart {
+    extra_args: Vec<String>,
+    thread_folder: Option<String>,
+    changes_since: Option<String>,
+    gone: Option<&'static str>,
+}
+
+fn session_start(
+    tx: &Transaction<'_>,
+    run_id: i64,
+    context: Option<i64>,
+    resumed: bool,
+    adapter: Option<&'static adapter::Adapter>,
+) -> Result<SessionStart, StoreError> {
+    let mut start = SessionStart {
+        extra_args: Vec::new(),
+        thread_folder: None,
+        changes_since: None,
+        gone: None,
+    };
+    let Some(context) = context else {
+        return Ok(start);
+    };
+    start.thread_folder = threads::folder(tx, context)?;
+    let Some(provider) = adapter.and_then(|a| a.sessions) else {
+        return Ok(start);
+    };
+    if resumed {
+        if let Some(session) = contexts::context_config(tx, context)?.session_ref {
+            start.extra_args = provider.resume_args(&session);
+        }
+    } else if let Some(fork) = threads::pending_fork(tx, context)? {
+        start.extra_args = provider.fork_args(&fork.session);
+        let edited: bool =
+            tx.query_row("SELECT edited FROM run WHERE id = ?1", [run_id], |row| {
+                row.get(0)
+            })?;
+        start.changes_since = fork.commit.filter(|_| !edited);
+    }
+    start.gone = (!start.extra_args.is_empty()).then_some(provider.gone_text);
+    Ok(start)
+}
+
+/// The most of a worker's account of the code's changes that is kept.
+const MAX_CHANGES_CHARS: usize = 8000;
+
+fn add_changes(tx: &Transaction<'_>, run_id: i64, changes: &str) -> Result<(), StoreError> {
+    let text: String = changes.chars().take(MAX_CHANGES_CHARS).collect();
+    runs::append_message(tx, run_id, &text)
+}
+
+/// The run could not continue or fork its session: a new start, as a local
+/// run makes it.
+fn restart(tx: &Transaction<'_>, run_id: i64, server_url: &str) -> Result<Value, StoreError> {
+    let run = runs::get_run(tx, run_id)?.run;
+    let Some(context) = run.context_id else {
+        return Err(Rejection::Conflict("the run has no session to start over".into()).into());
+    };
+    let edited: bool = tx.query_row("SELECT edited FROM run WHERE id = ?1", [run_id], |row| {
+        row.get(0)
+    })?;
+    let next = runner::start_over(
+        tx,
+        now_millis(),
+        run_id,
+        context,
+        edited,
+        !run.context_resumed,
+        Some(server_url),
+    )?;
+    let agent = agents::agent_config(tx, run.agent_id)?;
+    let command = agent.private.as_ref().map_or("", |p| p.command.as_str());
+    let adapter = adapter::for_agent(agent.tool.as_deref(), command);
+    let session = session_start(tx, run_id, Some(context), false, adapter)?;
+    Ok(json!({
+        "message": next.message,
+        "extra_args": session.extra_args,
+        "thread_folder": session.thread_folder,
+        "changes_since": session.changes_since,
+        "gone": session.gone,
+    }))
+}
+
 /// The spec of a claimed run whose first message is rendered.
 fn spec_of(
     tx: &Transaction<'_>,
@@ -249,15 +343,8 @@ fn spec_of(
         run.context_effort.as_deref(),
     )
     .map_err(|why| StoreError::from(Rejection::Invalid(why)))?;
-    let session = match run.context_id {
-        Some(id) if run.context_resumed => contexts::context_config(tx, id)?.session_ref,
-        _ => None,
-    };
     let adapter = adapter::for_agent(agent.tool.as_deref(), &private.command);
-    let extra_args = match (session, adapter) {
-        (Some(session), Some(adapter)) => adapter.resume_args(&session),
-        _ => Vec::new(),
-    };
+    let session = session_start(tx, run.id, run.context_id, run.context_resumed, adapter)?;
     let mcp = adapter::mcp(adapter, &args, server_url, key);
     let (requested_base, base_ref, clone_url): (Option<String>, Option<String>, Option<String>) =
         tx.query_row(
@@ -268,7 +355,7 @@ fn spec_of(
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;
     let has_copy = clone_url.is_some();
-    if has_copy && run.context_id.is_some() {
+    if (has_copy || private.work_dir.is_some()) && run.context_id.is_some() {
         args.extend(adapter::reach_working_copy(adapter));
     }
     // For a run with a working copy, `base_ref` already holds the run's own
@@ -293,14 +380,17 @@ fn spec_of(
         tool: agent.tool.unwrap_or_default(),
         command: private.command,
         args,
-        extra_args,
+        extra_args: session.extra_args,
+        thread_folder: session.thread_folder,
+        changes_since: session.changes_since,
+        gone: session.gone,
         mcp,
         work_dir: private.work_dir,
         message: detail.message,
         context_id: run.context_id,
         build_key: run
             .context_id
-            .map(|id| aurora_store::threads::build_key(tx, id))
+            .map(|id| threads::build_key(tx, id))
             .transpose()?,
         branch: run.branch,
         base_branch,
@@ -516,6 +606,12 @@ pub(crate) struct StartedBody {
     pid: i64,
     /// The working copy the worker made, for a run whose spec asked for one.
     worktree: Option<MadeCopyBody>,
+    /// What changed in the code since the base, as added to the message.
+    changes: Option<String>,
+    /// The program could not continue or fork the session it was given: the
+    /// answer's `restart` says how to start it again.
+    #[serde(default)]
+    fresh: bool,
 }
 
 #[derive(Deserialize)]
@@ -542,6 +638,7 @@ pub(crate) async fn started(
         base_ref: copy.base_ref,
         base_commit: copy.base_commit,
     });
+    let server_url = store.public_url().unwrap_or_default();
     idem::json(&store, StatusCode::OK, move |tx| {
         let now = now_millis();
         let changed = remote_runs::started(
@@ -553,7 +650,14 @@ pub(crate) async fn started(
             body.pid,
             copy.as_ref(),
         )?;
-        Ok(json!({ "run": report_view(tx, run_id)?, "changed": changed }))
+        if changed && let Some(changes) = &body.changes {
+            add_changes(tx, run_id, changes)?;
+        }
+        let mut answer = json!({ "run": report_view(tx, run_id)?, "changed": changed });
+        if body.fresh && !changed {
+            answer["restart"] = restart(tx, run_id, &server_url)?;
+        }
+        Ok(answer)
     })
     .await
 }
@@ -643,6 +747,8 @@ pub(crate) struct FinishBody {
     error: Option<String>,
     /// The working copy, for a run whose spec asked for one.
     worktree: Option<CopyEnd>,
+    /// As in `started`, for a session forked after a new start.
+    changes: Option<String>,
 }
 
 fn outcome_of(body: &FinishBody) -> Outcome {
@@ -713,6 +819,11 @@ pub(crate) async fn finish(
         .await?;
     idem::json(&store, StatusCode::OK, move |tx| {
         let now = now_millis();
+        if let Some(changes) = &body.changes
+            && remote_runs::holds(tx, now, worker_id, run_id, &body.lease_id)?
+        {
+            add_changes(tx, run_id, changes)?;
+        }
         let changed = remote_runs::finish(tx, now, worker_id, run_id, &body.lease_id, outcome)?;
         Ok(json!({ "run": report_view(tx, run_id)?, "changed": changed }))
     })

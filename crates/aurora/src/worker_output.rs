@@ -31,6 +31,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use aurora_store::agents;
+use aurora_store::contexts;
 use aurora_store::remote_runs::{self, ServerStop, StopLimit};
 use aurora_store::request_log::{self, Replayed, Run};
 use aurora_store::runs::{self, TranscriptEnd};
@@ -407,11 +408,19 @@ pub(crate) async fn output(
         Err(answer) => return Ok(answer),
     };
     let cost = cost_of(open.as_ref());
+    let session = open.as_ref().and_then(|o| o.feed.session());
     let cap = i64::try_from(outputs.cap).unwrap_or(i64::MAX);
     let lease = body.lease_id.clone();
     let answer = idem::json(&store, StatusCode::OK, move |tx| {
         let now = now_millis();
         remote_runs::record_output(tx, now, worker_id, run_id, &lease, end, file_bytes)?;
+        // Saved as soon as it is reported, as a local run's is.
+        if let Some(session) = &session
+            && let Some(context) = runs::get_run(tx, run_id)?.run.context_id
+            && let Err(err) = contexts::record_use(tx, now, context, run_id, Some(session))
+        {
+            tracing::warn!(run = run_id, context, error = %err, "could not save the context's session");
+        }
         let stop = match (cost, max_cost) {
             (Some(cost), Some(max)) if cost > max => Some(ServerStop {
                 limit: StopLimit::Cost,

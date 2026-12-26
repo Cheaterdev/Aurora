@@ -834,9 +834,15 @@ overall and for the tool; the agent's `max_concurrent`, contexts and area holds
 apply), already `starting` under a new lease, with its spec `{run_id,
 lease_id, lease_until, key, issue, project, reason, agent_id, agent, tool,
 command, args, extra_args, work_dir, message, context_id, branch, base_branch,
-clone_url, timeout_seconds, max_run_seconds, server_url}`. `key` is the run's
+clone_url, timeout_seconds, max_run_seconds, server_url, thread_folder,
+changes_since, gone}`. `key` is the run's
 own key, shown once and revoked when the run ends; `extra_args` are the tool's
-resume arguments for a context's saved session; MCP is at `<server_url>/mcp`.
+arguments for a saved session: resume it, or fork the team's base; MCP is at
+`<server_url>/mcp`. For a thread forked from the base, `thread_folder` names the
+folder under the worker's `base-folders` the program starts in (the working copy
+is then given with `--add-dir`), and `changes_since`, set only for the run that
+forks, is the commit the base was made at. `gone` is the text the program prints
+when the session to continue does not exist.
 
 A run gets a working copy when the agent has no fixed `work_dir` and the project
 has a clone address: the worker's own override for the project
@@ -862,7 +868,12 @@ worker.
 
 ### `POST /api/v1/worker/runs/{id}/started`
 
-Body `{"lease_id", "pid", "worktree"?: {"path", "base_ref", "base_commit"}}`.
+Body `{"lease_id", "pid", "worktree"?: {"path", "base_ref", "base_commit"},
+"changes"?, "fresh"?}`. `changes` is the worker's text on the code since
+`changes_since`; it is added to the run's message. A worker whose program said
+the session is gone sends `fresh: true` when it starts the program again; the
+answer then also has `restart`: `{"message", "extra_args", "thread_folder",
+"changes_since", "gone"}` to start it with.
 The worker started the run's process: `starting` becomes `running`
 (`run.started`), the lease is renewed and the run's context, if any, is tied to
 this worker. `worktree` is the working copy it made for a run whose spec asked
@@ -879,7 +890,8 @@ must stop the process); `404` for an unknown run.
 
 Body `{"lease_id", "end":
 "exited|timed_out|canceled|not_started|working_copy_failed", "exit_code"?,
-"error"?, "worktree"?}`. The run ends as the local runner would end it:
+"error"?, "worktree"?, "changes"?}` (`changes`, as on `started`, after a
+restart). The run ends as the local runner would end it:
 `exited` with code 0 `succeeded`, any other code `failed`; `timed_out`,
 `not_started` and `working_copy_failed` `failed`; `canceled` `canceled` (with
 the person who asked as the actor). `working_copy_failed` says the worker could
@@ -3798,7 +3810,8 @@ context_name}`; they are `null` for a run without a context. A run in its team's
 thread on the card (see "A thread per card and team" in
 [agents.md](agents.md)) also has `thread_first_run`, the first run of that thread,
 and `context_name` is `null` unless the card's area named it; `context_id` then
-is not one of the agent's contexts.
+is not one of the agent's contexts. `thread_forked` is `true` when the run's
+thread was forked from the team's base.
 
 ## Extensions
 

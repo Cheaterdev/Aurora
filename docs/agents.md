@@ -790,6 +790,22 @@ when the team's engine changed, the saved session is gone, or it was made on
 another machine; the run says so. A run shows `thread_first_run`, the first run
 of its thread. Threads are not listed with the agent's contexts.
 
+**Forked from the base.** When the team has an approved base, a new thread, or
+one that replaces a lost or changed one, forks it (`--resume <base>
+--fork-session`), and later runs resume the fork. The base itself is never
+written to. The first message also says whether the team's rules and areas and
+the code changed since the base was made, and the run page says the thread was
+forked. A forked thread's runs start in the folder the base was made in,
+`<data folder>/base-folders/<name>` on its machine, with the working copy given
+by `--add-dir`. Without a base that can be used (none, or made on another
+computer) the run is a fresh session as before, and says why when there is a
+base. A fork that fails also ends in a fresh session.
+
+Claude Code reads a project's `.claude/settings.json` (permission rules, hooks,
+environment) only from the folder it starts in, so a run of a thread or context
+folder does **not** apply the repository's settings. Aurora's own path limit is
+not affected: it checks the files the run changed.
+
 **Reviews.** A review never continues the session that did the work, and its own
 session is then not kept, so a card sent back resumes the work. A team that only
 reviews a card keeps its thread and continues it at the next review. A run is a

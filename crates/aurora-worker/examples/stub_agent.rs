@@ -14,6 +14,10 @@
 //! * `--sleep-ms <ms>`   wait this long
 //! * `--done-file <f>`   write file `f`, to show the process got this far
 //! * `--exit <code>`     exit with this code (default 0)
+//! * `--keeps <file>`    behave like an agent with sessions: print `ARGS:` and
+//!   `CWD:` and report a session (`forked-<run id>` for `--fork-session`, the
+//!   resumed one for `--resume`, else `new-<run id>`); once `file` exists, a
+//!   `--resume` fails as for a session that is gone
 
 use std::io::{Read, Write};
 use std::time::{Duration, Instant};
@@ -39,6 +43,26 @@ fn main() {
     names.sort();
     let _ = writeln!(out, "ENV: {}", names.join(","));
     let _ = out.flush();
+    if let Some(gone) = flag("--keeps") {
+        let _ = writeln!(out, "ARGS: {}", args.join("|"));
+        let cwd = std::env::current_dir().unwrap_or_default();
+        let _ = writeln!(out, "CWD: {}", cwd.display());
+        let resumed = flag("--resume");
+        if let Some(session) = &resumed
+            && std::path::Path::new(&gone).exists()
+        {
+            let _ = writeln!(err, "No conversation found with session ID: {session}");
+            std::process::exit(1);
+        }
+        let run = std::env::var("AURORA_RUN_ID").unwrap_or_default();
+        let session = match resumed {
+            _ if args.iter().any(|a| a == "--fork-session") => format!("forked-{run}"),
+            Some(session) => session,
+            None => format!("new-{run}"),
+        };
+        let _ = writeln!(out, "{{\"session_id\":\"{session}\"}}");
+        let _ = out.flush();
+    }
     if let Some(file) = flag("--wait-first") {
         wait_for(&file);
     }

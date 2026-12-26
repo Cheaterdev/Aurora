@@ -466,6 +466,145 @@ async fn a_base_says_when_and_why_it_is_out_of_date() {
     assert_eq!(s.base().await["waiting"]["unusable"], Value::Null);
 }
 
+impl Server {
+    /// Starts a run of the team on `AA-number` and waits for it to succeed.
+    async fn run_on(&self, agent: i64, number: i64) -> Value {
+        let run = self
+            .ok(
+                "POST",
+                &format!("/agents/{agent}/runs"),
+                json!({"issue": format!("AA-{number}")}),
+            )
+            .await;
+        let started = Instant::now();
+        loop {
+            let run = self
+                .ok("GET", &format!("/runs/{}", run["id"]), Value::Null)
+                .await;
+            if run["status"] == "succeeded" {
+                return run;
+            }
+            assert!(started.elapsed() < Duration::from_secs(60), "{run}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+}
+
+/// The arguments the program was started with, and its folder.
+fn started_as(run: &Value) -> (String, String) {
+    let tail = run["output_tail"].as_str().unwrap_or_default();
+    let line = |name: &str| {
+        tail.lines()
+            .rfind(|line| line.starts_with(name))
+            .unwrap_or_else(|| panic!("{run}"))
+            .replace('\\', "/")
+    };
+    (line("ARGS: "), line("CWD: "))
+}
+
+#[tokio::test]
+async fn a_new_thread_forks_the_approved_base_and_later_runs_resume_the_fork() {
+    let s = Server::boot().await;
+    let agent = s.team(&["--say", &result_line("the map", 100)]).await;
+    s.ok("POST", "/projects/AA/issue-types", json!({"name": "Task"}))
+        .await;
+    for title in ["one", "two", "three"] {
+        s.ok("POST", "/projects/AA/issues", json!({"title": title}))
+            .await;
+    }
+    let build = s.ended(s.start().await).await;
+    assert_eq!(build["state"], "succeeded", "{build}");
+    let base = format!("fake-session-{}", build["id"]);
+
+    // Not approved yet: nothing changes.
+    let plain = s.run_on(agent, 1).await;
+    let (args, cwd) = started_as(&plain);
+    assert!(!args.contains("--fork-session"), "{args}");
+    assert!(cwd.contains("/contexts/"), "{cwd}");
+    assert_eq!(plain["thread_forked"], false);
+    assert_eq!(plain["context_note"], Value::Null, "{plain}");
+
+    let waiting = s.base().await["waiting"]["id"].clone();
+    s.ok(
+        "POST",
+        &format!("{TEAM}/base/approve"),
+        json!({"id": waiting}),
+    )
+    .await;
+    commit_in(&s.repo, "src", 1);
+
+    let first = s.run_on(agent, 2).await;
+    let (args, cwd) = started_as(&first);
+    assert!(
+        args.contains(&format!("--resume|{base}|--fork-session")),
+        "{args}"
+    );
+    assert!(args.contains("--add-dir|"), "{args}");
+    assert!(cwd.contains("/base-folders/"), "{cwd}");
+    assert_eq!(first["thread_forked"], true, "{first}");
+    let message = first["message"].as_str().unwrap();
+    for said in [
+        "forked from your team's base",
+        "have not changed",
+        "Code since your base",
+        "src/log.txt",
+    ] {
+        assert!(message.contains(said), "{said}: {message}");
+    }
+    assert!(
+        first["output_tail"]
+            .as_str()
+            .unwrap()
+            .contains("src/log.txt")
+    );
+
+    let again = s.run_on(agent, 2).await;
+    let (args, again_cwd) = started_as(&again);
+    let own = format!("forked-session-{}", first["id"]);
+    assert!(args.contains(&format!("--resume|{own}")), "{args}");
+    assert!(!args.contains("--fork-session"), "{args}");
+    assert_eq!(again_cwd, cwd);
+    assert_eq!(again["context_resumed"], true);
+    assert!(
+        !again["message"]
+            .as_str()
+            .unwrap()
+            .contains("your team's base")
+    );
+
+    // A lost session is replaced by another fork.
+    std::fs::remove_file(s.sessions.join(&own)).unwrap();
+    let replaced = s.run_on(agent, 2).await;
+    let (args, _) = started_as(&replaced);
+    assert!(
+        args.contains(&format!("--resume|{base}|--fork-session")),
+        "{args}"
+    );
+    assert_eq!(replaced["thread_forked"], true);
+    let note = replaced["context_note"].as_str().unwrap();
+    assert!(note.contains("forked the team's base again"), "{note}");
+
+    // A fork that fails starts fresh, and the run says so.
+    std::fs::remove_file(s.sessions.join(&base)).unwrap();
+    let fresh = s.run_on(agent, 3).await;
+    let (args, _) = started_as(&fresh);
+    assert!(!args.contains("--resume"), "{args}");
+    assert_eq!(fresh["thread_forked"], false, "{fresh}");
+    let note = fresh["context_note"].as_str().unwrap();
+    assert!(note.contains("forking the team's base failed"), "{note}");
+
+    // A base that cannot be used is named on the run.
+    s.ok(
+        "PATCH",
+        &format!("/agents/{agent}"),
+        json!({"args": s.args(&["--say", "changed"])}),
+    )
+    .await;
+    let unused = s.run_on(agent, 1).await;
+    let note = unused["context_note"].as_str().unwrap();
+    assert!(note.contains("base was not used"), "{note}");
+}
+
 mod crash {
     use super::*;
     use common::harness::{Server, assert_checks_green, bootstrap, count, request};

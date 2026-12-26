@@ -10,13 +10,17 @@
 //! A thread that cannot be continued, because what the team is run with changed
 //! or it was made on another machine, is replaced by a new one.
 //!
+//! A thread without a session yet starts as a fork of the team's base in use
+//! (see [`crate::team_base`]) when there is a usable one on the run's machine.
+//! It then runs in the base's folder for as long as it lives.
+//!
 //! No events: like a run's use of a context, this is operational state.
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::json;
 
 use crate::StoreError;
-use crate::{agents, project_contexts};
+use crate::{agents, project_contexts, team_base};
 
 const ENGINE_CHANGED: &str = "the team's engine changed";
 const OTHER_MACHINE: &str = "the team's thread on this card was made on another machine";
@@ -139,7 +143,144 @@ pub fn attach(tx: &Transaction<'_>, now: i64, run_id: i64) -> Result<(), StoreEr
         "UPDATE run SET context_id = ?1 WHERE id = ?2",
         params![session_id, run_id],
     )?;
+    choose_base(tx, session_id, run_id)?;
     Ok(())
+}
+
+/// Picks what a thread without a session starts from: a fork of the base in
+/// use, or nothing. A thread with a session, and a context that is no thread,
+/// stay as they are.
+pub fn choose_base(tx: &Transaction<'_>, context_id: i64, run_id: i64) -> Result<(), StoreError> {
+    let found: Option<(i64, i64, Option<i64>)> = tx
+        .query_row(
+            "SELECT t.agent_id, i.project_id, r.worker_id
+             FROM card_thread t
+             JOIN agent_context c ON c.id = t.session_id
+             JOIN issue i ON i.id = t.issue_id
+             JOIN run r ON r.id = ?2
+             WHERE t.session_id = ?1 AND c.session_ref IS NULL",
+            [context_id, run_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    let Some((agent_id, project_id, worker_id)) = found else {
+        return Ok(());
+    };
+    let (source, note) = match team_base::fork_source(tx, agent_id, project_id, worker_id)? {
+        Some(Ok(source)) => (Some(source), None),
+        Some(Err(why)) => (None, Some(why)),
+        None => (None, None),
+    };
+    tx.execute(
+        "UPDATE card_thread
+         SET folder = ?2, base_session = ?3, base_commit = ?4, base_mark = ?5, base_note = ?6
+         WHERE session_id = ?1",
+        params![
+            context_id,
+            source.as_ref().map(|s| &s.folder),
+            source.as_ref().map(|s| &s.session),
+            source.as_ref().and_then(|s| s.commit.as_ref()),
+            source.as_ref().map(|s| &s.mark),
+            note
+        ],
+    )?;
+    Ok(())
+}
+
+/// A thread a run is about to fork from its base.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingFork {
+    /// The base's session.
+    pub session: String,
+    /// The commit the base was made at.
+    pub commit: Option<String>,
+    /// The team's standing text is not the one the base was told.
+    pub rules_changed: bool,
+}
+
+/// The fork a run of this context starts with: only for a thread that has no
+/// session of its own yet.
+pub fn pending_fork(conn: &Connection, context_id: i64) -> Result<Option<PendingFork>, StoreError> {
+    let found: Option<(String, Option<String>, String, i64, i64)> = conn
+        .query_row(
+            "SELECT t.base_session, t.base_commit, COALESCE(t.base_mark, ''), t.agent_id,
+                    i.project_id
+             FROM card_thread t
+             JOIN agent_context c ON c.id = t.session_id
+             JOIN issue i ON i.id = t.issue_id
+             WHERE t.session_id = ?1 AND c.session_ref IS NULL AND t.base_session IS NOT NULL",
+            [context_id],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((session, commit, mark, agent_id, project_id)) = found else {
+        return Ok(None);
+    };
+    Ok(Some(PendingFork {
+        session,
+        commit,
+        rules_changed: team_base::standing_mark(conn, agent_id, project_id)? != mark,
+    }))
+}
+
+/// The name of the base's folder a thread runs in.
+pub fn folder(conn: &Connection, context_id: i64) -> Result<Option<String>, StoreError> {
+    Ok(conn
+        .query_row(
+            "SELECT folder FROM card_thread WHERE session_id = ?1",
+            [context_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten())
+}
+
+/// The fork did not work: the thread starts without a base, where it was
+/// going to run.
+pub fn fork_failed(tx: &Transaction<'_>, context_id: i64) -> Result<(), StoreError> {
+    tx.execute(
+        "UPDATE card_thread SET base_session = NULL WHERE session_id = ?1",
+        [context_id],
+    )?;
+    Ok(())
+}
+
+/// Why a thread without a session does not fork the base there is.
+pub(crate) fn base_unused(
+    conn: &Connection,
+    context_id: i64,
+) -> Result<Option<String>, StoreError> {
+    Ok(conn
+        .query_row(
+            "SELECT t.base_note FROM card_thread t JOIN agent_context c ON c.id = t.session_id
+             WHERE t.session_id = ?1 AND c.session_ref IS NULL",
+            [context_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten())
+}
+
+/// Whether `session` is the base the thread was forked from, which is never
+/// kept as the thread's own: resuming it would write to the base.
+pub(crate) fn is_base(
+    conn: &Connection,
+    context_id: i64,
+    session: &str,
+) -> Result<bool, StoreError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM card_thread WHERE session_id = ?1 AND base_session = ?2)",
+        params![context_id, session],
+        |row| row.get(0),
+    )?)
 }
 
 pub fn is_thread(conn: &Connection, context_id: i64) -> Result<bool, StoreError> {

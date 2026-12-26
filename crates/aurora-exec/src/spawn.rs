@@ -120,7 +120,20 @@ pub fn prepare(spec: &Spec<'_>) -> Result<Prepared, String> {
             tree.display()
         ));
     }
-    let workdir = spec.worktree.map(|(tree, _)| tree.to_path_buf());
+    // Started in a context's folder, the working copy of an agent with its own
+    // `work_dir` is that folder.
+    let own = spec
+        .work_dir
+        .filter(|_| spec.context_dir.is_some() && spec.worktree.is_none());
+    if let Some(work) = own
+        && !Path::new(work).is_dir()
+    {
+        return Err(format!("the agent's work_dir {work} does not exist"));
+    }
+    let workdir = spec
+        .worktree
+        .map(|(tree, _)| tree.to_path_buf())
+        .or_else(|| own.map(PathBuf::from));
     let cwd = match (spec.context_dir, spec.worktree, spec.work_dir) {
         (Some(folder), _, _) => {
             std::fs::create_dir_all(folder)
@@ -220,7 +233,7 @@ pub fn prepare(spec: &Spec<'_>) -> Result<Prepared, String> {
     // CLAUDE.md from an added folder only when told to.
     const ADDED_MEMORY: &str = "CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD";
     if spec.context_dir.is_some()
-        && spec.worktree.is_some()
+        && workdir.is_some()
         && is_claude(spec.command)
         && std::env::var_os(ADDED_MEMORY).is_none()
     {

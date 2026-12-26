@@ -532,6 +532,8 @@ pub struct Run {
     /// For a run in its team's thread on the card (see `threads`), the first
     /// run of that thread; `None` for a run without one.
     pub thread_first_run: Option<i64>,
+    /// The run's thread was forked from its team's base.
+    pub thread_forked: bool,
     /// Something to know about the run's context: a resume that failed and
     /// started fresh, instructions held back until a person approves them.
     pub context_note: Option<String>,
@@ -729,7 +731,9 @@ const RUN_SELECT: &str = concat!(
         r.worker_id, r.lease_until, r.cancel_requested, r.not_before, r.restart_of,
         r.restart_attempt, r.continues_run, r.continue_note,
         (SELECT MIN(x.id) FROM run x JOIN card_thread t ON t.session_id = x.context_id
-         WHERE x.context_id = r.context_id)
+         WHERE x.context_id = r.context_id),
+        EXISTS (SELECT 1 FROM card_thread t
+         WHERE t.session_id = r.context_id AND t.base_session IS NOT NULL)
      FROM run r
      LEFT JOIN agent_context cx ON cx.id = r.context_id
      JOIN agent a ON a.id = r.agent_id
@@ -829,6 +833,7 @@ fn run_row(row: &Row<'_>) -> rusqlite::Result<RunDetail> {
             continues_run: row.get(77)?,
             continue_note: row.get(78)?,
             thread_first_run: row.get(79)?,
+            thread_forked: row.get(80)?,
             artifacts: Vec::new(),
         },
         message: row.get(28)?,
@@ -2094,6 +2099,22 @@ pub fn set_message(
     if changed == 0 {
         return Err(conflict("the run is not starting"));
     }
+    Ok(())
+}
+
+/// Adds to the first message of a run that has not ended what only became
+/// known once its working copy was made.
+pub fn append_message(tx: &Transaction<'_>, run_id: i64, text: &str) -> Result<(), StoreError> {
+    let message: String =
+        tx.query_row("SELECT message FROM run WHERE id = ?1", [run_id], |row| {
+            row.get(0)
+        })?;
+    let whole = format!("{}\n\n{}", message.trim_end(), redact_keys(text));
+    check_message(&whole)?;
+    tx.execute(
+        "UPDATE run SET message = ?1 WHERE id = ?2 AND status IN ('starting', 'running')",
+        params![whole, run_id],
+    )?;
     Ok(())
 }
 

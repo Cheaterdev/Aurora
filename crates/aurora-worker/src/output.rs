@@ -200,6 +200,18 @@ impl Spool {
         Ok(())
     }
 
+    /// Whether `text` is in the output from `offset` on (its last 64 KiB).
+    pub fn says_since(&mut self, offset: u64, text: &str) -> bool {
+        let from = offset.max(self.written.saturating_sub(64 * 1024));
+        let mut bytes = Vec::new();
+        let read = self.file.seek(SeekFrom::Start(from)).and_then(|_| {
+            (&mut self.file)
+                .take(self.written - from)
+                .read_to_end(&mut bytes)
+        });
+        read.is_ok() && String::from_utf8_lossy(&bytes).contains(text)
+    }
+
     pub fn written(&self) -> u64 {
         self.written
     }

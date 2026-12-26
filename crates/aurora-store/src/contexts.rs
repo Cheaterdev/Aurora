@@ -681,6 +681,7 @@ pub fn record_use(
     // one that did the work, for when the card is sent back.
     let session_ref = match session_ref {
         Some(_) if sits_out(tx, id, run_id)? => None,
+        Some(session) if crate::threads::is_base(tx, id, session)? => None,
         other => other,
     };
     if !is_review(tx, run_id)? {
@@ -1393,6 +1394,15 @@ pub fn plan_run(
             plan.note = Some(match plan.note {
                 Some(held) => format!("{why}; {held}"),
                 None => why.to_string(),
+            });
+        }
+        if !context.has_session
+            && let Some(why) = crate::threads::base_unused(conn, context.id)?
+        {
+            let why = format!("the team's base was not used: {why}");
+            plan.note = Some(match plan.note {
+                Some(held) => format!("{held}; {why}"),
+                None => why,
             });
         }
         return Ok(plan);

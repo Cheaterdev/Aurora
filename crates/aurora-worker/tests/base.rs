@@ -318,6 +318,101 @@ async fn a_worker_builds_a_base_and_a_lost_lease_or_a_cancel_leaves_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_worker_forks_the_base_resumes_the_fork_and_starts_over_when_it_is_gone() {
+    let w = World::new().await;
+    let gone = w.dir.path().join("sessions-gone");
+    let result = json!({"type": "result", "subtype": "success", "result": "the map",
+                        "usage": {"input_tokens": 900, "output_tokens": 10}});
+    w.set_args(vec![
+        "--keeps".into(),
+        gone.display().to_string(),
+        "--say".into(),
+        result.to_string(),
+    ])
+    .await;
+    let (stop, task) = w.run_worker();
+
+    let build = w.start().await;
+    w.wait_state(build, "succeeded").await;
+    let waiting = w.base().await["waiting"]["id"].clone();
+    w.server
+        .owner(
+            "POST",
+            &format!("{TEAM}/base/approve"),
+            Some(json!({"id": waiting})),
+        )
+        .await;
+    let base = format!("new-{build}");
+
+    let run = async || {
+        let id = w.server.queue(w.agent, 1).await;
+        let began = std::time::Instant::now();
+        loop {
+            let run = w.server.owner("GET", &format!("/runs/{id}"), None).await;
+            if run["status"] == "succeeded" {
+                return run;
+            }
+            assert!(began.elapsed() < WAIT && run["status"] != "failed", "{run}");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    // What the program was started with, the last time it was.
+    let last = |text: &str, name: &str| {
+        let line = text.lines().rfind(|line| line.contains(name));
+        line.unwrap_or_else(|| panic!("{text}")).replace('\\', "/")
+    };
+    let transcript = async |run: &Value| {
+        let path = format!("/api/v1/runs/{}/transcript.txt", run["id"]);
+        w.server.call("GET", &path, &w.server.owner, None).await.1
+    };
+
+    let first = run().await;
+    let said = transcript(&first).await;
+    let args = last(&said, "ARGS: ");
+    assert!(
+        args.contains(&format!("--resume|{base}|--fork-session")),
+        "{args}"
+    );
+    let cwd = last(&said, "CWD: ");
+    assert!(cwd.contains("/base-folders/"), "{cwd}");
+    assert_eq!(first["thread_forked"], true, "{first}");
+    let message = first["message"].as_str().unwrap();
+    assert!(
+        message.contains("forked from your team's base"),
+        "{message}"
+    );
+    assert!(
+        message.contains("has not changed since commit"),
+        "{message}"
+    );
+
+    let again = run().await;
+    let said = transcript(&again).await;
+    let args = last(&said, "ARGS: ");
+    assert!(
+        args.contains(&format!("--resume|forked-{}", first["id"])),
+        "{args}"
+    );
+    assert!(!args.contains("--fork-session"), "{args}");
+    assert!(last(&said, "CWD: ").ends_with(cwd.split("CWD: ").nth(1).unwrap()));
+
+    // Neither the thread's session nor the base can be continued: the base is
+    // forked again, and then the run starts fresh.
+    std::fs::write(&gone, "").unwrap();
+    let fresh = run().await;
+    let said = transcript(&fresh).await;
+    let args = last(&said, "ARGS: ");
+    assert!(!args.contains("--resume"), "{args}");
+    assert_eq!(fresh["thread_forked"], false, "{fresh}");
+    let note = fresh["context_note"].as_str().unwrap();
+    assert!(note.contains("forking the team's base failed"), "{note}");
+    assert!(said.contains("--fork-session"), "{said}");
+    w.server.assert_checks().await;
+    let _ = stop.send(());
+    let _ = task.await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_older_worker_is_given_no_build_and_the_build_says_to_update_it() {
     let w = World::new().await;
     let id = w.start().await;
