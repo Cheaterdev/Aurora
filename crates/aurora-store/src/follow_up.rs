@@ -35,7 +35,7 @@ pub struct Made {
 
 /// The context the task for `team` gets: the area it owns in the project, if
 /// any. `wanted` picks one when it owns several.
-fn area_of(
+pub(crate) fn area_of(
     conn: &Connection,
     team: i64,
     project_id: i64,

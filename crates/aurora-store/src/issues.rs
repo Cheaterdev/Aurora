@@ -685,6 +685,30 @@ pub fn create_issue(
     project_key: &str,
     new: NewIssue,
 ) -> Result<IssueDetail, StoreError> {
+    create(tx, now, actor, project_key, new, None)
+}
+
+/// A task a summoned team proposed in the answer of run `run_id`. Its event
+/// says so, and no workflow reacts to it: a person decides what becomes of it.
+pub(crate) fn create_proposed(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project_key: &str,
+    new: NewIssue,
+    run_id: i64,
+) -> Result<IssueDetail, StoreError> {
+    create(tx, now, actor, project_key, new, Some(run_id))
+}
+
+fn create(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project_key: &str,
+    new: NewIssue,
+    proposed_by_run: Option<i64>,
+) -> Result<IssueDetail, StoreError> {
     let title = clean_title(&new.title)?;
     let description = new.description.unwrap_or_default();
     check_description(&description)?;
@@ -828,6 +852,11 @@ pub fn create_issue(
         && let Some(map) = payload.as_object_mut()
     {
         map.insert("intake".into(), json!(crossing));
+    }
+    if let Some(run_id) = proposed_by_run
+        && let Some(map) = payload.as_object_mut()
+    {
+        map.insert("proposal".into(), json!(run_id));
     }
     emit(
         tx,

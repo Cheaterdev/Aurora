@@ -1021,9 +1021,9 @@ async fn mention_triggers_follow_the_registry() {
         .await;
     assert_eq!(own.payload["user_kind"], "agent");
     assert!(f.triggers(&own).await.is_empty(), "self mention");
-    // Another agent mentioning it does wake it.
+    // Nor does another team: a team does not call a team.
     let peer = f.mention(agent_principal(b), "AA", 1, "ping @agenta").await;
-    assert_eq!(f.triggers(&peer).await.len(), 1);
+    assert!(f.triggers(&peer).await.is_empty());
 
     // Project rules: agenta may not be woken in BB, agentb may.
     let outside = f.mention(owner(), "BB", 1, "@agenta").await;

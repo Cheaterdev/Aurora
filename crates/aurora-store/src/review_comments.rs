@@ -269,6 +269,7 @@ pub fn add(
             .as_ref()
             .map(|a| (a.path.clone(), a.side.as_str(), a.line)),
     };
+    let team_speaks = crate::agents::is_uncalled_team(tx, actor.user_id, now)?;
     let comment = comments::insert(
         tx,
         now,
@@ -279,6 +280,7 @@ pub fn add(
         &body,
         Some(&place),
         None,
+        team_speaks,
     )?;
     let root = new.parent.unwrap_or(comment.id);
     let thread = thread(tx, key, found.id, root)?;

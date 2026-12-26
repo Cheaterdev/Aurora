@@ -1334,7 +1334,11 @@ impl Runner {
                     request.message = Some(aurora_store::reviews::reviewer_prompt(tx, review)?);
                 }
                 if let Some(comment) = question {
-                    request.message = Some(aurora_store::questions::message(tx, comment)?);
+                    request.message = Some(aurora_store::questions::message(
+                        tx,
+                        comment,
+                        request.agent_id,
+                    )?);
                 }
                 runner.create_marked(tx, now_millis(), &request, None, question.is_some())
             })

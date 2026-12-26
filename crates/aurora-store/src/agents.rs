@@ -510,6 +510,15 @@ pub struct AgentAccess {
     pub projects: Vec<String>,
 }
 
+/// Whether the user is an agent team.
+pub(crate) fn is_registered(conn: &Connection, user_id: i64) -> Result<bool, StoreError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM agent WHERE user_id = ?1)",
+        [user_id],
+        |row| row.get(0),
+    )?)
+}
+
 pub(crate) fn is_coordinator(conn: &Connection, user_id: i64) -> Result<bool, StoreError> {
     Ok(conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM agent WHERE user_id = ?1 AND role = 'coordinator')",
@@ -1113,9 +1122,11 @@ pub struct Trigger {
 ///   mentioned user wrote the comment;
 /// * `comment.created` of a person's reply that mentions no agent is
 ///   `Mentioned` for the agent that last wrote in the thread;
-/// * a `Mentioned` trigger is a question when a person asks a team that has
-///   worked on the card (see [`crate::questions`]); a reply without a mention
-///   asks nothing of a team that has not;
+/// * a `Mentioned` trigger of a person's comment is a question (see
+///   [`crate::questions`]); a reply without a mention asks only a team that
+///   worked on the card or was asked about it before;
+/// * a team does not call a team: a mention in a comment an agent wrote gives
+///   nothing unless a workflow wrote it, itself or from one of its runs;
 /// * `review.reviewer_requested`, and `review.opened` for the reviewers it
 ///   carries over, are `Review` for each registered agent among them. These
 ///   need no trigger flag: being asked to review is the request.
@@ -1155,7 +1166,8 @@ pub fn triggers_for_event(conn: &Connection, event: &Event) -> Result<Vec<Trigge
         "mention.created" => {
             let mentioned = payload["user_id"].as_i64();
             let wanted = payload["user_kind"].as_str() == Some("agent")
-                && mentioned != payload["author_id"].as_i64();
+                && mentioned != payload["author_id"].as_i64()
+                && payload["starts_nothing"] != true;
             (
                 mentioned.filter(|_| wanted),
                 TriggerReason::Mentioned,
@@ -1206,13 +1218,14 @@ pub fn triggers_for_event(conn: &Connection, event: &Event) -> Result<Vec<Trigge
         _ => None,
     };
     let question = match asker {
-        Some(asker) => {
-            crate::workflow_engine::is_person(conn, asker)?
-                && crate::questions::worked_on(conn, event.entity_id, agent_id)?
-        }
+        Some(asker) => crate::workflow_engine::is_person(conn, asker)?,
         None => false,
     };
-    if event.kind == "comment.created" && !question {
+    if event.kind == "comment.created"
+        && !(question
+            && (crate::questions::worked_on(conn, event.entity_id, agent_id)?
+                || crate::questions::asked_before(conn, event.entity_id, agent_id)?))
+    {
         return Ok(Vec::new());
     }
     let issue = match event.kind.as_str() {
@@ -1242,6 +1255,19 @@ pub fn triggers_for_event(conn: &Connection, event: &Event) -> Result<Vec<Trigge
         review: None,
         question,
     }])
+}
+
+/// Whether what `user` writes now is a team speaking for itself, which calls no
+/// other team: it has no run of a workflow going.
+pub(crate) fn is_uncalled_team(conn: &Connection, user: i64, now: i64) -> Result<bool, StoreError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM agent a WHERE a.user_id = ?1
+             AND NOT EXISTS (SELECT 1 FROM run r WHERE r.agent_id = a.id
+                             AND r.workflow_id IS NOT NULL AND r.question_id IS NULL
+                             AND r.started <= ?2 AND r.finished IS NULL))",
+        params![user, now],
+        |row| row.get(0),
+    )?)
 }
 
 /// The `Review` triggers of a review event: one per asked agent that is a

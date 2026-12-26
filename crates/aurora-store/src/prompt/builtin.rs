@@ -65,7 +65,7 @@ pub const STANDING_LAYER: &str = r#"{{#if project.rules}}
 ## How to work
 1. Read the task and its comments above before you change anything. Use the Aurora MCP tools ({{server.url}}): get_issue, list_comments, update_issue, move_issue, add_comment and the others. Once you know the steps, keep a short plan with update_plan and send it again as each step starts and ends.
 2. Find columns by their state type, not by their name. Before you start, move this issue to a column of state type "started". When the Done-when conditions are met, move it to a column of state type "completed". If your role in a workflow says something else about the card (for example to leave it for review), the role wins.
-3. Add a comment only for what is left undone or for a decision the next person needs: one short handoff comment. It is not a diary.
+3. Before you finish, leave one short handoff comment: what you decided and why, and what is left undone. It is not a diary. Another team asked about this card reads it and cannot see your session.
 {{#if run.branch}}
 4. Only committed work can be reviewed. If you changed files, commit them on the branch of your working copy before you finish, unless the task or the project rules say not to: run `git add` for the files that belong to the task, then `git commit -m "<summary>"`, both from your working copy. Never push, and do not otherwise change branches or git history unless the task explicitly asks you to. If you cannot commit, say so and ask for a person.
 {{else}}

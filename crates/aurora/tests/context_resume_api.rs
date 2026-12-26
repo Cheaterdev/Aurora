@@ -1618,3 +1618,96 @@ async fn a_team_that_worked_on_a_card_answers_a_question_from_its_thread() {
     assert_eq!(server.sql::<i64>("SELECT COUNT(*) FROM change_revision"), 0);
     server.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_team_that_did_not_work_on_a_card_is_summoned_and_only_proposes() {
+    let mut server = Server::boot_as(options(), true).await;
+    let said = "Looks sound.\n- PROPOSE: Add a dark theme | The card ships light only.";
+    let said = json!({"type": "result", "subtype": "success", "result": said}).to_string();
+    server.agent("checker", &["--say", &said], json!({})).await;
+    server
+        .owner(
+            "POST",
+            "/projects/AA/workflows",
+            Some(json!({"definition": {
+                "name": "loop",
+                "budget": {"max_runs_per_day": 10},
+                "links": [{"key": "new", "on": "issue.created", "settle_seconds": 0,
+                           "action": {"kind": "comment", "text": "a card was made"}}],
+            }})),
+        )
+        .await;
+    server
+        .owner("POST", "/projects/AA/workflows/loop/enable", None)
+        .await;
+    let card = server.owner("GET", "/projects/AA/issues/1", None).await;
+    let cards = "SELECT COUNT(*) FROM issue";
+    let before: i64 = server.sql(cards);
+
+    // Asked twice: the second time without a mention, and nothing is proposed
+    // a second time.
+    let asked = server
+        .owner(
+            "POST",
+            "/projects/AA/issues/1/comments",
+            Some(json!({"body": "@checker what do you think?"})),
+        )
+        .await;
+    for (runs, body) in [(1, None), (2, Some("anything else?"))] {
+        if let Some(body) = body {
+            server
+                .owner(
+                    "POST",
+                    "/projects/AA/issues/1/comments",
+                    Some(json!({"body": body, "parent": id_of(&asked)})),
+                )
+                .await;
+        }
+        let answers = format!(
+            "SELECT COUNT(*) FROM comment c JOIN user u ON u.id = c.author_id
+             WHERE u.name = 'checker' AND c.parent_id = {}",
+            id_of(&asked)
+        );
+        let started = Instant::now();
+        while server.sql::<i64>(&answers) < runs {
+            assert!(started.elapsed() < Duration::from_secs(30), "no answer");
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let answer: String = server.sql("SELECT body FROM comment ORDER BY id LIMIT 1 OFFSET 1");
+    assert!(
+        answer.starts_with("(Summoned for advice: this team did not work on this card.)"),
+        "{answer}"
+    );
+    let made: i64 = server.sql("SELECT MAX(number) FROM issue");
+    assert!(
+        answer.contains(&format!(
+            "Proposed task AA-{made} (checker): Add a dark theme"
+        )),
+        "{answer}"
+    );
+    let run = server.run(server.sql("SELECT MIN(id) FROM run")).await;
+    let message = text(&run, "message");
+    assert!(message.contains("did not work on this card"), "{message}");
+    assert!(message.contains("## The change"), "{message}");
+
+    assert_eq!(server.sql::<i64>(cards), before + 1);
+    let proposed = server
+        .owner("GET", &format!("/projects/AA/issues/{made}"), None)
+        .await;
+    assert_eq!(proposed["assignee_id"], Value::Null, "{proposed}");
+    assert!(
+        text(&proposed, "description").contains("Proposed from AA-1 by checker"),
+        "{proposed}"
+    );
+    let after = server.owner("GET", "/projects/AA/issues/1", None).await;
+    for field in ["column_id", "assignee_id", "title", "description"] {
+        assert_eq!(after[field], card[field], "{field}");
+    }
+    assert_eq!(server.sql::<i64>("SELECT COUNT(*) FROM run"), 2);
+    let workflow_spoke = "SELECT COUNT(*) FROM comment WHERE body = 'a card was made'";
+    assert_eq!(server.sql::<i64>(workflow_spoke), 0);
+    server.shutdown().await;
+}

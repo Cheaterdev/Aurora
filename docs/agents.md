@@ -252,14 +252,23 @@ the server runs.
 
 ### Asking a team why
 
-When a **person** mentions a team that has worked on the card, or replies to
-what it wrote there, the team is only asked a question. The reply needs no
-mention: it goes to the team that last wrote in the thread. A mention of a team
-that has not worked on the card starts an ordinary `mentioned` run, as does a
-mention written by an agent.
+When a **person** mentions a team, or replies to what it wrote, the team is only
+asked a question. The reply needs no mention: it goes to the team that last
+wrote in the thread, if that team worked on the card or was asked before.
 
-The run that answers continues the team's thread on the card. It changes
-nothing:
+A team that worked on the card answers from its thread on it. A team that did
+not is **summoned**: it starts from its base, reads the card, the handoffs and
+the change, and its answer says it did not do the work. It may propose tasks
+with lines of the form `PROPOSE: title | what and why` (a coordinator:
+`PROPOSE for <team>: title | why`). Aurora makes at most five of them into
+backlog tasks that nobody is assigned to, tagged with the team's area if it owns
+exactly one, and no workflow reacts to their creation.
+
+A **team does not call a team**: a mention in a comment an agent wrote starts
+nothing, unless a workflow wrote it, in an action or from one of its runs. To
+hand work on otherwise, assign the card.
+
+The run that answers changes nothing:
 
 - its key only reads, it gets no working copy and never the agent's
   `work_dir`, and Claude Code is started with `Edit`, `Write`, `NotebookEdit`,

@@ -488,6 +488,7 @@ fn emit_mention(
     comment: &Comment,
     user: &Mentionable,
     body: &str,
+    team_speaks: bool,
 ) -> Result<(), StoreError> {
     let issue = &comment.issue;
     if user.kind == "team" {
@@ -508,6 +509,18 @@ fn emit_mention(
             &message,
         )?;
     }
+    let mut payload = json!({
+        "comment_id": comment.id,
+        "issue": { "number": issue.number, "identifier": issue.identifier },
+        "user_id": user.id,
+        "user_name": user.name,
+        "user_kind": user.kind,
+        "author_id": comment.author.id,
+        "snippet": snippet(body),
+    });
+    if team_speaks {
+        payload["starts_nothing"] = json!(true);
+    }
     emit(
         tx,
         now,
@@ -516,15 +529,7 @@ fn emit_mention(
         "issue",
         issue_id,
         "mention.created",
-        &json!({
-            "comment_id": comment.id,
-            "issue": { "number": issue.number, "identifier": issue.identifier },
-            "user_id": user.id,
-            "user_name": user.name,
-            "user_kind": user.kind,
-            "author_id": comment.author.id,
-            "snippet": snippet(body),
-        }),
+        &payload,
     )
 }
 
@@ -537,6 +542,31 @@ pub fn add_comment(
     project_key: &str,
     issue_number: i64,
     new: NewComment,
+) -> Result<Comment, StoreError> {
+    add(tx, now, actor, project_key, issue_number, new, false)
+}
+
+/// The comment a workflow's action writes: the workflow is the one calling
+/// whom it mentions, not the team it writes as.
+pub(crate) fn add_workflow_comment(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project_key: &str,
+    issue_number: i64,
+    new: NewComment,
+) -> Result<Comment, StoreError> {
+    add(tx, now, actor, project_key, issue_number, new, true)
+}
+
+fn add(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project_key: &str,
+    issue_number: i64,
+    new: NewComment,
+    by_workflow: bool,
 ) -> Result<Comment, StoreError> {
     let body = clean_body(&new.body)?;
     let project = get_project(tx, project_key)?;
@@ -570,11 +600,30 @@ pub fn add_comment(
             None => return Err(invalid(format!("comment {parent} not found"))),
         }
     }
+    let team_speaks = !by_workflow && crate::agents::is_uncalled_team(tx, actor.user_id, now)?;
     let mut comment = insert(
-        tx, now, actor, &project, issue_id, new.parent, &body, None, None,
+        tx,
+        now,
+        actor,
+        &project,
+        issue_id,
+        new.parent,
+        &body,
+        None,
+        None,
+        team_speaks,
     )?;
     for user in &comment.mentions {
-        if crate::teams::is_human_team(tx, user.user_id)? {
+        if team_speaks
+            && user.user_id != actor.user_id
+            && crate::agents::is_registered(tx, user.user_id)?
+        {
+            comment.notices.push(format!(
+                "@{}: no run is started; a team does not call another team, a person or a \
+                 workflow does",
+                user.name
+            ));
+        } else if crate::teams::is_human_team(tx, user.user_id)? {
             comment.notices.push(format!(
                 "@{}: its members are told and no run is started; a human team's work is done \
                  by its members with their own agents",
@@ -650,6 +699,7 @@ pub(crate) fn insert(
     body: &str,
     review: Option<&ReviewPlace>,
     artifact_revision: Option<i64>,
+    team_speaks: bool,
 ) -> Result<Comment, StoreError> {
     let mentions = resolve_mentions(tx, body)?;
     let anchor = review.and_then(|r| r.anchor.as_ref());
@@ -705,7 +755,17 @@ pub(crate) fn insert(
         &payload,
     )?;
     for user in &mentions {
-        emit_mention(tx, now, actor, project, issue_id, &comment, user, body)?;
+        emit_mention(
+            tx,
+            now,
+            actor,
+            project,
+            issue_id,
+            &comment,
+            user,
+            body,
+            team_speaks,
+        )?;
     }
     Ok(comment)
 }
@@ -792,7 +852,18 @@ pub fn edit_comment(
         }),
     )?;
     for user in mentions.iter().filter(|u| !already.contains(&u.id)) {
-        emit_mention(tx, now, actor, &project, issue_id, &comment, user, &body)?;
+        let team_speaks = crate::agents::is_uncalled_team(tx, actor.user_id, now)?;
+        emit_mention(
+            tx,
+            now,
+            actor,
+            &project,
+            issue_id,
+            &comment,
+            user,
+            &body,
+            team_speaks,
+        )?;
     }
     Ok(comment)
 }

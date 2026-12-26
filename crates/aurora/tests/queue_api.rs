@@ -471,15 +471,16 @@ async fn a_second_trigger_for_an_issue_with_a_queued_run_is_dropped() {
     server.assign("AA", 2, user).await;
     let r2 = server.run_of("AA-2").await;
     assert_eq!(server.run(r2).await["status"], "queued");
-    // A mention is another trigger for the same issue: the queued run is the
-    // pending intent, so it is dropped, not queued a second time.
+    // Assigning it again is another trigger for the same issue: the queued run
+    // is the pending intent, so it is dropped, not queued a second time.
     server
         .owner(
-            "POST",
-            "/projects/AA/issues/2/comments",
-            Some(json!({"body": "@bot again"})),
+            "PATCH",
+            "/projects/AA/issues/2",
+            Some(json!({"assignee_id": null})),
         )
         .await;
+    server.assign("AA", 2, user).await;
     server.settle().await;
     let runs = server.owner("GET", "/runs?issue=AA-2", None).await;
     assert_eq!(runs.as_array().unwrap().len(), 1);

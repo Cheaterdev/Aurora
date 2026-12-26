@@ -1,23 +1,32 @@
-//! A **question**: a person mentions a team that worked on a card, or replies
-//! to what it wrote there, and the team answers from its thread on the card.
+//! A **question**: a person mentions a team on a card, or replies to what it
+//! wrote there. A team that worked on the card answers from its thread on it. A
+//! team that did not is **summoned**: it starts from its base, is told it did
+//! not do the work, and may propose tasks for its area.
 //!
 //! The run that answers only answers. It has a read-only key and no working
 //! copy, is not the card's active run, is held by nothing that holds work, sets
 //! off no workflow action, and what it says last is posted by Aurora as a reply
-//! in the thread of the question. That reply mentions nobody.
+//! in the thread of the question. That reply mentions nobody. Proposed tasks
+//! are made by Aurora from the answer, unassigned, and set nothing off either.
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::StoreError;
 use crate::auth::{Principal, Role, Scope};
-use crate::comments;
+use crate::issues::{self, NewIssue};
 use crate::outcome::MAX_QUESTION_CHARS;
 use crate::prompt;
 use crate::runs::{self, RunStatus};
+use crate::teams::{self, Named};
+use crate::{agents, changes, comments, follow_up};
 
 /// The most of the card's description and of one comment the message repeats.
 const MAX_QUOTED_CHARS: usize = 4 * MAX_QUESTION_CHARS;
 const THREAD_COMMENTS: i64 = 20;
+/// The most tasks one answer makes, and changed files the message lists.
+const MAX_PROPOSALS: usize = 5;
+const MAX_LISTED_FILES: usize = 50;
+const PROPOSE: &str = "PROPOSE";
 
 pub fn is_question(conn: &Connection, run_id: i64) -> Result<bool, StoreError> {
     Ok(conn.query_row(
@@ -37,6 +46,33 @@ pub(crate) fn worked_on(
         "SELECT EXISTS (SELECT 1 FROM run WHERE issue_id = ?1 AND agent_id = ?2
                         AND question_id IS NULL AND started IS NOT NULL)",
         [issue_id, agent_id],
+        |row| row.get(0),
+    )?)
+}
+
+/// Whether the agent was asked about the card before.
+pub(crate) fn asked_before(
+    conn: &Connection,
+    issue_id: i64,
+    agent_id: i64,
+) -> Result<bool, StoreError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM run WHERE issue_id = ?1 AND agent_id = ?2
+                        AND question_id IS NOT NULL)",
+        [issue_id, agent_id],
+        |row| row.get(0),
+    )?)
+}
+
+/// Whether the question's run is a summons: its team had done no work on the
+/// card when it was asked.
+fn is_summons(conn: &Connection, run_id: i64) -> Result<bool, StoreError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM run q WHERE q.id = ?1 AND q.question_id IS NOT NULL
+             AND NOT EXISTS (SELECT 1 FROM run w WHERE w.issue_id = q.issue_id
+                             AND w.agent_id = q.agent_id AND w.question_id IS NULL
+                             AND w.started <= q.created))",
+        [run_id],
         |row| row.get(0),
     )?)
 }
@@ -79,17 +115,40 @@ fn quoted(text: &str) -> String {
     runs::clip(text.trim(), MAX_QUOTED_CHARS)
 }
 
-/// The first message of the run that answers the comment.
-pub fn message(tx: &Transaction<'_>, comment_id: i64) -> Result<String, StoreError> {
-    let (parent, project, number, title, description, project_id): (
+/// What a summoned team is told about the card's change.
+fn change_block(conn: &Connection, project: &str, number: i64) -> Result<String, StoreError> {
+    let Some(change) = changes::for_issue(conn, project, number)? else {
+        return Ok("## The change\nThe card has no recorded change.".to_string());
+    };
+    let mut text = format!(
+        "## The change\n{} ({}). Read it with get_change and get_change_diff.",
+        change.identifier,
+        change.state.as_str()
+    );
+    if let Some(revision) = change.revisions.last() {
+        text.push_str(&format!("\nNewest revision {}:", revision.revision));
+        for file in revision.files.iter().take(MAX_LISTED_FILES) {
+            text.push_str(&format!("\n- {file}"));
+        }
+        if revision.files.len() > MAX_LISTED_FILES || revision.files_cut {
+            text.push_str("\n- and more");
+        }
+    }
+    Ok(text)
+}
+
+/// The first message of the run of `agent_id` that answers the comment.
+pub fn message(tx: &Transaction<'_>, comment_id: i64, agent_id: i64) -> Result<String, StoreError> {
+    let (parent, project, number, title, description, project_id, issue_id): (
         i64,
         String,
         i64,
         String,
         Option<String>,
         i64,
+        i64,
     ) = tx.query_row(
-        "SELECT COALESCE(c.parent_id, c.id), p.key, i.number, i.title, i.description, p.id
+        "SELECT COALESCE(c.parent_id, c.id), p.key, i.number, i.title, i.description, p.id, i.id
          FROM comment c JOIN issue i ON i.id = c.issue_id JOIN project p ON p.id = i.project_id
          WHERE c.id = ?1",
         [comment_id],
@@ -101,15 +160,25 @@ pub fn message(tx: &Transaction<'_>, comment_id: i64) -> Result<String, StoreErr
                 row.get(3)?,
                 row.get(4)?,
                 row.get(5)?,
+                row.get(6)?,
             ))
         },
     )?;
-    let mut text = format!(
-        "You are asked a question about {project}-{number} \"{title}\". Only answer it. Change \
-         no file, card or code: this run cannot. What you say last is posted as your answer under \
-         the question. Say what you know and why it was decided; say so when you did not do the \
-         work or do not remember."
-    );
+    let summoned = !worked_on(tx, issue_id, agent_id)?;
+    let mut text = if summoned {
+        format!(
+            "A person summoned your team to {project}-{number} \"{title}\" for advice. Your team \
+             did not work on this card: say so. Only answer. Change no file, card or code: this \
+             run cannot. What you say last is posted as your answer under the question."
+        )
+    } else {
+        format!(
+            "You are asked a question about {project}-{number} \"{title}\". Only answer it. \
+             Change no file, card or code: this run cannot. What you say last is posted as your \
+             answer under the question. Say what you know and why it was decided; say so when you \
+             did not do the work or do not remember."
+        )
+    };
     if let Some(description) = description.filter(|d| !d.trim().is_empty()) {
         text.push_str("\n\n## The card\n");
         text.push_str(&quoted(&description));
@@ -141,7 +210,157 @@ pub fn message(tx: &Transaction<'_>, comment_id: i64) -> Result<String, StoreErr
         text.push_str("\n\n");
         text.push_str(&handoffs);
     }
+    if summoned {
+        text.push_str("\n\n");
+        text.push_str(&change_block(tx, &project, number)?);
+        text.push_str(&format!(
+            "\n\n## Proposing work\nWork for your area is not done here. To propose a task, write \
+             a line of its own: `{PROPOSE}: title | what is needed and why`. Aurora makes each \
+             one a task in the backlog that nobody is doing, at most {MAX_PROPOSALS}."
+        ));
+        let user: i64 = tx.query_row(
+            "SELECT user_id FROM agent WHERE id = ?1",
+            [agent_id],
+            |row| row.get(0),
+        )?;
+        if agents::is_coordinator(tx, user)? {
+            text.push_str(&format!(
+                "\nAs the coordinator, read the results of all teams on the card (list_comments) \
+                 and propose the follow-ups. Name the team of each and what it came from: \
+                 `{PROPOSE} for <team>: title | what, why, and which result it came from`."
+            ));
+        }
+    }
     Ok(text)
+}
+
+/// The team named (if one is) and the title and details of a proposal line.
+fn proposal(line: &str) -> Option<(Option<&str>, &str, &str)> {
+    let line = line.trim().trim_start_matches(['-', '*']).trim_start();
+    let (head, rest) = line.strip_prefix(PROPOSE)?.split_once(':')?;
+    let team = match head.trim() {
+        "" => None,
+        head => Some(head.strip_prefix("for ")?.trim().trim_start_matches('@')),
+    };
+    let (title, details) = rest.split_once('|').unwrap_or((rest, ""));
+    Some((team, title.trim(), details.trim())).filter(|(_, title, _)| !title.is_empty())
+}
+
+/// The card a summons answered on, and who answered.
+struct Asked<'a> {
+    run_id: i64,
+    project: &'a str,
+    number: i64,
+    actor: Principal,
+}
+
+/// Makes the task a proposal line asks for, and returns what the answer says in
+/// its place. An open task already proposed from this card is named again.
+fn propose(
+    tx: &Transaction<'_>,
+    now: i64,
+    asked: &Asked<'_>,
+    team: Option<&str>,
+    title: &str,
+    details: &str,
+) -> Result<String, StoreError> {
+    let Asked {
+        run_id,
+        project,
+        number,
+        ref actor,
+    } = *asked;
+    let (project_id, type_id): (i64, i64) = tx.query_row(
+        "SELECT p.id, i.type_id FROM issue i JOIN project p ON p.id = i.project_id
+         WHERE p.key = ?1 AND i.number = ?2",
+        params![project, number],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let title: String = title.chars().take(issues::MAX_TITLE_CHARS).collect();
+    let title = title.trim().to_string();
+    let own: String = tx.query_row(
+        "SELECT name FROM user WHERE id = ?1",
+        [actor.user_id],
+        |row| row.get(0),
+    )?;
+    let found = match team {
+        Some(name) => teams::find(tx, &Named::Name(name.to_string())).ok(),
+        None => Some(actor.user_id),
+    };
+    let named = team.unwrap_or(&own);
+    let from = format!("Proposed from {project}-{number} ");
+    let open: Option<i64> = tx
+        .query_row(
+            "SELECT i.number FROM issue i JOIN \"column\" c ON c.id = i.column_id
+             WHERE i.project_id = ?1 AND i.title = ?2 AND i.archived = 0
+               AND instr(i.description, ?3) > 0
+               AND c.state_type NOT IN ('completed', 'canceled')
+             ORDER BY i.number LIMIT 1",
+            params![project_id, title, from],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(open) = open {
+        return Ok(format!(
+            "Already proposed as {project}-{open} ({named}): {title}"
+        ));
+    }
+    // A team with no area, or with several, leaves the choice to a person.
+    let context_id = match found {
+        Some(team) => follow_up::area_of(tx, team, project_id, None).unwrap_or(None),
+        None => None,
+    };
+    let mut description = format!(
+        "{from}by {own}, summoned there for advice (run {run_id}). For team: {named}. Nobody is \
+         doing it yet."
+    );
+    if !details.is_empty() {
+        description = format!("{details}\n\n{description}");
+    }
+    let new = NewIssue {
+        title: title.clone(),
+        description: Some(description),
+        type_id: Some(type_id),
+        context_id,
+        ..NewIssue::default()
+    };
+    tx.execute_batch("SAVEPOINT proposal")?;
+    match issues::create_proposed(tx, now, actor, project, new, run_id) {
+        Ok(made) => {
+            tx.execute_batch("RELEASE proposal")?;
+            Ok(format!(
+                "Proposed task {project}-{} ({named}): {title}",
+                made.issue.number
+            ))
+        }
+        // A project rule may refuse the card; the answer is posted anyway.
+        Err(err @ StoreError::Rejected(_)) => {
+            tx.execute_batch("ROLLBACK TO proposal; RELEASE proposal")?;
+            Ok(format!("Could not propose \"{title}\": {err}"))
+        }
+        Err(err) => Err(err),
+    }
+}
+
+/// The summoned team's words with each proposal line made into its task.
+fn with_proposals(
+    tx: &Transaction<'_>,
+    now: i64,
+    asked: &Asked<'_>,
+    said: &str,
+) -> Result<String, StoreError> {
+    let mut made = 0;
+    let mut lines = Vec::new();
+    for line in said.lines() {
+        match proposal(line) {
+            Some((team, title, details)) if made < MAX_PROPOSALS => {
+                made += 1;
+                lines.push(propose(tx, now, asked, team, title, details)?);
+            }
+            _ => lines.push(line.to_string()),
+        }
+    }
+    Ok(lines.join("\n"))
 }
 
 /// Posts the end of a question's run as a reply to the question, in the
@@ -155,10 +374,12 @@ pub(crate) fn answer(
     said: Option<&str>,
     error: Option<&str>,
 ) -> Result<(), StoreError> {
-    let found: Option<(i64, i64, i64, bool, String)> = tx
+    let found: Option<(i64, i64, i64, bool, String, i64)> = tx
         .query_row(
-            "SELECT COALESCE(c.parent_id, c.id), r.issue_id, a.user_id, r.context_resumed, p.key
+            "SELECT COALESCE(c.parent_id, c.id), r.issue_id, a.user_id, r.context_resumed, p.key,
+                    i.number
              FROM run r JOIN comment c ON c.id = r.question_id
+             JOIN issue i ON i.id = r.issue_id
              JOIN agent a ON a.id = r.agent_id JOIN project p ON p.id = r.project_id
              WHERE r.id = ?1",
             [run_id],
@@ -169,18 +390,38 @@ pub(crate) fn answer(
                     row.get(2)?,
                     row.get(3)?,
                     row.get(4)?,
+                    row.get(5)?,
                 ))
             },
         )
         .optional()?;
-    let Some((parent, issue_id, user_id, resumed, project)) = found else {
+    let Some((parent, issue_id, user_id, resumed, project, number)) = found else {
         return Ok(());
     };
     if status == RunStatus::Canceled && !limit_hit {
         return Ok(());
     }
+    let actor = Principal {
+        user_id,
+        role: Role::Agent,
+        scope: Scope::Write,
+    };
+    let summoned = is_summons(tx, run_id)?;
     let said = said.map(str::trim).filter(|text| !text.is_empty());
     let body = match said {
+        Some(said) if status == RunStatus::Succeeded && summoned => {
+            let asked = Asked {
+                run_id,
+                project: &project,
+                number,
+                actor,
+            };
+            let said = runs::redact_keys(&said.replace('\0', ""));
+            format!(
+                "(Summoned for advice: this team did not work on this card.)\n\n{}",
+                with_proposals(tx, now, &asked, &said)?
+            )
+        }
         Some(said) if status == RunStatus::Succeeded && resumed => said.to_string(),
         Some(said) if status == RunStatus::Succeeded => {
             format!("(Answered without this team's earlier session.)\n\n{said}")
@@ -197,10 +438,5 @@ pub(crate) fn answer(
         &runs::redact_keys(&body.replace('\0', "")),
         comments::MAX_BODY_CHARS,
     );
-    let actor = Principal {
-        user_id,
-        role: Role::Agent,
-        scope: Scope::Write,
-    };
     comments::add_answer(tx, now, &actor, &project, issue_id, parent, &body, run_id)
 }
