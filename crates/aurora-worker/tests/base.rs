@@ -374,7 +374,7 @@ async fn a_worker_forks_the_base_resumes_the_fork_and_starts_over_when_it_is_gon
         "{args}"
     );
     let cwd = last(&said, "CWD: ");
-    assert!(cwd.contains("/base-folders/"), "{cwd}");
+    assert!(cwd.contains("/worktrees/"), "{cwd}");
     assert_eq!(first["thread_forked"], true, "{first}");
     let message = first["message"].as_str().unwrap();
     assert!(
@@ -394,7 +394,7 @@ async fn a_worker_forks_the_base_resumes_the_fork_and_starts_over_when_it_is_gon
         "{args}"
     );
     assert!(!args.contains("--fork-session"), "{args}");
-    assert!(last(&said, "CWD: ").ends_with(cwd.split("CWD: ").nth(1).unwrap()));
+    assert!(last(&said, "CWD: ").contains("/worktrees/"), "{said}");
 
     // Neither the thread's session nor the base can be continued: the base is
     // forked again, and then the run starts fresh.

@@ -515,14 +515,11 @@ rules are in `docs/api.md` (Runs); this is what runs where.
 ## Agent contexts in runs
 
 A team's thread on a card ([agents.md](agents.md)) is such a context, made by
-Aurora: it starts in `<data folder>/contexts/<id>` too, and Claude Code is given
-the run's working copy with `--add-dir` (with
-`CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1`, so it reads the repository's
-`CLAUDE.md`). A thread forked from the team's base starts in the base's folder,
-`<data folder>/base-folders/<name>`, instead; keep those folders, the sessions
-cannot be continued without them. A team's threads in one project share one build
-folder. Nothing removes old threads yet. A worker's runs save their session too,
-so a later run of the same context or thread on that worker resumes it.
+Aurora. A team's threads in one project share one build folder. Nothing removes
+old threads yet. A worker's runs save their session too, so a later run of the
+same context or thread on that worker resumes it. Update `aurora-worker`
+together with the server: an older one still builds bases outside the checkout,
+where the repository's Claude Code settings do not apply.
 
 A run that uses an agent context (`docs/api.md`, "Contexts in runs") continues
 the context's saved session, saves the session the agent reports as soon as it
@@ -531,17 +528,14 @@ second run waits as `queued`, `waiting_on: "context"`). Everything that is
 specific to the agent program is in `crates/aurora/src/runner/provider.rs`;
 the core stores the reference as opaque text.
 
-- **Where the agent starts.** In `<data folder>/contexts/<context id>`, a folder
-  the runner creates, named by the context's id and never used for another
-  context. Reason: the Claude program stores its sessions per working folder
-  (`~/.claude/projects/<folder name>/<session id>.jsonl`, found by reading file
-  names on a machine that has it; no model was called), so a resume from a
-  different folder, like the new working copy every run gets, may not find the
-  session. This was **not** proven by a real resume from another folder; the
-  safe choice is the default, and the working copy is still named in the first
-  message as the place to work. `AURORA_CONTEXT_FOLDERS=0` (or `false`) starts
-  the agent in the working copy instead; set it only after the manual check
-  below shows resume works from another folder.
+- **Where the agent starts.** In the run's working copy, because Claude Code
+  reads a repository's settings, hooks and permission rules from the folder it
+  starts in. Only a run without one starts in `<data folder>/contexts/<context
+  id>`, a folder the runner creates and never uses for another context
+  (`AURORA_CONTEXT_FOLDERS=0` or `false` turns that off). The working copy
+  changes from run to run, so a resume relies on Claude Code finding the session
+  by its id from another folder (documented from version 2.1.223; **not** proven
+  here with a real program, see the manual check below).
 - **Build folders use disk.** Each context and project keeps
   `<data folder>/builds/<context id>/<project key>` between runs, named to the
   agent through `AURORA_BUILD_FOLDER_VARS` (default `CARGO_TARGET_DIR`; an
@@ -574,10 +568,9 @@ the core stores the reference as opaque text.
   claude -p "What word did I ask you to remember?" --resume <session_id> --output-format stream-json --verbose
   ```
 
-  If the answer names the word, resume works from another folder and
-  `AURORA_CONTEXT_FOLDERS=0` is safe. If the program says `No conversation
-  found with session ID`, keep the default (this is also what the runner treats
-  as a failed resume: it starts the context fresh once and says so).
+  If the answer names the word, runs continue their sessions. If the program
+  says `No conversation found with session ID`, every run that resumes starts
+  fresh with the card's handoffs and says so; update Claude Code.
 
 ## Housekeeping
 

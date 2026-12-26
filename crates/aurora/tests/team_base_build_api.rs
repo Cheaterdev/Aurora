@@ -520,7 +520,7 @@ async fn a_new_thread_forks_the_approved_base_and_later_runs_resume_the_fork() {
     let plain = s.run_on(agent, 1).await;
     let (args, cwd) = started_as(&plain);
     assert!(!args.contains("--fork-session"), "{args}");
-    assert!(cwd.contains("/contexts/"), "{cwd}");
+    assert!(cwd.contains("/worktrees/"), "{cwd}");
     assert_eq!(plain["thread_forked"], false);
     assert_eq!(plain["context_note"], Value::Null, "{plain}");
 
@@ -539,8 +539,8 @@ async fn a_new_thread_forks_the_approved_base_and_later_runs_resume_the_fork() {
         args.contains(&format!("--resume|{base}|--fork-session")),
         "{args}"
     );
-    assert!(args.contains("--add-dir|"), "{args}");
-    assert!(cwd.contains("/base-folders/"), "{cwd}");
+    // In its working copy, where the repository's settings are read.
+    assert!(cwd.contains("/worktrees/"), "{cwd}");
     assert_eq!(first["thread_forked"], true, "{first}");
     let message = first["message"].as_str().unwrap();
     for said in [
@@ -563,7 +563,7 @@ async fn a_new_thread_forks_the_approved_base_and_later_runs_resume_the_fork() {
     let own = format!("forked-session-{}", first["id"]);
     assert!(args.contains(&format!("--resume|{own}")), "{args}");
     assert!(!args.contains("--fork-session"), "{args}");
-    assert_eq!(again_cwd, cwd);
+    assert!(again_cwd.contains("/worktrees/"), "{again_cwd}");
     assert_eq!(again["context_resumed"], true);
     assert!(
         !again["message"]

@@ -122,9 +122,8 @@ pub fn session(agent: &Agent, default_context: Option<&str>) -> Markup {
                 } @else {
                     "Sets the agent's default context. "
                 }
-                "The session grows with every run, and each run costs more. Such a run "
-                "starts in the context's folder, so changing these settings also passes "
-                "the working copy as an extra folder. Context rules set through the API still apply."
+                "The session grows with every run, and each run costs more. "
+                "Context rules set through the API still apply."
             }
         }
     }

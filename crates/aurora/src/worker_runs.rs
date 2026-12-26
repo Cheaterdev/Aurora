@@ -25,7 +25,7 @@ use aurora_store::remote_base_builds;
 use aurora_store::remote_runs::{self, Beat, Held, MadeCopy};
 use aurora_store::request_log::{self, Reply};
 use aurora_store::run_continue;
-use aurora_store::runs::{self, Outcome, RunStatus, WorktreeEnd};
+use aurora_store::runs::{self, Outcome, RunStatus, WorktreeEnd, WorktreeState};
 use aurora_store::rusqlite::Transaction;
 use aurora_store::threads;
 use aurora_store::workers::{self, SettingsVersion, Tool};
@@ -157,8 +157,8 @@ struct RunSpec {
     command: String,
     args: Vec<String>,
     extra_args: Vec<String>,
-    /// The base's folder (under `base-folders`) a forked thread runs in,
-    /// instead of the context's own.
+    /// The base's folder (under `base-folders`) a forked thread without a
+    /// working copy runs in, instead of the context's own.
     thread_folder: Option<String>,
     /// The commit of the base about to be forked: the worker adds to the
     /// message what changed in its copy since.
@@ -172,6 +172,8 @@ struct RunSpec {
     mcp: Option<adapter::Mcp>,
     work_dir: Option<String>,
     message: String,
+    /// `None` for a run with a working copy, so that a worker of any version
+    /// starts it there and not in a context's folder.
     context_id: Option<i64>,
     /// Names the build folder: a team's threads in a project share one.
     build_key: Option<i64>,
@@ -252,6 +254,7 @@ fn session_start(
     run_id: i64,
     context: Option<i64>,
     resumed: bool,
+    folder_needed: bool,
     adapter: Option<&'static adapter::Adapter>,
 ) -> Result<SessionStart, StoreError> {
     let mut start = SessionStart {
@@ -263,7 +266,9 @@ fn session_start(
     let Some(context) = context else {
         return Ok(start);
     };
-    start.thread_folder = threads::folder(tx, context)?;
+    if folder_needed {
+        start.thread_folder = threads::folder(tx, context)?;
+    }
     let Some(provider) = adapter.and_then(|a| a.sessions) else {
         return Ok(start);
     };
@@ -313,7 +318,9 @@ fn restart(tx: &Transaction<'_>, run_id: i64, server_url: &str) -> Result<Value,
     let agent = agents::agent_config(tx, run.agent_id)?;
     let command = agent.private.as_ref().map_or("", |p| p.command.as_str());
     let adapter = adapter::for_agent(agent.tool.as_deref(), command);
-    let session = session_start(tx, run_id, Some(context), false, adapter)?;
+    let folder_needed = run.worktree_state == WorktreeState::None
+        && agent.private.as_ref().is_none_or(|p| p.work_dir.is_none());
+    let session = session_start(tx, run_id, Some(context), false, folder_needed, adapter)?;
     Ok(json!({
         "message": next.message,
         "extra_args": session.extra_args,
@@ -336,7 +343,7 @@ fn spec_of(
     let private = agent
         .private
         .ok_or_else(|| StoreError::from(Rejection::Invalid("the agent has no command".into())))?;
-    let mut args = spawn::context_args(
+    let args = spawn::context_args(
         &private.command,
         private.args,
         run.context_model.as_deref(),
@@ -344,7 +351,6 @@ fn spec_of(
     )
     .map_err(|why| StoreError::from(Rejection::Invalid(why)))?;
     let adapter = adapter::for_agent(agent.tool.as_deref(), &private.command);
-    let session = session_start(tx, run.id, run.context_id, run.context_resumed, adapter)?;
     let mcp = adapter::mcp(adapter, &args, server_url, key);
     let (requested_base, base_ref, clone_url): (Option<String>, Option<String>, Option<String>) =
         tx.query_row(
@@ -355,9 +361,15 @@ fn spec_of(
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;
     let has_copy = clone_url.is_some();
-    if (has_copy || private.work_dir.is_some()) && run.context_id.is_some() {
-        args.extend(adapter::reach_working_copy(adapter));
-    }
+    let folder_needed = !has_copy && private.work_dir.is_none();
+    let session = session_start(
+        tx,
+        run.id,
+        run.context_id,
+        run.context_resumed,
+        folder_needed,
+        adapter,
+    )?;
     // For a run with a working copy, `base_ref` already holds the run's own
     // request or the project's setting.
     let base_branch = if has_copy { base_ref } else { requested_base };
@@ -387,7 +399,7 @@ fn spec_of(
         mcp,
         work_dir: private.work_dir,
         message: detail.message,
-        context_id: run.context_id,
+        context_id: run.context_id.filter(|_| folder_needed),
         build_key: run
             .context_id
             .map(|id| threads::build_key(tx, id))

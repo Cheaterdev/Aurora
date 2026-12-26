@@ -12,7 +12,7 @@
 //!
 //! A thread without a session yet starts as a fork of the team's base in use
 //! (see [`crate::team_base`]) when there is a usable one on the run's machine.
-//! It then runs in the base's folder for as long as it lives.
+//! A run of it without a working copy starts in the base's folder.
 //!
 //! No events: like a run's use of a context, this is operational state.
 
@@ -231,7 +231,7 @@ pub fn pending_fork(conn: &Connection, context_id: i64) -> Result<Option<Pending
     }))
 }
 
-/// The name of the base's folder a thread runs in.
+/// The name of the base's folder of a forked thread.
 pub fn folder(conn: &Connection, context_id: i64) -> Result<Option<String>, StoreError> {
     Ok(conn
         .query_row(

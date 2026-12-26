@@ -838,9 +838,10 @@ clone_url, timeout_seconds, max_run_seconds, server_url, thread_folder,
 changes_since, gone}`. `key` is the run's
 own key, shown once and revoked when the run ends; `extra_args` are the tool's
 arguments for a saved session: resume it, or fork the team's base; MCP is at
-`<server_url>/mcp`. For a thread forked from the base, `thread_folder` names the
-folder under the worker's `base-folders` the program starts in (the working copy
-is then given with `--add-dir`), and `changes_since`, set only for the run that
+`<server_url>/mcp`. The program starts in the run's working copy. Only for a run
+without one are `context_id` and, for a thread forked from the base,
+`thread_folder` set: they name the folder it starts in (`contexts/<id>`, or one
+under the worker's `base-folders`). `changes_since`, set only for the run that
 forks, is the commit the base was made at. `gone` is the text the program prints
 when the session to continue does not exist.
 
@@ -3798,12 +3799,10 @@ agent's key); anything shaped like an API key in it is stored as
   `context.name` (the first message names the context), `context.resumed` and
   `context.instructions`; a template that
   uses none of them gets the same text in front of the message.
-- **Where the agent starts.** In a stable folder of the context,
-  `<data folder>/contexts/<context id>` (never shared between contexts),
-  because the agent program may keep its saved sessions per working folder; the
-  working copy of the run is still where the agent is told to work (first
-  message, `AURORA_WORKDIR`). `AURORA_CONTEXT_FOLDERS=0` turns this off (see
-  `docs/operations.md`).
+- **Where the agent starts.** In the run's working copy. A run without one
+  starts in a stable folder of the context, `<data folder>/contexts/<context
+  id>` (never shared between contexts); `AURORA_CONTEXT_FOLDERS=0` turns that
+  off (see `docs/operations.md`).
 
 A run is `{..., context_id, context_resumed, context_note, context_reason,
 context_name}`; they are `null` for a run without a context. A run in its team's

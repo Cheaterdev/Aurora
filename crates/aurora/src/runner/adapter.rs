@@ -76,19 +76,6 @@ pub fn for_agent(tool: Option<&str>, command: &str) -> Option<&'static Adapter> 
     }
 }
 
-/// The arguments that let a program started in a context's folder work in the
-/// run's working copy, which lies outside it.
-pub fn reach_working_copy(adapter: Option<&Adapter>) -> Vec<String> {
-    if adapter.is_some_and(|a| a.name == claude::ADAPTER.name) {
-        vec![
-            "--add-dir".to_string(),
-            aurora_exec::spawn::WORKDIR.to_string(),
-        ]
-    } else {
-        Vec::new()
-    }
-}
-
 /// An MCP config file for a run: its text and the arguments that name it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Mcp {

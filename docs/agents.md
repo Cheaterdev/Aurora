@@ -189,10 +189,8 @@ their arguments: tick the setting (or add the two patterns) to let them commit.
   adds the fixed flags if they were missing.
 - **Keep one session** sets the default context `main`; clearing it removes the
   default context, but context rules (set through the API) still apply. The session grows with every
-  run, so each run costs more. A run of a context starts in the context's
-  folder, so the form also passes the working copy as `{workdir}`. An agent that
-  gets contexts only from rules, or was given its default context outside the
-  form, needs `--add-dir {workdir}` too: add `{workdir}` under Extra folders.
+  run, so each run costs more. The form still passes `--add-dir {workdir}`; a
+  run with a working copy starts in it, so the argument changes nothing there.
 - **Instructions** that are not empty replace the built-in first message; the
   form says so. Preview the message in the team window, under Instructions.
 
@@ -814,16 +812,19 @@ one that replaces a lost or changed one, forks it (`--resume <base>
 --fork-session`), and later runs resume the fork. The base itself is never
 written to. The first message also says whether the team's rules and areas and
 the code changed since the base was made, and the run page says the thread was
-forked. A forked thread's runs start in the folder the base was made in,
-`<data folder>/base-folders/<name>` on its machine, with the working copy given
-by `--add-dir`. Without a base that can be used (none, or made on another
-computer) the run is a fresh session as before, and says why when there is a
-base. A fork that fails also ends in a fresh session.
+forked. Without a base that can be used (none, or made on another computer) the
+run is a fresh session as before, and says why when there is a base. A fork
+that fails also ends in a fresh session.
 
-Claude Code reads a project's `.claude/settings.json` (permission rules, hooks,
-environment) only from the folder it starts in, so a run of a thread or context
-folder does **not** apply the repository's settings. Aurora's own path limit is
-not affected: it checks the files the run changed.
+**Where a run starts.** In its working copy (the run's git worktree, or the
+agent's `work_dir`), so the repository's `.claude/settings.json` (permission
+rules, hooks, environment) and `CLAUDE.md` apply. A base is built in its
+checkout for the same reason. A run with no working copy starts in a stable
+folder, `<data folder>/contexts/<context id>` (or the base's,
+`<data folder>/base-folders/<name>`, for a forked thread). A session is
+continued by its id from whichever folder the run is in; Claude Code documents
+this from version 2.1.223. An older one reports the session as missing, and the
+run starts over as below.
 
 **Reviews.** A review never continues the session that did the work, and its own
 session is then not kept, so a card sent back resumes the work. A team that only
@@ -838,11 +839,6 @@ recognised.
 the run starts again once without a session; the context's `restarts` count goes
 up, the run's `context_note` says so and the card gets one comment. A crash keeps
 the saved session. `POST /api/v1/contexts/{id}/reset` drops it by hand.
-
-Each run of a context starts in `<data folder>/contexts/<context id>`, because
-the Claude program keeps its sessions per working folder. The working copy is
-still named in the message. `AURORA_CONTEXT_FOLDERS=0` turns this off; read
-"Agent contexts in runs" in [operations.md](operations.md) before you do.
 
 **Build folder.** A run that has a context also gets a folder that the next run
 of the same context reuses, `<data folder>/builds/<context id>/<project key>`,

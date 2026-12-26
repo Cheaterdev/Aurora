@@ -37,7 +37,7 @@ For a switch (a flag without a value), the variable is on when it is `1` or
 | `--transcript-max-bytes <n>` | `AURORA_TRANSCRIPT_MAX_BYTES` | `8388608` (8 MiB) | The size cap of one run's transcript file. 1024 to 1073741824. Hidden. |
 | none | `AURORA_LIMIT_RETRY_WAIT_SECS` | `3600` | How long a run that hit the model provider's usage limit waits before it is restarted when the provider gave no reset time. 60 to 86400. See [agents.md](agents.md). |
 | none | `AURORA_LIMIT_RETRIES` | `3` | How many restarts in a row are tried when the provider gave no reset time. 0 to 20. |
-| none | `AURORA_CONTEXT_FOLDERS` | on | `0` or `false` starts runs that use an agent context in the working folder of the run instead of a stable folder `contexts/<id>` under the data folder. See [agents.md](agents.md). |
+| none | `AURORA_CONTEXT_FOLDERS` | on | `0` or `false` starts a run that uses an agent context and has no working copy in the run's own folder instead of a stable folder `contexts/<id>` under the data folder. A run with a working copy always starts there. See [agents.md](agents.md). |
 | none | `AURORA_BUILD_FOLDER_VARS` | `CARGO_TARGET_DIR` | The environment variables (separated by commas or spaces) set to the build folder `builds/<context id>/<project key>` under the data folder for a run that has a context. Empty turns it off. Read by the server and by a worker. The folder grows. See [agents.md](agents.md). |
 
 Per-agent limits (concurrency, budgets, timeouts) are set on the agent, not

@@ -159,12 +159,10 @@ pub struct RunnerOptions {
     /// The scheduler's safety tick: how late a promotion can be when nothing
     /// woke it (a limit changed by hand).
     pub schedule_every: Duration,
-    /// A run that uses an agent context starts its agent in a stable folder
-    /// of that context (`<data folder>/contexts/<context id>`), not in the
-    /// run's own working copy, because the agent program may keep saved
-    /// sessions per working folder and a resume from another folder may not
-    /// find them. The working copy is still the place to work: the first
-    /// message names it. `AURORA_CONTEXT_FOLDERS=0` turns this off.
+    /// A run that uses an agent context and has no working copy starts its
+    /// agent in a stable folder of that context
+    /// (`<data folder>/contexts/<context id>`). A run with a working copy
+    /// always starts there. `AURORA_CONTEXT_FOLDERS=0` turns this off.
     pub context_folders: bool,
 }
 
@@ -247,7 +245,8 @@ struct Launch {
     work_dir: Option<String>,
     /// The run's working copy and its branch.
     tree: Option<(PathBuf, String)>,
-    /// The stable folder of the run's context.
+    /// The stable folder of the run's context or base, for a run without a
+    /// working copy.
     context_dir: Option<PathBuf>,
     /// The build folder of the run's context and project, and the variables
     /// that name it; `None` for a run without a context.
@@ -1815,7 +1814,8 @@ impl Runner {
             _ => None,
         };
         let mut fork = pending.filter(|_| resume.is_none() && provider.is_some());
-        // A thread forked from a base lives in the base's folder.
+        // Used only when the run has no working copy. A thread forked from a
+        // base then uses the base's folder.
         let context_dir = match base_folder {
             Some(name) => Some(self.base_folder(&name)),
             None => (self.inner.config.options.context_folders
@@ -1875,7 +1875,7 @@ impl Runner {
         {
             first_message = changes;
         }
-        let mut args = match spawn::context_args(
+        let args = match spawn::context_args(
             &private.command,
             private.args,
             started_run.context_model.as_deref(),
@@ -1884,9 +1884,6 @@ impl Runner {
             Ok(args) => args,
             Err(why) => return fail(why),
         };
-        if context_dir.is_some() && code_dir.is_some() {
-            args.extend(adapter::reach_working_copy(adapter));
-        }
         let base_url = self
             .inner
             .store
@@ -2163,9 +2160,6 @@ impl Runner {
                         fork = next.fork;
                         saver = start_saver();
                         if let Some(name) = next.folder {
-                            if launch.context_dir.is_none() && code_dir.is_some() {
-                                launch.args.extend(adapter::reach_working_copy(adapter));
-                            }
                             launch.context_dir = Some(self.base_folder(&name));
                         }
                         let mut message = next.message;

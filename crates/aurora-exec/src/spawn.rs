@@ -30,9 +30,10 @@ pub struct Spec<'a> {
     /// The run's own git worktree and its branch; they replace the working
     /// folder (an explicit `work_dir` never has one).
     pub worktree: Option<(&'a Path, &'a str)>,
-    /// The stable folder of the run's agent context: the process starts in it
-    /// instead of the working copy (created here), and `AURORA_WORKDIR` still
-    /// names the working copy.
+    /// The stable folder of the run's agent context or base, created here. The
+    /// process starts in it only when the run has no working copy (neither
+    /// `worktree` nor `work_dir`): an agent program reads a repository's
+    /// settings, hooks and permission rules from the folder it starts in.
     pub context_dir: Option<&'a Path>,
     /// The context's build folder (created here) and the variables that name
     /// it. A variable the process environment already has is left as it is.
@@ -120,33 +121,19 @@ pub fn prepare(spec: &Spec<'_>) -> Result<Prepared, String> {
             tree.display()
         ));
     }
-    // Started in a context's folder, the working copy of an agent with its own
-    // `work_dir` is that folder.
-    let own = spec
-        .work_dir
-        .filter(|_| spec.context_dir.is_some() && spec.worktree.is_none());
-    if let Some(work) = own
-        && !Path::new(work).is_dir()
-    {
-        return Err(format!("the agent's work_dir {work} does not exist"));
-    }
-    let workdir = spec
-        .worktree
-        .map(|(tree, _)| tree.to_path_buf())
-        .or_else(|| own.map(PathBuf::from));
-    let cwd = match (spec.context_dir, spec.worktree, spec.work_dir) {
-        (Some(folder), _, _) => {
-            std::fs::create_dir_all(folder)
-                .map_err(|err| format!("could not create {}: {err}", folder.display()))?;
-            folder.to_path_buf()
-        }
-        (None, Some((tree, _)), _) => tree.to_path_buf(),
-        (None, None, Some(work)) => {
+    let cwd = match (spec.worktree, spec.work_dir, spec.context_dir) {
+        (Some((tree, _)), _, _) => tree.to_path_buf(),
+        (None, Some(work), _) => {
             let path = PathBuf::from(work);
             if !path.is_dir() {
                 return Err(format!("the agent's work_dir {work} does not exist"));
             }
             path
+        }
+        (None, None, Some(folder)) => {
+            std::fs::create_dir_all(folder)
+                .map_err(|err| format!("could not create {}: {err}", folder.display()))?;
+            folder.to_path_buf()
         }
         (None, None, None) => {
             // Not the run folder itself: the MCP config with the key is there.
@@ -190,10 +177,7 @@ pub fn prepare(spec: &Spec<'_>) -> Result<Prepared, String> {
     let mut args: Vec<String> = spec
         .args
         .iter()
-        .map(|a| {
-            let work = workdir.as_deref().unwrap_or(&cwd);
-            substitute(a, spec, mcp_path.as_deref(), work)
-        })
+        .map(|a| substitute(a, spec, mcp_path.as_deref(), &cwd))
         .collect();
     if let (Some(mcp), Some(path)) = (spec.mcp, &mcp_path) {
         args.extend(mcp.args.iter().map(|arg| {
@@ -229,16 +213,6 @@ pub fn prepare(spec: &Spec<'_>) -> Result<Prepared, String> {
             }
         }
     }
-    // Started outside its working copy, Claude Code reads the repository's
-    // CLAUDE.md from an added folder only when told to.
-    const ADDED_MEMORY: &str = "CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD";
-    if spec.context_dir.is_some()
-        && workdir.is_some()
-        && is_claude(spec.command)
-        && std::env::var_os(ADDED_MEMORY).is_none()
-    {
-        command.env(ADDED_MEMORY, "1");
-    }
     command
         .env("AURORA_URL", spec.base_url)
         .env("AURORA_API_KEY", spec.key)
@@ -246,7 +220,7 @@ pub fn prepare(spec: &Spec<'_>) -> Result<Prepared, String> {
         .env("AURORA_PROJECT", spec.project)
         .env("AURORA_RUN_ID", spec.run_id.to_string())
         .env("AURORA_TRIGGER", spec.reason)
-        .env("AURORA_WORKDIR", workdir.as_deref().unwrap_or(&cwd))
+        .env("AURORA_WORKDIR", &cwd)
         .env("AURORA_MCP_URL", format!("{}/mcp", spec.base_url))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -390,6 +364,54 @@ mod tests {
         );
         assert!(!crate::build::folder(&data, 3, "AA").exists());
         let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn a_run_with_a_working_copy_starts_there_and_not_in_its_context_folder() {
+        let data = tempfile::tempdir().expect("temp folder");
+        let copy = data.path().join("copy");
+        std::fs::create_dir(&copy).expect("copy");
+        let folder = data.path().join("context");
+        let exe = std::env::current_exe()
+            .expect("test executable")
+            .display()
+            .to_string();
+        let spec = Spec {
+            run_id: 7,
+            issue: "AA-1",
+            project: "AA",
+            reason: "manual",
+            message: "",
+            command: &exe,
+            args: &[],
+            work_dir: None,
+            worktree: Some((&copy, "b")),
+            context_dir: Some(&folder),
+            build: None,
+            extra_args: &[],
+            mcp: None,
+            data_dir: data.path(),
+            base_url: "",
+            key: "",
+        };
+        let started_in = |spec: &Spec<'_>| {
+            let command = prepare(spec).expect("prepared").command;
+            command.as_std().get_current_dir().map(Path::to_path_buf)
+        };
+        assert_eq!(started_in(&spec), Some(copy.clone()));
+        let work = copy.display().to_string();
+        let own = Spec {
+            worktree: None,
+            work_dir: Some(&work),
+            ..spec
+        };
+        assert_eq!(started_in(&own), Some(copy.clone()));
+        assert!(!folder.exists());
+        let without = Spec {
+            work_dir: None,
+            ..own
+        };
+        assert_eq!(started_in(&without), Some(folder.clone()));
     }
 
     #[test]

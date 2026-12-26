@@ -279,10 +279,9 @@ pub struct Config {
     /// How many restarts in a row are tried then; `None` means 3.
     /// `AURORA_LIMIT_RETRIES`, 0 to 20.
     pub limit_retries: Option<i64>,
-    /// Start a run that uses an agent context in a stable folder of its own
-    /// under the data folder, because the agent program may keep its saved
-    /// sessions per working folder. On unless `AURORA_CONTEXT_FOLDERS` is `0`
-    /// or `false`.
+    /// Start a run that uses an agent context and has no working copy in a
+    /// stable folder of its own under the data folder. On unless
+    /// `AURORA_CONTEXT_FOLDERS` is `0` or `false`.
     pub context_folders: bool,
     /// Take a full backup this often while the server runs; `None` means
     /// never. `--backup-every-hours <n>` / `AURORA_BACKUP_EVERY_HOURS`, 1 to 8760.
