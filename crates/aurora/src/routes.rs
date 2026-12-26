@@ -152,6 +152,11 @@ fn api_tables() -> (Table, Table) {
             get(teams::get_base),
         )
         .route(
+            "/projects/{key}/teams/{team}/base/message",
+            &["GET"],
+            get(teams::get_base_message),
+        )
+        .route(
             "/projects/{key}/teams/{team}/base/approve",
             &["POST"],
             post(teams::approve_base),

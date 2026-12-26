@@ -129,6 +129,110 @@ impl Server {
 }
 
 #[tokio::test]
+async fn a_person_reads_the_message_a_base_is_built_from() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Server::open(&dir.path().join("test.db")).await;
+    let owner = common::owner_key(&s.store).await;
+    s.ok(
+        &owner,
+        "POST",
+        "/projects",
+        json!({"key": "TRK", "name": "Tracker"}),
+    )
+    .await;
+    let mut areas = Vec::new();
+    for (name, owns, path) in [
+        ("web", "the pages", "crates/web/src/lib.rs"),
+        ("store", "the data file", "crates/store"),
+        ("docs", "the manual", "docs"),
+    ] {
+        let area = s
+            .ok(
+                &owner,
+                "POST",
+                "/projects/TRK/contexts",
+                json!({"name": name, "owns": owns, "paths": [path]}),
+            )
+            .await;
+        areas.push(area["id"].clone());
+    }
+    for (name, owned) in [("bot", &areas[..2]), ("scout", &areas[..0])] {
+        s.ok(
+            &owner,
+            "POST",
+            "/teams",
+            json!({"sort": "agent", "name": name, "command": "claude",
+                   "projects": ["TRK"], "areas": owned}),
+        )
+        .await;
+    }
+
+    let path = format!("{BASE}/message");
+    let first = s.ok(&owner, "GET", &path, Value::Null).await;
+    let text = first["text"].as_str().unwrap();
+    for part in [
+        "### store\nIt owns: the data file\nIts folders: crates/store",
+        "### web\nIt owns: the pages\nIts folders: crates/web/src",
+        "## Other areas of this project\n- docs: the manual",
+        "## How to work",
+        "## Look around",
+        "30000 tokens",
+        "Never list files.",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    for card_step in ["move_issue", "add_comment", "lib.rs", "## Project rules"] {
+        assert!(!text.contains(card_step), "{card_step}: {text}");
+    }
+    assert_eq!(first["token_cap"], 30_000);
+    assert_eq!(s.ok(&owner, "GET", &path, Value::Null).await, first);
+
+    let none = s
+        .ok(
+            &owner,
+            "GET",
+            "/projects/TRK/teams/scout/base/message",
+            Value::Null,
+        )
+        .await;
+    let text = none["text"].as_str().unwrap();
+    assert!(
+        text.contains("Your team owns no area of this project."),
+        "{text}"
+    );
+    for part in ["- docs: the manual", "- store: the data file", "- web: "] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+
+    s.ok(
+        &owner,
+        "PATCH",
+        "/projects/TRK",
+        json!({"rules": "Write tests first."}),
+    )
+    .await;
+    let ruled = s.ok(&owner, "GET", &path, Value::Null).await;
+    assert!(
+        ruled["text"]
+            .as_str()
+            .unwrap()
+            .contains("## Project rules\nWrite tests first.")
+    );
+    assert_ne!(ruled["mark"], first["mark"]);
+
+    let web = format!("/projects/TRK/contexts/{}", areas[0]);
+    s.ok(
+        &owner,
+        "PUT",
+        &web,
+        json!({"name": "web", "owns": "the website"}),
+    )
+    .await;
+    let reworded = s.ok(&owner, "GET", &path, Value::Null).await;
+    assert_ne!(reworded["mark"], ruled["mark"]);
+}
+
+#[tokio::test]
 async fn a_base_is_stored_approved_replaced_and_dropped() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("test.db");
@@ -204,6 +308,7 @@ async fn a_base_is_stored_approved_replaced_and_dropped() {
 
     for (method, path, body) in [
         ("GET", BASE.to_string(), Value::Null),
+        ("GET", format!("{BASE}/message"), Value::Null),
         ("POST", format!("{BASE}/approve"), json!({"id": first})),
         ("DELETE", format!("{BASE}/{first}"), Value::Null),
     ] {

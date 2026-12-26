@@ -14,7 +14,7 @@ const INTRO: &str = r#"# Brief for {{issue.key}} "{{issue.title}}" in project {{
 Issue page: {{issue.url}}
 "#;
 
-const RULES: &str = r#"{{#if project.rules}}
+pub(super) const RULES: &str = r#"{{#if project.rules}}
 ## Project rules
 {{project.rules}}
 {{/if}}

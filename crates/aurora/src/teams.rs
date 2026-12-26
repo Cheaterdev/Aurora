@@ -205,6 +205,18 @@ pub(crate) async fn get_base(
     Ok(Json(found).into_response())
 }
 
+pub(crate) async fn get_base_message(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path((project, team)): Path<(String, String)>,
+) -> ApiResult<Response> {
+    let team = named(team);
+    let found = store
+        .read(move |c| team_base::message(c, &actor, &project, &team))
+        .await?;
+    Ok(Json(found).into_response())
+}
+
 pub(crate) async fn approve_base(
     State(store): State<Store>,
     Extension(actor): Extension<Principal>,

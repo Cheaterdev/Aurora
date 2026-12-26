@@ -21,6 +21,7 @@
 //! the change. They never carry the template text, only its length; see
 //! [`templates`].
 
+pub mod base;
 pub mod brief;
 pub mod builtin;
 pub mod catalogue;

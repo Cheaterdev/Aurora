@@ -30,6 +30,7 @@ use crate::StoreError;
 use crate::agents;
 use crate::auth::{Principal, Role};
 use crate::projects::{self, Rejection, conflict, emit_as, invalid};
+use crate::prompt::base;
 use crate::teams::{self, Brief, Member, Named};
 
 pub const MAX_SESSION_REF_CHARS: usize = 1000;
@@ -106,6 +107,19 @@ pub struct Bases {
     pub team: Brief,
     pub in_use: Option<Base>,
     pub waiting: Option<Base>,
+}
+
+/// What a build of the team's base is told.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Message {
+    /// Project key.
+    pub project: String,
+    pub team: Brief,
+    pub text: String,
+    /// The `standing_mark` of a base told this text.
+    pub mark: String,
+    /// The tokens of context the whole session is told to stay within.
+    pub token_cap: u32,
 }
 
 /// The agent team and project a call is about.
@@ -272,6 +286,50 @@ pub fn get(
     read(conn, &target(conn, project, team)?)
 }
 
+fn require_project(conn: &Connection, target: &Target) -> Result<(), StoreError> {
+    let allowed: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM agent_project WHERE agent_id = ?1 AND project_id = ?2)",
+        [target.agent_id, target.project_id],
+        |row| row.get(0),
+    )?;
+    if !allowed {
+        return Err(invalid("the team may not work in this project"));
+    }
+    Ok(())
+}
+
+pub fn message(
+    conn: &Connection,
+    actor: &Principal,
+    project: &str,
+    team: &Named,
+) -> Result<Message, StoreError> {
+    require_person(actor)?;
+    let target = target(conn, project, team)?;
+    require_project(conn, &target)?;
+    let description: String = conn.query_row(
+        "SELECT description FROM agent WHERE id = ?1",
+        [target.agent_id],
+        |row| row.get(0),
+    )?;
+    let cap = base::DEFAULT_TOKEN_CAP;
+    let text = base::compose(
+        conn,
+        &projects::get_project(conn, &target.project)?,
+        target.team.user_id,
+        &target.team.name,
+        &description,
+        cap,
+    )?;
+    Ok(Message {
+        project: target.project,
+        mark: base::mark(&text),
+        team: target.team,
+        text,
+        token_cap: cap,
+    })
+}
+
 fn fact(name: &str, text: &str, max: usize) -> Result<(), StoreError> {
     if text.trim().is_empty() || text.chars().count() > max || text.contains('\0') {
         return Err(invalid(format!("{name} must be 1 to {max} characters")));
@@ -311,14 +369,7 @@ pub fn store(
 ) -> Result<Bases, StoreError> {
     require_person(actor)?;
     let target = target(tx, project, team)?;
-    let allowed: bool = tx.query_row(
-        "SELECT EXISTS (SELECT 1 FROM agent_project WHERE agent_id = ?1 AND project_id = ?2)",
-        [target.agent_id, target.project_id],
-        |row| row.get(0),
-    )?;
-    if !allowed {
-        return Err(invalid("the team may not work in this project"));
-    }
+    require_project(tx, &target)?;
     fact("session id", &new.session_ref, MAX_SESSION_REF_CHARS)?;
     fact("map", &new.map, MAX_MAP_CHARS)?;
     if let Some(commit) = &new.commit {

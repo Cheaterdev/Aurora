@@ -523,6 +523,7 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | GET | `/teams/{team}` | Any | - |
 | PATCH | `/teams/{team}` | Owner | - |
 | GET | `/projects/{key}/teams/{team}/base` | Person | - |
+| GET | `/projects/{key}/teams/{team}/base/message` | Person | - |
 | POST | `/projects/{key}/teams/{team}/base/approve` | Person | - |
 | DELETE | `/projects/{key}/teams/{team}/base/{id}` | Person | - |
 
@@ -3186,6 +3187,15 @@ why a base cannot be used (the team's program, arguments, model, effort or fixed
 folder changed since it was made), else `null`. The agent program's session id
 is never returned. One base per team and project, whatever areas the team owns;
 a team of people has none (`422`). Nothing builds a base yet.
+
+### `GET /api/v1/projects/{key}/teams/{team}/base/message`
+
+For a person: the message a build of that base is told, as `{project, team, text,
+mark, token_cap}`. The text has the areas the team owns in the project (what each
+owns and its folders), what the other areas own, the project rules and how to
+work, then asks for a look around that changes nothing and ends in a compact map,
+within `token_cap` tokens of context (30,000). `mark` changes exactly when the
+text does. `422` for a team of people or one that may not work in the project.
 
 ### `POST /api/v1/projects/{key}/teams/{team}/base/approve`
 

@@ -54,6 +54,19 @@ pub(super) fn compose(
     })
 }
 
+/// The lines saying what a context owns, each starting with a line break.
+pub(super) fn ownership(owns: &str, paths: &[String]) -> String {
+    let mut text = String::new();
+    if !owns.is_empty() {
+        text.push_str(&format!("\nIt owns: {owns}"));
+    }
+    if !paths.is_empty() {
+        let folders = areas::folder_summary(paths).join(", ");
+        text.push_str(&format!("\nIts folders: {folders}"));
+    }
+    text
+}
+
 /// What the task's context owns, in words and folders; `None` without one.
 pub(super) fn area(
     conn: &Connection,
@@ -77,12 +90,7 @@ pub(super) fn area(
     };
     let folders = |paths: &[String]| areas::folder_summary(paths).join(", ");
     let mut text = format!("## Your area\nThis task belongs to the context \"{name}\".");
-    if !owns.is_empty() {
-        text.push_str(&format!("\nIt owns: {owns}"));
-    }
-    if !paths.is_empty() {
-        text.push_str(&format!("\nIts folders: {}", folders(&paths)));
-    }
+    text.push_str(&ownership(&owns, &paths));
     match limit {
         Some(limit) if !limit.shared.is_empty() => text.push_str(&format!(
             "\nShared folders, which any context may change: {}",
