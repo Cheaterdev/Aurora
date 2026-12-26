@@ -11,6 +11,8 @@ use aurora_store::idea_planning::{self, Breakdown};
 use aurora_store::ideas;
 use aurora_store::issues::{self, MoveTarget};
 use aurora_store::projects::{self, StateType};
+use aurora_store::team_base::{self, NewBase};
+use aurora_store::teams::Named;
 use axum::http::Method;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -381,6 +383,42 @@ struct World {
     /// first comment of a thread on it.
     commented_review: i64,
     review_thread: i64,
+    /// A base of the agent team `based` in TRK, waiting: approved by one
+    /// sample and dropped by the next.
+    team_base: i64,
+}
+
+/// An agent team of TRK with one built base waiting for approval.
+async fn waiting_base(s: &Server) -> i64 {
+    s.ok(
+        "POST",
+        "/api/v1/teams",
+        Some(json!({"sort": "agent", "name": "based", "command": "claude", "projects": ["TRK"]})),
+    )
+    .await;
+    s.store
+        .write(|tx| {
+            let owner = Principal {
+                user_id: 1,
+                role: Role::Owner,
+                scope: Scope::Write,
+            };
+            let team = Named::Name("based".into());
+            let new = NewBase {
+                session_ref: "base-session".into(),
+                map: "map".into(),
+                commit: None,
+                standing_mark: "mark".into(),
+                tokens: 1,
+                computer: "desk".into(),
+                folder: "/work/trk".into(),
+                engine: team_base::engine(tx, "TRK", &team)?,
+            };
+            let bases = team_base::store(tx, 1, &owner, "TRK", &team, new)?;
+            Ok(bases.waiting.map_or(0, |base| base.id))
+        })
+        .await
+        .unwrap()
 }
 
 /// Project REV with task 1, whose change has one revision (no repository:
@@ -1243,7 +1281,9 @@ async fn build_world(s: &Server) -> World {
         .await["id"]
         .as_i64()
         .unwrap();
+    let team_base = waiting_base(s).await;
     World {
+        team_base,
         cycle,
         card_cycle,
         _copy_repo: copy_repo,
@@ -2015,6 +2055,19 @@ fn samples(w: &World) -> Vec<Sample> {
         ),
         sample("PATCH", "/teams/{team}", "/teams/team-new", 200)
             .body(json!({"description": "one"}), json!({"description": "two"})),
+        sample(
+            "POST",
+            "/projects/{key}/teams/{team}/base/approve",
+            "/projects/TRK/teams/based/base/approve",
+            200,
+        )
+        .body(json!({"id": w.team_base}), json!({"id": 0})),
+        sample(
+            "DELETE",
+            "/projects/{key}/teams/{team}/base/{id}",
+            &format!("/projects/TRK/teams/based/base/{}", w.team_base),
+            200,
+        ),
         sample("POST", "/agents", "/agents", 201).body(
             json!({"name": "bot-new", "command": "echo"}),
             json!({"name": "bot-other", "command": "echo"}),
