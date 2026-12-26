@@ -2,7 +2,7 @@
 //! owner does with it (see `crate::teams`). Adding a project to an agent team
 //! also allows its agent there; removing it takes that back.
 
-use rusqlite::{Connection, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::StoreError;
 use crate::agents::{self, AgentPatch};
@@ -343,44 +343,141 @@ pub struct HistoryLine {
     pub at: i64,
 }
 
-fn words(kind: &str, payload: &serde_json::Value) -> String {
-    match kind {
-        "team.created" => "Made the team".into(),
-        "team.deleted" => "Deleted the team".into(),
-        _ => {
-            let changed: Vec<&str> = payload["changes"]
-                .as_object()
-                .into_iter()
-                .flat_map(|changes| changes.keys())
-                .map(|field| match field.as_str() {
-                    "name" => "name",
-                    "description" => "description",
-                    "duty" => "sort",
-                    "enabled" => "takes work",
-                    "members" => "members",
-                    "areas" => "projects",
-                    _ => "settings",
-                })
-                .collect();
-            format!("Changed {}", changed.join(", "))
-        }
+const HISTORY_LINES: usize = 50;
+
+fn field_words(field: &str) -> &'static str {
+    match field {
+        "name" => "name",
+        "description" => "description",
+        "duty" | "role" => "sort",
+        "enabled" => "takes work",
+        "members" => "members",
+        "areas" | "projects" => "projects",
+        "instructions" => "instructions",
+        "command" => "command",
+        "args" => "arguments",
+        "model" => "model",
+        "work_dir" => "working folder",
+        "placement" => "where it runs",
+        "tool" => "worker tool",
+        "max_concurrent" => "runs at once",
+        "timeout_seconds" => "timeout",
+        "max_cost_micros" => "cost limit",
+        "max_run_seconds" => "run time limit",
+        "auto_restart" => "restart after a usage limit",
+        "on_assign" | "on_mention" => "when it starts",
+        "context_mode" => "base session",
+        "manage_contexts" | "manage_automations" | "manage_workflows" => "rights",
+        _ => "settings",
     }
 }
 
-/// The team's changes, the newest first.
+enum Said {
+    Sentence(&'static str),
+    Fields(Vec<&'static str>),
+}
+
+/// `None` for an event that changes nothing of the team, such as the progress
+/// of a base build.
+fn said(kind: &str, payload: &serde_json::Value) -> Option<Said> {
+    Some(match kind {
+        "team.created" | "agent.created" => Said::Sentence("Made the team"),
+        "team.deleted" => Said::Sentence("Deleted the team"),
+        "team.base_stored" => Said::Sentence("Stored a new base session"),
+        "team.base_approved" => Said::Sentence("Approved a base session"),
+        "team.base_dropped" => Said::Sentence("Dropped a base session"),
+        "prompt_template.saved" => Said::Sentence("Saved a first message template"),
+        "prompt_template.deleted" => Said::Sentence("Deleted a first message template"),
+        "team.updated" | "agent.updated" => Said::Fields(
+            payload["changes"]
+                .as_object()
+                .into_iter()
+                .flat_map(|changes| changes.keys())
+                .map(|field| field_words(field))
+                .collect(),
+        ),
+        _ => return None,
+    })
+}
+
+/// The events of the team, and for an agent team those of its registry entry,
+/// oldest first.
+fn team_events(conn: &Connection, team: i64) -> Result<Vec<events::Event>, StoreError> {
+    let mut found = events::entity_events(conn, "team", team, events::MAX_LIMIT)?;
+    let agent: Option<i64> = conn
+        .query_row("SELECT id FROM agent WHERE user_id = ?1", [team], |row| {
+            row.get(0)
+        })
+        .optional()?;
+    if let Some(agent) = agent {
+        let mut own = events::entity_events(conn, "agent", agent, events::MAX_LIMIT)?;
+        // The id of a deleted agent can be given out again.
+        if let Some(made) = own.iter().rposition(|e| e.kind == "agent.created") {
+            own.drain(..made);
+        }
+        found.append(&mut own);
+        found.sort_by_key(|e| e.id);
+    }
+    Ok(found)
+}
+
+/// What one person did at one moment.
+struct Moment {
+    at: i64,
+    actor: Option<i64>,
+    sentences: Vec<&'static str>,
+    fields: Vec<&'static str>,
+}
+
+/// The team's changes, the newest first. What one person did at one moment is
+/// one line, however many events recorded it.
 pub fn history(conn: &Connection, team: i64) -> Result<Vec<HistoryLine>, StoreError> {
+    let mut moments: Vec<Moment> = Vec::new();
+    for event in team_events(conn, team)? {
+        let Some(said) = said(&event.kind, &event.payload) else {
+            continue;
+        };
+        if !moments
+            .last()
+            .is_some_and(|m| m.at == event.created && m.actor == event.actor)
+        {
+            moments.push(Moment {
+                at: event.created,
+                actor: event.actor,
+                sentences: Vec::new(),
+                fields: Vec::new(),
+            });
+        }
+        let Some(moment) = moments.last_mut() else {
+            continue;
+        };
+        let (list, new) = match said {
+            Said::Sentence(sentence) => (&mut moment.sentences, vec![sentence]),
+            Said::Fields(changed) => (&mut moment.fields, changed),
+        };
+        for word in new {
+            if !list.contains(&word) {
+                list.push(word);
+            }
+        }
+    }
     let mut lines = Vec::new();
-    for event in events::entity_events(conn, "team", team, 50)? {
-        let by = match event.actor {
+    for moment in moments.into_iter().rev().take(HISTORY_LINES) {
+        let by = match moment.actor {
             Some(id) => Some(crate::auth::get_user(conn, id)?.name),
             None => None,
         };
+        // The fields set along with a sentence, such as on making a team, add nothing.
+        let what = if moment.sentences.is_empty() {
+            format!("Changed {}", moment.fields.join(", "))
+        } else {
+            moment.sentences.join(", ")
+        };
         lines.push(HistoryLine {
-            what: words(&event.kind, &event.payload),
+            what,
             by,
-            at: event.created,
+            at: moment.at,
         });
     }
-    lines.reverse();
     Ok(lines)
 }

@@ -1,6 +1,7 @@
 //! Markup of the Teams tab (see `teams.rs`).
 
 use aurora_store::auth::{Role, User};
+use aurora_store::team_areas::HistoryLine;
 use aurora_store::teams::{Duty, TeamSort};
 use maud::{Markup, html};
 
@@ -392,13 +393,14 @@ fn add_dialog(data: &PageData, row: &Row) -> Markup {
     )
 }
 
-fn history(row: &Row) -> Markup {
+/// The History section of a team of either sort.
+pub(super) fn history(lines: &[HistoryLine]) -> Markup {
     html! {
-        @if row.history.is_empty() {
+        @if lines.is_empty() {
             p.meta { "Nothing was changed yet." }
         } @else {
             ul.window-rows.rows-team {
-                @for line in &row.history {
+                @for line in lines {
                     li {
                         (listing::tile(6, listing::ICON_LOG))
                         div {
@@ -446,7 +448,7 @@ fn team_window(data: &PageData, row: &Row) -> Markup {
             @if shown == MEMBERS { @if let Some(message) = &message { (message) } }
             (members(data, row))
         }))
-        (section(HISTORY, "History", "The newest first.", shown, history(row)))
+        (section(HISTORY, "History", "The newest first.", shown, history(&row.history)))
         (team_areas::sections(data, team, &row.projects, shown, message.as_ref()))
         (section(CONNECT, "Members' agents", "How a member's own AI agent does this team's cards.", shown, html! {
             p {
@@ -499,6 +501,7 @@ fn agent_window(data: &PageData) -> Markup {
         page: data,
         team: &row.team,
         projects: &row.projects,
+        history: &row.history,
         data: agent,
         duty: row.team.duty,
         hue: hue(row),

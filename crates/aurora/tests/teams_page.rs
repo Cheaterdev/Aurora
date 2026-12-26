@@ -286,6 +286,14 @@ async fn an_agent_team_is_given_a_project_and_its_waiting_instructions_are_appro
     assert_eq!(added.status, 303, "{}", added.body);
     let allowed = "SELECT COUNT(*) FROM agent_project";
     assert_eq!(server.number(allowed).await, 1);
+    let history = server.get(&window, &server.owner).await;
+    for part in [
+        "data-section=\"history\"",
+        "Made the team",
+        "Changed projects",
+    ] {
+        assert!(history.body.contains(part), "{part}: {}", history.body);
+    }
     let area = server
         .number("SELECT id FROM project_context WHERE team_user_id IS NOT NULL")
         .await;

@@ -65,7 +65,7 @@ pub(super) struct Row {
     pub open_cards: i64,
     /// Filled for the teams whose window is in the page.
     pub projects: Projects,
-    /// The changes of a team of people, the newest first.
+    /// The team's changes, the newest first; filled like `projects`.
     pub history: Vec<HistoryLine>,
 }
 
@@ -231,6 +231,7 @@ async fn page_data(
                 let agent = data::load_agent(c, &principal, facts.agent.id)?;
                 let row = &mut page.rows[at];
                 row.projects = load_projects(c, &principal, &row.team, &agent.agent.projects)?;
+                row.history = team_areas::history(c, row.team.user_id)?;
                 page.agent = Some(agent);
             }
             Ok(page)

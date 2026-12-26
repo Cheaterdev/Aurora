@@ -7,6 +7,7 @@
 
 use aurora_store::agents::Agent;
 use aurora_store::prompt::{TemplateSource, VariableInfo};
+use aurora_store::team_areas::HistoryLine;
 use aurora_store::teams::Duty;
 use maud::{Markup, html};
 
@@ -14,8 +15,10 @@ use super::data::{AgentData, PromptData};
 use super::forms::flash;
 use super::team_areas::{self, Projects};
 use super::teams::{
-    ENGINE, INSTRUCTIONS, KEYS, OVERVIEW, PROJECTS, PageData, QUEUE, RIGHTS, SESSION, window_id,
+    ENGINE, HISTORY, INSTRUCTIONS, KEYS, OVERVIEW, PROJECTS, PageData, QUEUE, RIGHTS, SESSION,
+    window_id,
 };
+use super::teams_view;
 use super::view::{cost_text, run_variant};
 use super::window::{self, Entry, Section, Window};
 use super::{claude_form, listing, settings_parts};
@@ -29,6 +32,7 @@ pub(super) struct Shown<'a> {
     pub page: &'a PageData,
     pub team: &'a Team,
     pub projects: &'a Projects,
+    pub history: &'a [HistoryLine],
     pub data: &'a AgentData,
     pub duty: Duty,
     pub hue: usize,
@@ -659,6 +663,7 @@ pub(super) fn window(shown: &Shown<'_>) -> Markup {
             (window::group("Team", &[
                 Entry::new(OVERVIEW, "Overview", listing::ICON_INFO),
                 Entry::new(INSTRUCTIONS, "Instructions", listing::ICON_DOC),
+                Entry::new(HISTORY, "History", listing::ICON_LOG),
             ], open))
             (window::group("Work", &[
                 Entry::new(PROJECTS, "Projects", listing::ICON_FOLDERS).counting(shown.projects.rows.len()),
@@ -677,6 +682,7 @@ pub(super) fn window(shown: &Shown<'_>) -> Markup {
             &[
                 Entry::new(OVERVIEW, "Overview", listing::ICON_INFO),
                 Entry::new(QUEUE, "Queue", listing::ICON_PLAY),
+                Entry::new(HISTORY, "History", listing::ICON_LOG),
             ],
             open,
         )
@@ -684,6 +690,13 @@ pub(super) fn window(shown: &Shown<'_>) -> Markup {
     let private = agent.private.as_ref();
     let claude = private.is_some_and(|p| crate::runner::is_claude(&p.command));
     let sort = sort_of(agent, shown.duty);
+    let history = section(
+        HISTORY,
+        "History",
+        "The newest first.",
+        open,
+        teams_view::history(shown.history),
+    );
     let sections = html! {
         (flash(shown.notice, shown.error))
         p.field-msg #page-msg role="alert" {}
@@ -709,6 +722,7 @@ pub(super) fn window(shown: &Shown<'_>) -> Markup {
             (section(OVERVIEW, "Overview", "Who it is and what it is for.", open, facts(shown)))
             (section(QUEUE, "Queue", "What runs and waits now.", open, queue(data)))
         }
+        (history)
     };
     html! {
         div data-agent-id=(agent.id) {
