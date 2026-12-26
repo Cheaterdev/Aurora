@@ -19,6 +19,9 @@
 //! stops the process and reports nothing more: the server already decided.
 //! Every report carries a request id and is repeated until it is answered.
 //!
+//! **Removed threads.** An answer may name folders of threads the server
+//! removed; see [`crate::folders`].
+//!
 //! **After a crash.** A run whose folder still says it is active belonged
 //! to a worker that died: its process died with the worker's job object.
 //! The new worker never reports it (its lease runs out and the server marks
@@ -40,6 +43,7 @@ use tokio::task::JoinHandle;
 use crate::address::ServerAddress;
 use crate::client::{self, NoAnswer};
 use crate::config::Config;
+use crate::folders::{self, Removals};
 use crate::log::Log;
 use crate::tools::{self, CustomTool, Found, Probe, Status, Wanted};
 
@@ -264,6 +268,7 @@ pub struct Worker {
     runs: HashMap<i64, Held>,
     /// The builds of team bases it holds, by build id.
     builds: HashMap<i64, Held>,
+    removals: Removals,
     settings: Option<Settings>,
     checked: Option<Checked>,
     checking: Option<(Wanted, JoinHandle<Vec<Found>>)>,
@@ -291,6 +296,7 @@ impl Worker {
             }),
             runs: HashMap::new(),
             builds: HashMap::new(),
+            removals: Removals::default(),
             settings: None,
             checked: None,
             checking: None,
@@ -406,9 +412,15 @@ impl Worker {
                 .iter()
                 .map(|(id, held)| json!({"build_id": id, "lease_id": held.lease_id}))
                 .collect();
+            let work_dir = self.work_dir();
+            self.removals.retry(&work_dir, &self.shared.log);
+            let removed: Vec<i64> = self.removals.removed.iter().copied().collect();
             let mut body = json!({"runs": held, "wait_secs": wait.as_secs(),
                                   "starts_at_revision": true,
-                                  "builds": builds, "builds_bases": true});
+                                  "builds": builds, "builds_bases": true,
+                                  "removes_folders": true,
+                                  "removed_contexts": removed,
+                                  "kept_contexts": &self.removals.kept});
             if send_tools {
                 body["tools"] = tools.clone().unwrap_or(Value::Null);
             }
@@ -427,6 +439,9 @@ impl Worker {
                         self.reported_tools = tools;
                     }
                     self.last_answer = Some(unix_now());
+                    for id in &removed {
+                        self.removals.removed.remove(id);
+                    }
                     let news = self.take(&answer);
                     self.write_status(None);
                     if !news && wait.is_zero() {
@@ -508,6 +523,7 @@ impl Worker {
             settle_leftovers(&self.work_dir(), &self.shared.log);
             let left = crate::base::leftovers(&self.work_dir());
             tokio::spawn(crate::base::remove_leftovers(self.shared.log.clone(), left));
+            folders::sweep(self.work_dir(), self.shared.log.clone());
         }
         let notice = answer
             .get("notice")
@@ -520,6 +536,13 @@ impl Worker {
             self.notice = notice;
         }
         let mut news = false;
+        let gone = ids(answer, "remove_contexts");
+        if !gone.is_empty() {
+            let work_dir = self.work_dir();
+            self.removals.remove(&work_dir, &gone, &self.shared.log);
+            news = !self.removals.removed.is_empty();
+            folders::sweep(work_dir, self.shared.log.clone());
+        }
         for (list, stop) in [("abandon", Stop::Abandon), ("cancel", Stop::Cancel)] {
             for id in ids(answer, list) {
                 if let Some(held) = self.runs.get(&id) {

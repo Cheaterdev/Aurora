@@ -276,6 +276,17 @@ pub fn context_config(conn: &Connection, id: i64) -> Result<Context, StoreError>
         .ok_or_else(|| not_found("context"))
 }
 
+/// The id a new context takes. SQLite would give a removed context's id out
+/// again, and a worker may still hold that one's folder.
+pub(crate) fn next_id(conn: &Connection) -> Result<i64, StoreError> {
+    Ok(conn.query_row(
+        "SELECT MAX(last, (SELECT COALESCE(MAX(id), 0) FROM agent_context)) + 1
+         FROM context_removed",
+        [],
+        |row| row.get(0),
+    )?)
+}
+
 fn legacy_config(conn: &Connection, id: i64) -> Result<Context, StoreError> {
     conn.query_row(
         &format!("{SELECT} WHERE c.id = ?1 AND c.project_owned = 0"),
@@ -339,18 +350,18 @@ pub fn create_context(
             ));
         }
     }
+    let id = next_id(tx)?;
     tx.execute(
-        "INSERT INTO agent_context (agent_id, name, created_by, created, updated, instructions,
-                                    instructions_by)
-         VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?3)",
-        params![agent_id, name, actor.user_id, now, instructions],
+        "INSERT INTO agent_context (id, agent_id, name, created_by, created, updated,
+                                    instructions, instructions_by)
+         VALUES (?6, ?1, ?2, ?3, ?4, ?4, ?5, ?3)",
+        params![agent_id, name, actor.user_id, now, instructions, id],
     )
     .map_err(|err| {
         refusal(err, || {
             format!("the agent already has a context named {name:?}")
         })
     })?;
-    let id = tx.last_insert_rowid();
     emit_as(
         tx,
         now,
@@ -1165,13 +1176,13 @@ fn make_context(
     creator: i64,
     by_rule: bool,
 ) -> Result<i64, StoreError> {
+    let id = next_id(tx)?;
     tx.execute(
-        "INSERT INTO agent_context (agent_id, name, created_by, created, updated, instructions_by,
-                                    created_by_rule)
-         VALUES (?1, ?2, ?3, ?4, ?4, ?3, ?5)",
-        params![agent_id, name, creator, now, by_rule],
+        "INSERT INTO agent_context (id, agent_id, name, created_by, created, updated,
+                                    instructions_by, created_by_rule)
+         VALUES (?6, ?1, ?2, ?3, ?4, ?4, ?3, ?5)",
+        params![agent_id, name, creator, now, by_rule, id],
     )?;
-    let id = tx.last_insert_rowid();
     emit_as(
         tx,
         now,

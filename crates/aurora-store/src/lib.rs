@@ -108,6 +108,7 @@ pub mod validation_runs;
 pub mod validation_triggers;
 pub mod webhooks;
 pub mod why_blocked;
+pub mod worker_folders;
 pub mod workers;
 pub mod workflow_auto_pause;
 pub(crate) mod workflow_check;

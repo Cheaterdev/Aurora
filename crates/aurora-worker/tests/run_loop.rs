@@ -7,6 +7,9 @@
 use std::path::Path;
 use std::time::Duration;
 
+use aurora_store::issues::{self, MoveTarget};
+use aurora_store::projects::{self, StateType};
+use aurora_store::{thread_retention, threads};
 use aurora_worker::address::ServerAddress;
 use aurora_worker::config::Config;
 use aurora_worker::log::Log;
@@ -434,6 +437,93 @@ async fn only_a_tool_the_worker_found_working_gets_runs() {
         .await;
     assert_eq!(done["status"], "succeeded", "{done}");
     assert!(running.log().contains("stub missing"));
+    server.assert_checks().await;
+    running.stop().await;
+}
+
+/// Queues a run on its team's thread, which the stub tool would not be given
+/// by itself. Returns the run and the thread's context.
+async fn queue_on_a_thread(server: &Server, agent: i64, number: i64) -> (i64, i64) {
+    let run = server.queue(agent, number).await;
+    let context = server
+        .store
+        .write(move |tx| {
+            threads::attach(tx, aurora_store::now_millis(), run)?;
+            Ok(
+                tx.query_row("SELECT context_id FROM run WHERE id = ?1", [run], |row| {
+                    row.get(0)
+                })?,
+            )
+        })
+        .await
+        .unwrap();
+    (run, context)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removed_threads_folder_goes_also_when_the_worker_was_offline() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path().join("work");
+    let server = Server::start(dir.path()).await;
+    let (agent, _, key) = server.world(2, &["--lines", "1"], &work).await;
+    let url = format!("http://{}", server.addr);
+    let (run, context) = queue_on_a_thread(&server, agent, 1).await;
+    let running = worker(&url, &key, dir.path());
+    server.wait_status(run, &["succeeded"], WAIT).await;
+    let folder = work.join("contexts").join(context.to_string());
+    assert!(folder.is_dir());
+    std::fs::write(folder.join("notes.txt"), "x").unwrap();
+    running.stop().await;
+
+    // The card is closed and its thread's time runs out with the worker gone.
+    server
+        .store
+        .write(move |tx| {
+            let done = projects::list_columns(tx, "TRK")?
+                .into_iter()
+                .find(|c| c.state_type == StateType::Completed)
+                .unwrap()
+                .id;
+            let target = MoveTarget {
+                column_id: done,
+                ..MoveTarget::default()
+            };
+            let now = aurora_store::now_millis();
+            issues::move_issue(tx, now, &common::owner(), "TRK", 1, target)?;
+            thread_retention::set_keep_days(tx, now, &common::owner(), Some("1"))?;
+            let later = now + 2 * 24 * 60 * 60 * 1000;
+            assert!(thread_retention::remove(tx, later, context)?);
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert!(folder.is_dir(), "nothing has told the worker yet");
+
+    let running = worker(&url, &key, dir.path());
+    eventually(
+        "the folder is removed and the server told",
+        WAIT,
+        || async {
+            let owed = server
+                .store
+                .read(|c| {
+                    Ok(
+                        c.query_row("SELECT COUNT(*) FROM worker_gone_folder", [], |row| {
+                            row.get::<_, i64>(0)
+                        })?,
+                    )
+                })
+                .await
+                .unwrap();
+            owed == 0 && std::fs::read_dir(work.join("contexts")).unwrap().count() == 0
+        },
+    )
+    .await;
+
+    // The next thread does not take the removed one's id, or its folder.
+    let (next, later) = queue_on_a_thread(&server, agent, 2).await;
+    assert!(later > context);
+    server.wait_status(next, &["succeeded"], WAIT).await;
     server.assert_checks().await;
     running.stop().await;
 }

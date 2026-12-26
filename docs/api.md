@@ -875,6 +875,14 @@ the same request id answers the same body, except that the offer is only
 its key are shown once. `403` for any key but a worker's, `409` for a revoked
 worker.
 
+A worker that says `"removes_folders": true` is told in `remove_contexts` of the
+context ids whose thread was removed (see `PUT /settings/threads`) and ran on
+it: it removes `contexts/<id>` in its working folder and lists those in
+`removed_contexts` of a later poll. An id is named in every answer until then,
+so a worker that was offline, or lost an answer, still hears of it, and no id is
+ever given to another context. `kept_contexts` lists those it could not remove
+yet; they are not named while it says so.
+
 ### `POST /api/v1/worker/runs/{id}/started`
 
 Body `{"lease_id", "pid", "worktree"?: {"path", "base_ref", "base_commit"},

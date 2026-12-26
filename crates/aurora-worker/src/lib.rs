@@ -19,6 +19,7 @@ mod base;
 mod client;
 pub mod config;
 pub mod copies;
+mod folders;
 mod job;
 pub mod log;
 pub mod output;

@@ -278,8 +278,8 @@ session an agent continues on a card. Set the days under Settings, Artifacts
 (or `PUT /api/v1/settings/threads`); empty keeps them for ever. A card counts as
 closed in a completed or canceled column, from its last move or finished run.
 Removing a thread deletes its record and `contexts/<id>` in the data folder; a
-later run starts a new thread. The folder of a thread that ran on a worker stays
-on that machine.
+later run starts a new thread. A worker the thread ran on removes its own
+`contexts/<id>` at its next poll, however long it was away.
 
 * **Events.** Only operational events are ever removed, and only when older than
   the limit: `backup.failed`, `backup.drill_passed`, `backup.drill_failed` (one

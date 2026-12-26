@@ -136,15 +136,14 @@ pub fn attach(tx: &Transaction<'_>, now: i64, run_id: i64) -> Result<(), StoreEr
                 Some(thread) if !same_engine(&thread) => Some(ENGINE_CHANGED.to_string()),
                 Some(thread) => Some(left_behind(tx, thread.worker_id, &run)?),
             };
+            let session = contexts::next_id(tx)?;
             tx.execute(
-                "INSERT INTO agent_context (agent_id, name, created_by, created, updated,
+                "INSERT INTO agent_context (id, agent_id, name, created_by, created, updated,
                      instructions, instructions_by, instructions_approved_version,
                      instructions_approved_by, project_owned)
-                 VALUES (?1, char(1) || (SELECT COALESCE(MAX(id), 0) + 1 FROM agent_context),
-                         ?2, ?3, ?3, ?4, ?2, 1, ?2, 1)",
-                params![agent.id, agent.user_id, now, instructions],
+                 VALUES (?5, ?1, char(1) || ?5, ?2, ?3, ?3, ?4, ?2, 1, ?2, 1)",
+                params![agent.id, agent.user_id, now, instructions, session],
             )?;
-            let session = tx.last_insert_rowid();
             tx.execute(
                 "INSERT INTO card_thread (session_id, issue_id, agent_id, profile, overrides, replaced)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)",

@@ -5,12 +5,13 @@
 //! counts from its last move to another column or its last finished run,
 //! whichever is later, and a card with a run waiting or going keeps its threads.
 //!
-//! No events, like the threads themselves. The files are the caller's job.
+//! No events, like the threads themselves. The server's files are the caller's
+//! job; workers hear of theirs through [`crate::worker_folders`].
 
 use rusqlite::{Connection, Transaction, params};
 
 use crate::auth::Principal;
-use crate::{StoreError, settings, threads};
+use crate::{StoreError, settings, threads, worker_folders};
 
 /// The server setting: how many days a closed card's threads are kept.
 pub const KEEP_DAYS_SETTING: &str = "thread_keep_days";
@@ -82,6 +83,7 @@ pub fn remove(tx: &Transaction<'_>, now: i64, session_id: i64) -> Result<bool, S
          JOIN issue i ON i.id = t.issue_id WHERE t.session_id = ?1",
         [session_id, build_key],
     )?;
+    worker_folders::note(tx, session_id)?;
     tx.execute(
         "UPDATE run SET context_id = NULL WHERE context_id = ?1",
         [session_id],

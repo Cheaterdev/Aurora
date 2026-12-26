@@ -751,14 +751,14 @@ pub(crate) fn resolve(
         existing
     } else {
         let author = actor.unwrap_or(agent.user_id);
+        let session = contexts::next_id(tx)?;
         tx.execute(
-            "INSERT INTO agent_context (agent_id, name, created_by, created, updated, instructions,
-             instructions_by, instructions_approved_version, instructions_approved_by, project_owned)
-             VALUES (?1, char(1) || (SELECT COALESCE(MAX(id), 0) + 1 FROM agent_context),
-                     ?2, ?3, ?3, ?4, ?2, 1, ?2, 1)",
-            params![agent.id, author, now, instructions],
+            "INSERT INTO agent_context (id, agent_id, name, created_by, created, updated,
+             instructions, instructions_by, instructions_approved_version,
+             instructions_approved_by, project_owned)
+             VALUES (?5, ?1, char(1) || ?5, ?2, ?3, ?3, ?4, ?2, 1, ?2, 1)",
+            params![agent.id, author, now, instructions, session],
         )?;
-        let session = tx.last_insert_rowid();
         tx.execute(
             "INSERT INTO project_context_session (session_id, context_id, agent_id, revision, generation, profile)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",

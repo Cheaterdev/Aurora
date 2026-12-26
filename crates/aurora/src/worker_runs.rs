@@ -29,6 +29,7 @@ use aurora_store::run_continue;
 use aurora_store::runs::{self, Outcome, RunStatus, WorktreeEnd, WorktreeState};
 use aurora_store::rusqlite::Transaction;
 use aurora_store::threads;
+use aurora_store::worker_folders;
 use aurora_store::workers::{self, SettingsVersion, Tool};
 use aurora_store::{Rejection, Store, StoreError, now_millis};
 use axum::Extension;
@@ -122,6 +123,16 @@ pub(crate) struct PollBody {
     /// none.
     #[serde(default)]
     builds_bases: bool,
+    /// The worker removes the folders of removed threads. One that does not say
+    /// so is told of none.
+    #[serde(default)]
+    removes_folders: bool,
+    /// The context ids whose folders it has removed since it was told.
+    #[serde(default)]
+    removed_contexts: Vec<i64>,
+    /// Those it was told of and could not remove yet.
+    #[serde(default)]
+    kept_contexts: Vec<i64>,
     /// Hold the answer up to this long (at most 25 s) while there is nothing
     /// to say; only when the worker has a free slot.
     #[serde(default)]
@@ -240,6 +251,8 @@ struct PollAnswer {
     offer: Option<RunSpec>,
     /// A build of a team's base to make; at most one of this and `offer`.
     build: Option<BuildSpec>,
+    /// Folders `contexts/<id>` of removed threads for the worker to remove.
+    remove_contexts: Vec<i64>,
     #[serde(flatten)]
     builds: remote_base_builds::Beat,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -542,6 +555,12 @@ fn poll_pass(
     remote_base_builds::record_support(tx, worker_id, body.builds_bases)?;
     let builds =
         remote_base_builds::heartbeat(tx, now, worker_id, &worker_builds::held(&body.builds))?;
+    worker_folders::removed(tx, worker_id, &body.removed_contexts)?;
+    let remove_contexts = if body.removes_folders {
+        worker_folders::pending(tx, worker_id, &body.kept_contexts)?
+    } else {
+        Vec::new()
+    };
     // A build before a run: a person is waiting for it.
     let (build, offer, notice) = match server_url {
         Some(url) => match worker_builds::claim(tx, now, worker_id, url)? {
@@ -555,7 +574,11 @@ fn poll_pass(
         || !beat.abandon.is_empty()
         || !beat.cancel.is_empty()
         || !builds.abandon_builds.is_empty()
-        || !builds.cancel_builds.is_empty();
+        || !builds.cancel_builds.is_empty()
+        || !remove_contexts.is_empty()
+        // Committed at once: rolled back, `worth_polling` would see them still
+        // owed and write twice a second.
+        || !body.removed_contexts.is_empty();
     if !news && !last {
         return Ok(None);
     }
@@ -565,6 +588,7 @@ fn poll_pass(
         beat,
         offer,
         build,
+        remove_contexts,
         builds,
         notice,
     }))
@@ -674,9 +698,15 @@ pub(crate) async fn poll(
             }
             let held = body.held();
             let builds = worker_builds::held(&body.builds);
+            let kept = body.removes_folders.then(|| body.kept_contexts.clone());
             let worth = store
                 .read(move |c| {
                     let now = now_millis();
+                    if let Some(kept) = kept
+                        && !worker_folders::pending(c, worker_id, &kept)?.is_empty()
+                    {
+                        return Ok(true);
+                    }
                     Ok(remote_runs::worth_polling(c, now, worker_id, &held)?
                         || remote_base_builds::worth_polling(c, now, worker_id, &builds)?)
                 })
