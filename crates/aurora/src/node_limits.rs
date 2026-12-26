@@ -201,7 +201,9 @@ pub(crate) fn tool_call(tool: &str, arguments: &Value) -> Option<Call> {
         "get_current_user" => Call::open(),
         "list_projects" => Call::new("read", None, Reach::Setup),
         "get_project" => Call::new("read", project, Reach::Setup),
-        "get_issue" | "list_comments" => Call::new("read", project, Reach::Card(number?)),
+        "get_issue" | "list_comments" | "get_brief" => {
+            Call::new("read", project, Reach::Card(number?))
+        }
         "list_issues"
         | "search"
         | "list_documents"

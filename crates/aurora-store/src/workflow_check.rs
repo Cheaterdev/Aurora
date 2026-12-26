@@ -22,6 +22,13 @@ use crate::workflows::{self, Node, Workflow};
 
 /// The `workflow_link` of a validator's run; no link has an empty key.
 pub(crate) const CHECK_LINK: &str = "";
+
+impl crate::workflow_engine::Mark<'_> {
+    /// Whether the run only checks a workflow's plan.
+    pub fn is_plan_check(&self) -> bool {
+        self.link == CHECK_LINK
+    }
+}
 /// The most of the reasons a pause, a comment and a notification repeat.
 const REASON_CHARS: usize = 400;
 

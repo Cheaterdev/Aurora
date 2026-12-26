@@ -39,6 +39,7 @@ mod events_api;
 mod extensions_api;
 mod graceful_stop;
 mod health;
+mod human_team_cards;
 mod idea_planner_api;
 mod ideas_api;
 mod ideas_pages;

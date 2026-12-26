@@ -55,7 +55,7 @@ pub(super) fn compose(
 }
 
 /// What the task's context owns, in words and folders; `None` without one.
-fn area(
+pub(super) fn area(
     conn: &Connection,
     context: Option<i64>,
     limit: Option<&Limit>,

@@ -283,6 +283,7 @@ live `tools/list`, and a test checks that every tool has a section below.
 | `list_agents` | none | yes | - |
 | `list_teams` | none | yes | - |
 | `get_team` | **team** | yes | - |
+| `get_brief` | ISSUE | yes | - |
 | `save_team` | team, sort, name, description, duty, members, areas, command, args, projects, model, instructions, work_dir, role, on_assign, on_mention, enabled, max_concurrent, timeout_seconds, request_id | no | - |
 | `get_usage` | from, to | yes | - |
 | `list_runs` | issue, project, outcome, limit, offset | yes | - |
@@ -996,6 +997,20 @@ No arguments. Read only. Every agent team and human team, as `GET
 ### `get_team`
 
 `team` (user id or name). Read only.
+
+### `get_brief`
+
+`issue` or `project` + `number`. Read only. Returns `brief`: what an agent team
+would be told at the start of a run of this card. It has the team that holds it,
+the rules, folders and instructions of its area (the card's context, else the
+team's only one in the project), the project rules, the card with its comments,
+links and documents, the checks the validation policy asks for, and how to
+report.
+
+A member of a human team does the team's cards with their own agent: read the
+brief, move the card to `started`, work, leave one handoff comment with
+`add_comment` and move it to `completed`. The agent acts as that person and can
+do nothing they cannot. See [agents.md](agents.md#cards-of-a-human-team).
 
 ### `save_team`
 

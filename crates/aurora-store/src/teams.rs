@@ -217,6 +217,46 @@ pub fn is_human_team(conn: &Connection, user_id: i64) -> Result<bool, StoreError
     )?)
 }
 
+/// The name of the human team holding the issue, when one does.
+pub(crate) fn holding(conn: &Connection, issue_id: i64) -> Result<Option<String>, StoreError> {
+    Ok(conn
+        .query_row(
+            "SELECT u.name FROM issue i JOIN human_team h ON h.user_id = i.assignee_id
+             JOIN user u ON u.id = h.user_id WHERE i.id = ?1",
+            [issue_id],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+/// What is said wherever a card of the human team `name` could have started a
+/// run.
+pub fn no_run_note(name: &str) -> String {
+    format!(
+        "no run was started: the card belongs to the human team {name}, whose members do it with \
+         their own agents (MCP tool get_brief)"
+    )
+}
+
+/// Why the agent may not be started on the issue to do it: a human team holds
+/// the card. A role team acts on anyone's work, so it may; so may a run that
+/// answers a mention or a review request, which callers leave out.
+pub(crate) fn kept_for_people(
+    conn: &Connection,
+    issue_id: i64,
+    agent_id: i64,
+) -> Result<Option<String>, StoreError> {
+    let role_team: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM agent WHERE id = ?1 AND duty = 'role')",
+        [agent_id],
+        |row| row.get(0),
+    )?;
+    if role_team {
+        return Ok(None);
+    }
+    Ok(holding(conn, issue_id)?.map(|name| no_run_note(&name)))
+}
+
 pub fn get(conn: &Connection, user_id: i64) -> Result<Team, StoreError> {
     let found = conn
         .query_row(

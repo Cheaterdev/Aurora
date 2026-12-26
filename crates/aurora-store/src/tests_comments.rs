@@ -710,6 +710,7 @@ fn comment_json_shape() {
             user_id: 4,
             name: "robot".into(),
         }],
+        notices: Vec::new(),
         replies: Vec::new(),
     })
     .unwrap();

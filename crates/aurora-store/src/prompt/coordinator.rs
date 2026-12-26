@@ -130,7 +130,11 @@ pub fn layers_for(
              JOIN \"column\" col ON col.id = i.column_id
              JOIN comment c ON c.id = (
                  SELECT MAX(c2.id) FROM comment c2 JOIN user u2 ON u2.id = c2.author_id
-                 WHERE c2.issue_id = i.id AND c2.deleted IS NULL AND u2.kind = 'agent')
+                 WHERE c2.issue_id = i.id AND c2.deleted IS NULL
+                   -- A human team's card is reported by its members.
+                   AND (u2.kind = 'agent' OR EXISTS (
+                            SELECT 1 FROM human_team_member m
+                            WHERE m.team_user_id = i.assignee_id AND m.user_id = c2.author_id)))
              WHERE i.project_id = ?1 AND i.archived = 0 AND col.state_type = 'completed'
              ORDER BY c.created DESC, c.id DESC LIMIT ?2",
         )?;

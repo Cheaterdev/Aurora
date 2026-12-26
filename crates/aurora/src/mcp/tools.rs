@@ -1885,6 +1885,11 @@ fn build_specs() -> Vec<Spec> {
             "Read one team with its members and areas.",
             object(vec![("team", team_schema())], &["team"]),
         ),
+        read_spec(
+            "get_brief",
+            "The brief of a card: the rules and ownership of its area (the card's, else its team's), the project rules, the card with its comments and links, what to check and how to report. Read it before you do a card of your human team: Aurora starts no run for one.",
+            object(issue_props(), &[]),
+        ),
         write_spec(
             "save_team",
             "Make a team (leave out team, give sort) or change one (give team; only the fields you pass change, members and areas replace the whole list). Owner only. A human team takes name, description, duty, members and areas. An agent team is made from name, command and the other agent fields; changing it takes description, duty and areas.",
@@ -2949,6 +2954,7 @@ async fn run(
         "list_agents" => list_agents(store, p, access, args).await,
         "list_teams" => list_teams(store, access, args).await,
         "get_team" => get_team(store, access, args).await,
+        "get_brief" => get_brief(store, args).await,
         "save_team" => save_team(store, p, access, args, key).await,
         "get_usage" => get_usage(store, access, args).await,
         "list_runs" => list_runs(store, p, access, args).await,
@@ -3116,6 +3122,24 @@ async fn get_team(store: &Store, access: &Access, mut args: Args) -> Outcome {
         .map_err(describe)?;
     let found = teams::scoped(found, access);
     done(format!("Team {}", found.name), js(&found))
+}
+
+async fn get_brief(store: &Store, mut args: Args) -> Outcome {
+    let target = take_issue(&mut args)?;
+    args.finish()?;
+    let (key, number) = (target.key, target.number);
+    let identifier = format!("{key}-{number}");
+    let url = store.public_url();
+    let text = store
+        .read(move |c| {
+            aurora_store::prompt::brief::brief(c, now_millis(), &key, number, url.as_deref())
+        })
+        .await
+        .map_err(describe)?;
+    done(
+        format!("Brief of {identifier}"),
+        json!({ "issue": identifier, "brief": text }),
+    )
 }
 
 async fn save_team(
@@ -3728,13 +3752,14 @@ async fn get_issue(store: &Store, mut args: Args) -> Outcome {
 }
 
 fn issue_made(verb: &str, detail: &issues::IssueDetail) -> Done {
-    made(
-        format!(
-            "{verb} {} {:?}",
-            detail.issue.identifier, detail.issue.title
-        ),
-        js(detail),
-    )
+    let mut summary = format!(
+        "{verb} {} {:?}",
+        detail.issue.identifier, detail.issue.title
+    );
+    if let Some(why) = &detail.no_run {
+        summary.push_str(&format!("; {why}"));
+    }
+    made(summary, js(detail))
 }
 
 fn parse_priority(key: &str, value: Value) -> Result<aurora_store::issues::Priority, String> {
@@ -4096,14 +4121,19 @@ async fn add_comment(
         let mentions: Vec<&str> = comment.mentions.iter().map(|m| m.name.as_str()).collect();
         Ok(made(
             format!(
-                "Added comment {} on {}{}",
+                "Added comment {} on {}{}{}",
                 comment.id,
                 comment.issue.identifier,
                 if mentions.is_empty() {
                     String::new()
                 } else {
                     format!(", mentioning {}", mentions.join(", "))
-                }
+                },
+                comment
+                    .notices
+                    .iter()
+                    .map(|notice| format!("; {notice}"))
+                    .collect::<String>()
             ),
             js(&comment),
         ))

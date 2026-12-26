@@ -195,6 +195,18 @@ pub fn context_for(
         )
         .optional()?
         .ok_or_else(|| not_found("agent"))?;
+    values(conn, now, request, agent_name, &context_mode)
+}
+
+/// [`context_for`] once it is known who reads: `request.agent_id` is 0 and
+/// `context_mode` empty for a brief that no registered agent gets.
+pub(super) fn values(
+    conn: &Connection,
+    now: i64,
+    request: &PromptRequest<'_>,
+    agent_name: String,
+    context_mode: &str,
+) -> Result<Context, StoreError> {
     let project = get_project(conn, request.project)?;
     let key = project.key.as_str();
 

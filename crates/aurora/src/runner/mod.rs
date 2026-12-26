@@ -636,7 +636,12 @@ impl Runner {
         mark: Option<&aurora_store::workflow_engine::Mark<'_>>,
     ) -> Result<Created, StoreError> {
         let edited = request.message.is_some();
-        let mut created = runs::create_run_choosing(
+        let create = if mark.is_some_and(|mark| mark.is_plan_check()) {
+            runs::create_plan_check_run
+        } else {
+            runs::create_run_choosing
+        };
+        let mut created = create(
             tx,
             now,
             request.actor,

@@ -19,12 +19,14 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::StoreError;
-use crate::auth::Principal;
+use crate::auth::{Principal, Role};
 use crate::documents::{LinkedDocument, documents_of_issue};
 use crate::idea_tracing::{self, Served};
 use crate::intake::{self, Gate, Original, Readiness};
 use crate::links::{IssueLinks, links_of};
-use crate::projects::{Project, StateType, conflict, emit, get_project, invalid, not_found};
+use crate::projects::{
+    Project, Rejection, StateType, conflict, emit, get_project, invalid, not_found,
+};
 use crate::removal;
 use crate::triage::{self, Again};
 use crate::workflow_engine::{CardStep, card_steps};
@@ -131,6 +133,9 @@ pub struct IssueDetail {
     /// The team holding the card; `None` when nobody or an agent user without
     /// a registry entry does.
     pub team: Option<crate::teams::Brief>,
+    /// Why no run does this card; present when a human team holds it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub no_run: Option<String>,
     /// Ordered by column position, then issue position.
     pub children: Vec<ChildRef>,
     pub links: IssueLinks,
@@ -352,8 +357,13 @@ fn detail(conn: &Connection, project: &Project, number: i64) -> Result<IssueDeta
         Some(id) => crate::teams::brief(conn, id)?,
         None => None,
     };
+    let no_run = team
+        .as_ref()
+        .filter(|team| team.sort == crate::teams::TeamSort::Human)
+        .map(|team| crate::teams::no_run_note(&team.name));
     Ok(IssueDetail {
         team,
+        no_run,
         serves,
         removal,
         issue,
@@ -912,6 +922,17 @@ pub fn update_issue(
             assignee = Some(crate::teams::assignee_for(tx, id)?);
         }
         if assignee != current.assignee_id {
+            // The coordinator does not take a person's work over.
+            if actor.role == Role::Agent
+                && crate::teams::holding(tx, current.id)?.is_some()
+                && crate::agents::is_coordinator(tx, actor.user_id)?
+            {
+                return Err(Rejection::Forbidden(
+                    "a human team holds this card; the coordinator does not give it to others"
+                        .into(),
+                )
+                .into());
+            }
             given_to = assignee;
             next.assignee_id = assignee;
             changed(

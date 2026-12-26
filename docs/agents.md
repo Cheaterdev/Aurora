@@ -694,6 +694,23 @@ engine (program, arguments, model, effort, fixed folder) ends the saved session,
 the run says so and the new session is given the latest comments agents left on
 the card.
 
+### Cards of a human team
+
+Aurora starts no run to do a card which a human team holds: not on assignment or
+a mention of the team, not from a workflow step, an automation, a manual start, a
+restart or the queue. A run already queued is canceled. Each says why: the card
+reads `no_run`, a comment that mentions the team answers with `notices`, a manual
+start is refused, a workflow or automation records the refusal in its log. A
+workflow cannot delegate the card to an agent, and the coordinator cannot give it
+to another team.
+
+Still started on such a card: an agent team whose duty is `role` (a reviewer or
+tester), an agent that is mentioned by name or asked to review, and the check of
+a workflow's plan.
+
+A member does the card with their own agent over MCP, see
+[`get_brief`](mcp.md#get_brief). Their handoff comment is what later runs read.
+
 ### What the upgrade converted
 
 The upgrade to teams happens in one transaction: if it fails or is interrupted,

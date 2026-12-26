@@ -91,6 +91,10 @@ pub struct Comment {
     pub edited: Option<i64>,
     pub deleted: Option<i64>,
     pub mentions: Vec<MentionedUser>,
+    /// What the writer should know about the mentions; only in the answer to
+    /// writing the comment.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notices: Vec<String>,
     /// Only on top-level comments of [`list_comments`]; empty elsewhere.
     pub replies: Vec<Comment>,
 }
@@ -323,6 +327,7 @@ pub(crate) fn comment_row(row: &Row<'_>, key: &str) -> rusqlite::Result<Comment>
         edited: row.get(8)?,
         deleted,
         mentions: Vec::new(),
+        notices: Vec::new(),
         replies: Vec::new(),
     })
 }
@@ -560,9 +565,19 @@ pub fn add_comment(
             None => return Err(invalid(format!("comment {parent} not found"))),
         }
     }
-    insert(
+    let mut comment = insert(
         tx, now, actor, &project, issue_id, new.parent, &body, None, None,
-    )
+    )?;
+    for user in &comment.mentions {
+        if crate::teams::is_human_team(tx, user.user_id)? {
+            comment.notices.push(format!(
+                "@{}: its members are told and no run is started; a human team's work is done \
+                 by its members with their own agents",
+                user.name
+            ));
+        }
+    }
+    Ok(comment)
 }
 
 /// Where a review's comment sits: the review, and the line it is anchored to

@@ -510,6 +510,14 @@ pub struct AgentAccess {
     pub projects: Vec<String>,
 }
 
+pub(crate) fn is_coordinator(conn: &Connection, user_id: i64) -> Result<bool, StoreError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM agent WHERE user_id = ?1 AND role = 'coordinator')",
+        [user_id],
+        |row| row.get(0),
+    )?)
+}
+
 /// `None` for a user that is not a registered agent (not restricted).
 pub fn agent_access(conn: &Connection, user_id: i64) -> Result<Option<AgentAccess>, StoreError> {
     let found: Option<(i64, bool)> = conn

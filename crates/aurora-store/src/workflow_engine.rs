@@ -3247,6 +3247,9 @@ fn board_action(
             return Ok(Err(No::Refused("not a board action".into())));
         }
         LinkAction::Delegate => {
+            if let Some(name) = crate::teams::holding(tx, issue_id)? {
+                return Ok(Err(No::Refused(crate::teams::no_run_note(&name))));
+            }
             assign(Some(actor.user_id))?;
         }
         LinkAction::Assign { assignee_id } => {

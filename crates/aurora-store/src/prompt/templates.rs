@@ -264,7 +264,10 @@ pub fn handoffs_block(
         .prepare(
             "SELECT u.name, c.body FROM comment c
              JOIN issue i ON i.id = c.issue_id JOIN user u ON u.id = c.author_id
-             WHERE i.project_id = ?1 AND i.number = ?2 AND u.kind = 'agent'
+             WHERE i.project_id = ?1 AND i.number = ?2
+               AND (u.kind = 'agent' OR EXISTS (
+                        SELECT 1 FROM human_team_member m
+                        WHERE m.team_user_id = i.assignee_id AND m.user_id = c.author_id))
                AND c.deleted IS NULL AND c.body NOT LIKE '[Aurora]%'
              ORDER BY c.id DESC LIMIT 5",
         )?

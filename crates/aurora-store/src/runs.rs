@@ -1018,8 +1018,31 @@ pub fn create_run_choosing(
     tx: &Transaction<'_>,
     now: i64,
     actor: Option<i64>,
+    new: NewRun,
+    pick: &contexts::Pick,
+) -> Result<Created, StoreError> {
+    create(tx, now, actor, new, pick, false)
+}
+
+/// [`create_run_choosing`] for the validator of a workflow's plan. It changes
+/// nothing on its card, so it runs on a human team's card too.
+pub fn create_plan_check_run(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: Option<i64>,
+    new: NewRun,
+    pick: &contexts::Pick,
+) -> Result<Created, StoreError> {
+    create(tx, now, actor, new, pick, true)
+}
+
+fn create(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: Option<i64>,
     mut new: NewRun,
     pick: &contexts::Pick,
+    plan_check: bool,
 ) -> Result<Created, StoreError> {
     if let Some(event) = new.trigger_event_id {
         let existing: Option<i64> = tx
@@ -1068,6 +1091,13 @@ pub fn create_run_choosing(
             new.project, new.number
         )));
     };
+    // A mention or a review request asks the agent itself, and is answered.
+    if !plan_check
+        && new.reason != RunReason::Mentioned
+        && let Some(why) = crate::teams::kept_for_people(tx, issue_id, agent.id)?
+    {
+        return Err(conflict(why));
+    }
     let identifier = format!("{}-{}", new.project, new.number);
     let trigger = new.trigger_event_id;
     if new.failed.is_none()
@@ -1637,6 +1667,16 @@ pub(crate) fn queued_problem(tx: &Transaction<'_>, id: i64) -> Result<Option<Str
         return Ok(Some(format!(
             "agent no longer has access to project {project}"
         )));
+    }
+    // The card may have been given to people while the run waited. A plan
+    // check has the empty workflow link.
+    let does_the_card: bool = tx.query_row(
+        "SELECT reason <> 'mentioned' AND workflow_link IS NOT '' FROM run WHERE id = ?1",
+        [id],
+        |row| row.get(0),
+    )?;
+    if does_the_card && let Some(why) = crate::teams::kept_for_people(tx, issue_id, agent_id)? {
+        return Ok(Some(why));
     }
     let archived: bool = tx.query_row(
         "SELECT archived <> 0 FROM issue WHERE id = ?1",
