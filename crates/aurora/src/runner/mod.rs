@@ -66,6 +66,7 @@
 //!   the ones whose lease runs out.
 
 pub mod adapter;
+pub(crate) mod base_build;
 mod capture;
 pub mod reap;
 pub(crate) mod spawn;
@@ -273,6 +274,8 @@ struct Inner {
     stopping: AtomicBool,
     halt: watch::Sender<bool>,
     active: Mutex<HashMap<i64, Arc<Control>>>,
+    /// Live builds of team bases, by build id.
+    builds: Mutex<HashMap<i64, Arc<Control>>>,
     dispatcher: Mutex<Option<JoinHandle<()>>>,
     scheduler: Mutex<Option<JoinHandle<()>>>,
     /// Ends remote runs whose worker stopped renewing the lease.
@@ -526,6 +529,7 @@ impl Runner {
                 stopping: AtomicBool::new(false),
                 halt,
                 active: Mutex::new(HashMap::new()),
+                builds: Mutex::new(HashMap::new()),
                 dispatcher: Mutex::new(None),
                 scheduler: Mutex::new(None),
                 reaper: Mutex::new(None),
@@ -537,6 +541,7 @@ impl Runner {
         // Before anything can start a next run, which continues only from a
         // copy known to have changes.
         runner.inspect_leftovers().await?;
+        runner.reconcile_builds().await?;
         let looping = runner.clone();
         let handle = crate::spawn_supervised("runner-dispatcher", async move {
             looping.dispatch_loop().await;
@@ -2287,6 +2292,7 @@ impl Runner {
                 "some runs did not stop in time; the final sweep marks them interrupted"
             );
         }
+        self.stop_all_builds().await;
         let handle = lock(&self.inner.dispatcher).take();
         if let Some(handle) = handle {
             let _ = tokio::time::timeout(Duration::from_secs(2), handle).await;

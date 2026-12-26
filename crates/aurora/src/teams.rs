@@ -1,13 +1,15 @@
 //! REST handlers for teams, and what REST and MCP share about them. The rules
 //! live in `aurora_store::teams`.
 
+use std::sync::{Arc, Mutex, PoisonError};
+
 use aurora_store::agents::NewAgent;
 use aurora_store::auth::Principal;
 use aurora_store::rusqlite::{Connection, Transaction};
 use aurora_store::teams::{self, Duty, Named, NewHumanTeam, Team, TeamPatch};
-use aurora_store::{Rejection, Store, StoreError, now_millis, team_base};
+use aurora_store::{Rejection, Store, StoreError, now_millis, team_base, team_base_build};
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use serde::de::{DeserializeOwned, Error as _};
@@ -15,8 +17,9 @@ use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value};
 
 use crate::auth::Access;
-use crate::idem;
-use crate::routes::{ApiJson, ApiResult};
+use crate::routes::{ApiError, ApiJson, ApiResult};
+use crate::runner::{Runner, base_build};
+use crate::{idem, transcript};
 
 /// A card's fields with `assignee`, a team or user name, beside them in place
 /// of `assignee_id`.
@@ -215,6 +218,94 @@ pub(crate) async fn get_base_message(
         .read(move |c| team_base::message(c, &actor, &project, &team))
         .await?;
     Ok(Json(found).into_response())
+}
+
+fn need_runner(runner: Option<Runner>) -> Result<Runner, ApiError> {
+    runner.ok_or_else(|| {
+        ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the runner is not running on this server",
+        )
+    })
+}
+
+/// Starts a build of the team's base. The record is written in the transaction
+/// that records the request id; the process starts after the commit, and only
+/// when this request was the one that applied.
+pub(crate) async fn build_base(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Extension(runner): Extension<Option<Runner>>,
+    Path((project, team)): Path<(String, String)>,
+) -> ApiResult<Response> {
+    let runner = need_runner(runner)?;
+    let team = named(team);
+    let planned = Arc::new(Mutex::new(None));
+    let (slot, starter) = (planned.clone(), runner.clone());
+    let response = idem::json(&store, StatusCode::ACCEPTED, move |tx| {
+        let (build, plan) = starter.begin_base_build(tx, now_millis(), &actor, &project, &team)?;
+        *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some((build.id, plan));
+        Ok(build)
+    })
+    .await?;
+    let planned = planned
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take();
+    if let Some((id, plan)) = planned {
+        runner.launch_base_build(id, plan);
+    }
+    Ok(response)
+}
+
+pub(crate) async fn get_base_build(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path((project, team, id)): Path<(String, String, i64)>,
+) -> ApiResult<Response> {
+    let team = named(team);
+    let found = store
+        .read(move |c| team_base_build::get(c, &actor, &project, &team, id))
+        .await?;
+    Ok(Json(found).into_response())
+}
+
+/// What the build's program wrote, as plain text.
+pub(crate) async fn get_base_build_transcript(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path((project, team, id)): Path<(String, String, i64)>,
+) -> ApiResult<Response> {
+    let team = named(team);
+    store
+        .read(move |c| team_base_build::get(c, &actor, &project, &team, id))
+        .await?;
+    let path = base_build::transcript_path(&transcript::data_dir(&store), id);
+    let text = tokio::task::spawn_blocking(move || transcript::read_text(&path))
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .flatten()
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "this build has no transcript"))?;
+    Ok(([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], text).into_response())
+}
+
+pub(crate) async fn cancel_base_build(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Extension(runner): Extension<Option<Runner>>,
+    Path((project, team, id)): Path<(String, String, i64)>,
+) -> ApiResult<Response> {
+    let team = named(team);
+    let user = actor.user_id;
+    let response = idem::json(&store, StatusCode::OK, move |tx| {
+        team_base_build::cancel(tx, now_millis(), &actor, &project, &team, id)
+    })
+    .await?;
+    if let Some(runner) = runner {
+        runner.stop_base_build(id, user).await;
+    }
+    Ok(response)
 }
 
 pub(crate) async fn approve_base(

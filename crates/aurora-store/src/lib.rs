@@ -89,6 +89,7 @@ pub mod search;
 pub mod settings;
 pub mod snapshot;
 pub mod team_base;
+pub mod team_base_build;
 mod team_upgrade;
 pub mod teams;
 pub mod test_definitions;

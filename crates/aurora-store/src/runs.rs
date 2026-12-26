@@ -151,12 +151,16 @@ use crate::workflow_marks::ItemMark;
 use crate::workflow_plan::PlanVerdict;
 
 /// Whether the agent `a` is at its limit of runs at once. A copy counts with
-/// the agent it was copied from (`shares_limits_of`), under the lower limit.
+/// the agent it was copied from (`shares_limits_of`), under the lower limit. A
+/// build of a team's base counts like a run.
 macro_rules! agent_full {
     () => {
         "((SELECT COUNT(*) FROM run x JOIN agent xa ON xa.id = x.agent_id
            WHERE COALESCE(xa.shares_limits_of, xa.id) = COALESCE(a.shares_limits_of, a.id)
              AND x.status IN ('starting', 'running'))
+          + (SELECT COUNT(*) FROM team_base_build y JOIN agent ya ON ya.id = y.agent_id
+             WHERE COALESCE(ya.shares_limits_of, ya.id) = COALESCE(a.shares_limits_of, a.id)
+               AND y.state = 'running')
           >= MIN(a.max_concurrent, COALESCE(
                  (SELECT h.max_concurrent FROM agent h WHERE h.id = a.shares_limits_of),
                  a.max_concurrent)))"
@@ -1414,7 +1418,7 @@ pub(crate) fn redact_keys(text: &str) -> String {
 /// Whether a run of `agent_id` may start now: both limits have room and no
 /// older queued run that could start is waiting (it goes first; the scheduler
 /// promotes it on its next pass).
-fn has_capacity(
+pub(crate) fn has_capacity(
     conn: &Connection,
     now: i64,
     agent_id: i64,
@@ -1435,10 +1439,13 @@ fn has_capacity(
 }
 
 /// Runs starting or running on the server itself: the global limit counts
-/// these only, a remote worker has limits of its own.
+/// these only, a remote worker has limits of its own. Builds of team bases
+/// run here and count too.
 fn local_running(conn: &Connection) -> Result<i64, StoreError> {
     Ok(conn.query_row(
-        "SELECT COUNT(*) FROM run WHERE status IN ('starting', 'running') AND worker_id IS NULL",
+        "SELECT (SELECT COUNT(*) FROM run
+                 WHERE status IN ('starting', 'running') AND worker_id IS NULL)
+              + (SELECT COUNT(*) FROM team_base_build WHERE state = 'running')",
         [],
         |row| row.get(0),
     )?)

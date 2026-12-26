@@ -86,7 +86,10 @@ impl Server {
             aurora::runner::RunnerOptions::default(),
         );
         let runner = aurora::Runner::start(store.clone(), config).await.unwrap();
-        tokio::spawn(aurora::serve_with(
+        // The samples send more calls in a minute than one key may.
+        let mut security = aurora::shield::Security::default();
+        security.settings.limits.api_per_key = 0;
+        tokio::spawn(aurora::serve_secure(
             listener,
             store.clone(),
             async {
@@ -94,6 +97,7 @@ impl Server {
             },
             aurora::ShutdownHooks::new(),
             Some(runner.clone()),
+            security,
         ));
         let mut server = Server {
             addr,
@@ -237,7 +241,10 @@ impl Server {
                                 AND (SELECT status FROM run WHERE id = ?1)
                                     NOT IN ('queued', 'starting', 'running'))))
                          + (SELECT COUNT(*) FROM validation_run
-                            WHERE state IN ('queued', 'running'))",
+                            WHERE state IN ('queued', 'running'))
+                         + (SELECT COUNT(*) FROM team_base_build b
+                            JOIN user u ON u.id = b.team_user_id
+                            WHERE b.state = 'running' AND u.name <> 'holder')",
                         [held],
                         |r| r.get(0),
                     )?)
@@ -386,6 +393,8 @@ struct World {
     /// A base of the agent team `based` in TRK, waiting: approved by one
     /// sample and dropped by the next.
     team_base: i64,
+    /// A base build of INT that is still going.
+    held_build: i64,
 }
 
 /// An agent team of TRK with one built base waiting for approval.
@@ -549,6 +558,52 @@ async fn integration_world(s: &Server) -> tempfile::TempDir {
     )
     .await;
     dir
+}
+
+/// Two teams of INT, which has a repository, running the fake agent: `builder`
+/// for the sample that starts a build, and `holder` with a build going, for the
+/// sample that cancels one. Returns that build's id.
+async fn base_build_world(s: &Server) -> i64 {
+    let bin = std::path::PathBuf::from(common::harness::BIN);
+    let fake = bin
+        .parent()
+        .expect("a folder")
+        .join("examples")
+        .join(format!("fake_agent{}", std::env::consts::EXE_SUFFIX));
+    for (name, args) in [("builder", json!([])), ("holder", json!(["--sleep", "60"]))] {
+        s.ok(
+            "POST",
+            "/api/v1/teams",
+            Some(
+                json!({"sort": "agent", "name": name, "command": fake.display().to_string(),
+                        "args": args, "projects": ["INT"]}),
+            ),
+        )
+        .await;
+    }
+    let build = s
+        .ok("POST", "/api/v1/projects/INT/teams/holder/base/build", None)
+        .await["id"]
+        .as_i64()
+        .unwrap();
+    for _ in 0..400 {
+        let started: bool = s
+            .store
+            .read(move |c| {
+                Ok(c.query_row(
+                    "SELECT pid IS NOT NULL FROM team_base_build WHERE id = ?1",
+                    [build],
+                    |r| r.get(0),
+                )?)
+            })
+            .await
+            .unwrap();
+        if started {
+            return build;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    panic!("the build never started");
 }
 
 /// Project CPY with a finished run whose working copy is still in the data
@@ -1282,8 +1337,10 @@ async fn build_world(s: &Server) -> World {
         .as_i64()
         .unwrap();
     let team_base = waiting_base(s).await;
+    let held_build = base_build_world(s).await;
     World {
         team_base,
+        held_build,
         cycle,
         card_cycle,
         _copy_repo: copy_repo,
@@ -2055,6 +2112,18 @@ fn samples(w: &World) -> Vec<Sample> {
         ),
         sample("PATCH", "/teams/{team}", "/teams/team-new", 200)
             .body(json!({"description": "one"}), json!({"description": "two"})),
+        sample(
+            "POST",
+            "/projects/{key}/teams/{team}/base/build",
+            "/projects/INT/teams/builder/base/build",
+            202,
+        ),
+        sample(
+            "POST",
+            "/projects/{key}/teams/{team}/base/build/{id}/cancel",
+            &format!("/projects/INT/teams/holder/base/build/{}/cancel", w.held_build),
+            200,
+        ),
         sample(
             "POST",
             "/projects/{key}/teams/{team}/base/approve",

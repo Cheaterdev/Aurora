@@ -66,6 +66,19 @@ pub struct Scanner {
     /// File writes and edits by call id, counted once their result says
     /// they succeeded.
     pending: HashMap<String, crate::session::FileChange>,
+    last_words: LastWords,
+}
+
+/// The end of a session, as a `stream-json` agent reports it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LastWords {
+    /// The text of the latest result line.
+    pub text: Option<String>,
+    /// That line said the session ended in an error.
+    pub error: bool,
+    /// The tokens of context the session held at its latest message. The
+    /// result line's usage adds up every turn, so it is not this.
+    pub context_tokens: Option<i64>,
 }
 
 /// File writes and edits waiting for their result; more are not counted.
@@ -164,6 +177,7 @@ impl Scanner {
         if let Some(found) = report::claude_final(&object) {
             self.last_report = Some(found);
         }
+        self.follow_end(&object);
         let is_result = object.get("type").and_then(Value::as_str) == Some("result");
         let cost = object
             .get("total_cost_usd")
@@ -208,6 +222,39 @@ impl Scanner {
 impl Scanner {
     pub fn progress(&self) -> &Progress {
         &self.progress
+    }
+
+    fn follow_end(&mut self, object: &serde_json::Map<String, Value>) {
+        match object.get("type").and_then(Value::as_str) {
+            // A sub-agent's messages have a context of their own.
+            Some("assistant") if object.get("parent_tool_use_id").is_none_or(Value::is_null) => {
+                let Some(usage) = object.get("message").and_then(|m| m.get("usage")) else {
+                    return;
+                };
+                let held = [
+                    "input_tokens",
+                    "cache_creation_input_tokens",
+                    "cache_read_input_tokens",
+                    "output_tokens",
+                ]
+                .iter()
+                .filter_map(|name| usage.get(*name).and_then(Value::as_i64))
+                .filter(|count| *count >= 0)
+                .reduce(i64::saturating_add);
+                if held.is_some() {
+                    self.last_words.context_tokens = held;
+                }
+            }
+            Some("result") => {
+                self.last_words.text = object
+                    .get("result")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                self.last_words.error =
+                    object.get("is_error").and_then(Value::as_bool) == Some(true);
+            }
+            _ => {}
+        }
     }
 
     fn follow_tools(&mut self, text: &str) {
@@ -387,6 +434,16 @@ impl Feed {
         scanner.finish();
         let usage = scanner.latest();
         (!usage.is_empty()).then_some(usage)
+    }
+
+    /// What the session ended with, once the output has ended.
+    pub fn last_words(&self) -> LastWords {
+        let mut scanner = self
+            .scanner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        scanner.finish();
+        scanner.last_words.clone()
     }
 
     /// The usage limit the agent reported near the end of its output, once the

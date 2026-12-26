@@ -31,6 +31,7 @@ use crate::agents;
 use crate::auth::{Principal, Role};
 use crate::projects::{self, Rejection, conflict, emit_as, invalid};
 use crate::prompt::base;
+use crate::team_base_build::{self, Build};
 use crate::teams::{self, Brief, Member, Named};
 
 pub const MAX_SESSION_REF_CHARS: usize = 1000;
@@ -107,6 +108,8 @@ pub struct Bases {
     pub team: Brief,
     pub in_use: Option<Base>,
     pub waiting: Option<Base>,
+    /// The newest build, going or ended.
+    pub build: Option<Build>,
 }
 
 /// What a build of the team's base is told.
@@ -123,14 +126,14 @@ pub struct Message {
 }
 
 /// The agent team and project a call is about.
-struct Target {
-    team: Brief,
-    agent_id: i64,
-    project_id: i64,
-    project: String,
+pub(crate) struct Target {
+    pub(crate) team: Brief,
+    pub(crate) agent_id: i64,
+    pub(crate) project_id: i64,
+    pub(crate) project: String,
 }
 
-fn require_person(actor: &Principal) -> Result<(), StoreError> {
+pub(crate) fn require_person(actor: &Principal) -> Result<(), StoreError> {
     if actor.role == Role::Agent {
         return Err(Rejection::Forbidden(
             "a team's base is read, approved and dropped by people".into(),
@@ -140,7 +143,7 @@ fn require_person(actor: &Principal) -> Result<(), StoreError> {
     Ok(())
 }
 
-fn target(conn: &Connection, project: &str, team: &Named) -> Result<Target, StoreError> {
+pub(crate) fn target(conn: &Connection, project: &str, team: &Named) -> Result<Target, StoreError> {
     let project = projects::get_project(conn, project)?;
     let user_id = teams::find(conn, team)?;
     let agent_id: Option<i64> = conn
@@ -165,33 +168,39 @@ fn mark_of(value: &impl Serialize) -> String {
     format!("{:x}", Sha256::digest(json!(value).to_string().as_bytes()))
 }
 
-fn engine_of(conn: &Connection, target: &Target) -> Result<Engine, StoreError> {
+/// The team's own model or effort (`column`), which sit on its links to its
+/// areas: every distinct value set.
+pub(crate) fn overrides(
+    conn: &Connection,
+    target: &Target,
+    column: &str,
+) -> Result<Vec<String>, StoreError> {
+    Ok(conn
+        .prepare(&format!(
+            "SELECT DISTINCT l.{column} FROM project_context_agent l
+             JOIN project_context c ON c.id = l.context_id
+             WHERE l.agent_id = ?1 AND c.project_id = ?2 AND c.team_user_id = ?3
+               AND c.archived = 0 AND l.active = 1 AND l.{column} IS NOT NULL
+             ORDER BY 1"
+        ))?
+        .query_map(
+            params![target.agent_id, target.project_id, target.team.user_id],
+            |row| row.get(0),
+        )?
+        .collect::<Result<_, _>>()?)
+}
+
+pub(crate) fn engine_of(conn: &Connection, target: &Target) -> Result<Engine, StoreError> {
     let agent = agents::agent_config(conn, target.agent_id)?;
     let Some(private) = agent.private else {
         return Err(StoreError::Panicked);
-    };
-    // The team's own model and effort sit on its links to its areas.
-    let overrides = |column: &str| -> Result<Vec<String>, StoreError> {
-        Ok(conn
-            .prepare(&format!(
-                "SELECT DISTINCT l.{column} FROM project_context_agent l
-                 JOIN project_context c ON c.id = l.context_id
-                 WHERE l.agent_id = ?1 AND c.project_id = ?2 AND c.team_user_id = ?3
-                   AND c.archived = 0 AND l.active = 1 AND l.{column} IS NOT NULL
-                 ORDER BY 1"
-            ))?
-            .query_map(
-                params![target.agent_id, target.project_id, target.team.user_id],
-                |row| row.get(0),
-            )?
-            .collect::<Result<_, _>>()?)
     };
     let worker_tool = (agent.placement == "worker").then_some(agent.tool);
     Ok(Engine {
         program: mark_of(&(&private.command, worker_tool)),
         arguments: mark_of(&private.args),
-        model: mark_of(&(&private.model, overrides("model")?)),
-        effort: mark_of(&overrides("effort")?),
+        model: mark_of(&(&private.model, overrides(conn, target, "model")?)),
+        effort: mark_of(&overrides(conn, target, "effort")?),
         folder: mark_of(&private.work_dir),
     })
 }
@@ -273,6 +282,7 @@ fn read(conn: &Connection, target: &Target) -> Result<Bases, StoreError> {
         team: target.team.clone(),
         in_use: slot(conn, target, &engine, "in_use")?,
         waiting: slot(conn, target, &engine, "waiting")?,
+        build: team_base_build::latest(conn, target)?,
     })
 }
 
@@ -516,6 +526,7 @@ pub(crate) fn forget(
     actor: &Principal,
     team_user_id: i64,
 ) -> Result<(), StoreError> {
+    team_base_build::forget(tx, now, team_user_id)?;
     let gone = tx
         .prepare("DELETE FROM team_base WHERE team_user_id = ?1 RETURNING id, project_id, slot")?
         .query_map([team_user_id], |row| {

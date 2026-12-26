@@ -292,6 +292,10 @@ pub fn visible(comments: &mut BTreeMap<i64, CommentSnap>) {
 /// when `e` was one of them.
 fn apply_registry(s: &mut Snapshot, e: &Event) -> Res<bool> {
     let p = &e.payload;
+    // A team's base belongs to a project, unlike the team; neither is modelled.
+    if e.kind.starts_with("team.base_") {
+        return Ok(true);
+    }
     match e.kind.as_str() {
         // Users, their preferences and keys are not modelled here.
         "user.created"
@@ -301,8 +305,7 @@ fn apply_registry(s: &mut Snapshot, e: &Event) -> Res<bool> {
         | "key.rotated"
         | "key.revoked" => {}
         // Teams are not modelled here.
-        "team.created" | "team.updated" | "team.deleted" | "team.base_stored"
-        | "team.base_approved" | "team.base_dropped" => {}
+        "team.created" | "team.updated" | "team.deleted" => {}
         // Workers, their keys and settings are not modelled here, like users.
         "worker.paired" | "worker.revoked" | "worker.settings_changed" => {}
         // Server settings are not modelled here either.

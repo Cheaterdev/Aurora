@@ -524,6 +524,10 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | PATCH | `/teams/{team}` | Owner | - |
 | GET | `/projects/{key}/teams/{team}/base` | Person | - |
 | GET | `/projects/{key}/teams/{team}/base/message` | Person | - |
+| POST | `/projects/{key}/teams/{team}/base/build` | Person | - |
+| GET | `/projects/{key}/teams/{team}/base/build/{id}` | Person | - |
+| GET | `/projects/{key}/teams/{team}/base/build/{id}/transcript` | Person | - |
+| POST | `/projects/{key}/teams/{team}/base/build/{id}/cancel` | Person | - |
 | POST | `/projects/{key}/teams/{team}/base/approve` | Person | - |
 | DELETE | `/projects/{key}/teams/{team}/base/{id}` | Person | - |
 
@@ -3179,14 +3183,49 @@ and deleted, under Settings > Teams.
 
 ### `GET /api/v1/projects/{key}/teams/{team}/base`
 
-The base of an agent team in a project: `{project, team, in_use, waiting}`. Each
+The base of an agent team in a project: `{project, team, in_use, waiting,
+build}`, where `build` is the newest build (below) or `null`. Each
 slot is `null` or `{id, map, commit, standing_mark, tokens, computer, folder,
 made_by, made_at, approved_by, approved_at, unusable}`. `waiting` is a newer
 base no person has approved yet; `in_use` stays until one is. `unusable` says
 why a base cannot be used (the team's program, arguments, model, effort or fixed
 folder changed since it was made), else `null`. The agent program's session id
 is never returned. One base per team and project, whatever areas the team owns;
-a team of people has none (`422`). Nothing builds a base yet.
+a team of people has none (`422`).
+
+### `POST /api/v1/projects/{key}/teams/{team}/base/build`
+
+For a person; nothing else ever starts a build. Answers `202` with the build:
+`{id, state, reason, commit, tokens, cost_micros, input_tokens, output_tokens,
+duration_ms, exit_code, base_id, started_by, started_at, finished_at}`. `state`
+is `running`, then `succeeded`, `failed`, `canceled` or `interrupted` (the server
+stopped); `reason` says why it did not succeed.
+
+The team's program is told the base message (below) in a folder of its own, with
+a checkout of the project's current commit that is removed afterwards, and gets
+no key to the tracker. On success the result is the `waiting` base. A failed
+process, no session id, an empty map, or a session over the token cap fails the
+build and leaves the bases as they were. The program must report `stream-json`
+lines. The team's timeout and budgets apply, and a build counts against the
+limits of runs at once.
+
+`409` while a build of this team in this project is going, or no run can start
+now. `422` for a team of people, a team turned off, on a worker or with another
+program than Claude Code, and a project without a repository path. `503` without
+the runner.
+
+### `GET /api/v1/projects/{key}/teams/{team}/base/build/{id}`
+
+That build.
+
+### `GET /api/v1/projects/{key}/teams/{team}/base/build/{id}/transcript`
+
+What the build's program wrote, as plain text; `404` when there is none.
+
+### `POST /api/v1/projects/{key}/teams/{team}/base/build/{id}/cancel`
+
+Cancels the build and ends its process; answers with the build. One that already
+ended stays as it is.
 
 ### `GET /api/v1/projects/{key}/teams/{team}/base/message`
 

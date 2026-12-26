@@ -249,7 +249,7 @@ fn is_validation_checkout(path: &Path) -> bool {
         && path
             .parent()
             .and_then(Path::file_name)
-            .is_some_and(|name| name == "validation" || name == "checks")
+            .is_some_and(|name| name == "validation" || name == "checks" || name == "bases")
 }
 
 /// The number of changed files in `git status --porcelain=v1 -z` output.
@@ -678,6 +678,18 @@ impl Git {
     /// The base a run starts from: `configured` when given, else the
     /// repository's default (`origin/HEAD`, the branch checked out, `main`,
     /// `master`, in that order).
+    /// The commit a new copy would start from now: `branch`, or without one
+    /// the repository's default branch.
+    pub async fn current_commit(
+        &self,
+        repo: &Path,
+        branch: Option<&str>,
+    ) -> Result<String, String> {
+        self.resolve_base(repo, branch)
+            .await
+            .map(|base| base.commit)
+    }
+
     pub(crate) async fn resolve_base(
         &self,
         repo: &Path,
