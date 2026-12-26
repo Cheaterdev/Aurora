@@ -2158,6 +2158,16 @@ impl Runner {
                         in the same context"
             .to_string();
         let detail = runs::get_run(tx, run_id)?;
+        let handoffs = {
+            let project: i64 = tx
+                .query_row(
+                    "SELECT project_id FROM run WHERE id = ?1",
+                    [run_id],
+                    |row| row.get(0),
+                )
+                .map_err(StoreError::from)?;
+            prompt::handoffs_block(tx, project, detail.run.issue_number)?
+        };
         if edited && detail.run.project_context_id.is_none() {
             return Ok((None, note));
         }
@@ -2217,7 +2227,11 @@ impl Runner {
         if let Some(mark) = &rendered.standing {
             contexts::mark_standing_sent(tx, context_id, run_id, mark)?;
         }
-        Ok((Some(rendered.text), note))
+        let text = match handoffs {
+            Some(handoffs) => format!("{}\n\n{handoffs}", rendered.text.trim_end()),
+            None => rendered.text,
+        };
+        Ok((Some(text), note))
     }
 
     // ---- cancel and shutdown ----

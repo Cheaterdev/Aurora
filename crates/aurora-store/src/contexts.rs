@@ -1368,7 +1368,15 @@ pub fn plan_run(
     run_id: i64,
 ) -> Result<StartPlan, StoreError> {
     if !is_review(conn, run_id)? {
-        return Ok(plan_start(context));
+        let mut plan = plan_start(context);
+        if !context.has_session && crate::project_contexts::engine_replaced(conn, context.id)? {
+            let why = "the team's engine changed, so this run started a new session";
+            plan.note = Some(match plan.note {
+                Some(held) => format!("{why}; {held}"),
+                None => why.to_string(),
+            });
+        }
+        return Ok(plan);
     }
     let mut fresh = context.clone();
     fresh.has_session = false;

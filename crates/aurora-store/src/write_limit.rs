@@ -139,12 +139,23 @@ pub fn set_shared_paths(
 
 /// The limit a run of the issue would start with now.
 pub fn of_issue(conn: &Connection, issue_id: i64) -> Result<Option<Limit>, StoreError> {
+    let area: Option<Option<i64>> = conn
+        .query_row(
+            "SELECT context_id FROM issue WHERE id = ?1",
+            [issue_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    of_area(conn, area.flatten())
+}
+
+/// The limit work in the area (a context) has.
+pub(crate) fn of_area(conn: &Connection, area: Option<i64>) -> Result<Option<Limit>, StoreError> {
     let found: Option<(i64, String)> = conn
         .query_row(
-            "SELECT i.project_id, c.paths FROM issue i
-             JOIN project_context c ON c.id = i.context_id
-             WHERE i.id = ?1 AND c.archived = 0 AND c.limit_paths <> 0",
-            [issue_id],
+            "SELECT project_id, paths FROM project_context
+             WHERE id = ?1 AND archived = 0 AND limit_paths <> 0",
+            [area],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
@@ -180,9 +191,9 @@ pub fn of_run(conn: &Connection, run_id: i64) -> Result<Option<Limit>, StoreErro
 pub(crate) fn keep_for_run(
     tx: &Transaction<'_>,
     run_id: i64,
-    issue_id: i64,
+    area: Option<i64>,
 ) -> Result<(), StoreError> {
-    if let Some(limit) = of_issue(tx, issue_id)? {
+    if let Some(limit) = of_area(tx, area)? {
         tx.execute(
             "UPDATE run SET write_limit = ?1 WHERE id = ?2",
             params![serde_json::to_string(&limit)?, run_id],

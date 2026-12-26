@@ -684,6 +684,16 @@ agent team that owns exactly one area of the card's project also sets the card's
 context, unless the same change names one, or the change is made by an agent that
 may not change the context. A human team that owns no area leaves it as it is.
 
+A run of an agent team works from the team's own area: the card's context when
+the team owns it, else the only area the team owns in the project. That area
+gives the instructions, folders and path limit, with no agent link needed (a link
+there only holds the team's model and effort). The card is not changed. A team
+that owns no area in the project (or several, none of them the card's) goes by
+the card's context and its agent links as before. When a change of the team's
+engine (program, arguments, model, effort, fixed folder) ends the saved session,
+the run says so and the new session is given the latest comments agents left on
+the card.
+
 ### What the upgrade converted
 
 The upgrade to teams happens in one transaction: if it fails or is interrupted,

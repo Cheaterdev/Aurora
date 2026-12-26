@@ -114,16 +114,32 @@ pub fn effective_of_issue(conn: &Connection, issue_id: i64) -> Result<Vec<String
     Ok(areas)
 }
 
-/// Fixes a new run's list when its context has paths.
+/// Fixes a new run's list when the card's context or the run's area (which
+/// may be the team's own instead) has paths.
 pub(crate) fn keep_for_run(
     tx: &Transaction<'_>,
     run_id: i64,
     issue_id: i64,
+    area: Option<i64>,
 ) -> Result<(), StoreError> {
-    if context_paths_of_issue(tx, issue_id)?.is_empty() {
+    let raw: Option<String> = tx
+        .query_row(
+            "SELECT paths FROM project_context WHERE id = ?1 AND archived = 0",
+            [area],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let mut areas: Vec<String> = raw
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+    if areas.is_empty() && context_paths_of_issue(tx, issue_id)?.is_empty() {
         return Ok(());
     }
-    let areas = effective_of_issue(tx, issue_id)?;
+    for own in areas_of_issue(tx, issue_id)? {
+        if !areas.contains(&own) {
+            areas.push(own);
+        }
+    }
     tx.execute(
         "UPDATE run SET areas = ?1 WHERE id = ?2",
         params![

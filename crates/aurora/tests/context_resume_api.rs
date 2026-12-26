@@ -1117,3 +1117,93 @@ async fn a_review_after_a_build_has_its_own_session_and_sent_back_resumes_the_bu
     assert!(tail.contains(&format!("--resume|{build}")), "{tail}");
     server.shutdown().await;
 }
+
+// ---- agent teams ----
+
+#[tokio::test]
+async fn a_run_takes_its_area_from_the_team_and_a_new_engine_gets_the_handoffs() {
+    let mut server = Server::boot().await;
+    let (agent, key) = server.agent("ui", &[], json!({"on_assign": true})).await;
+    let team = server.user_of(agent).await;
+    let area = |name: &str, paths: &str| json!({"name": name, "instructions": format!("Rules of {name}."), "paths": [paths]});
+    let ui = id_of(
+        &server
+            .owner("POST", "/projects/AA/contexts", Some(area("UI", "web")))
+            .await,
+    );
+    let storage = id_of(
+        &server
+            .owner("POST", "/projects/AA/contexts", Some(area("Storage", "db")))
+            .await,
+    );
+    // The team owns the area without an agent link to it.
+    aurora_store::rusqlite::Connection::open(&server.db)
+        .unwrap()
+        .execute(
+            "UPDATE project_context SET team_user_id = ?1 WHERE id = ?2",
+            [team, ui],
+        )
+        .unwrap();
+
+    server.assign(1, team).await;
+    let first = server.next_run_of(1, &[]).await;
+    assert_eq!(first["project_context_id"], ui, "{first}");
+    assert!(text(&first, "message").contains("Rules of UI."), "{first}");
+
+    server
+        .api(
+            "POST",
+            "/projects/AA/issues/1/comments",
+            &key,
+            Some(json!({"body": "Handoff: the button is half done."})),
+        )
+        .await;
+    server
+        .owner(
+            "PATCH",
+            &format!("/agents/{agent}"),
+            Some(json!({"model": "newer"})),
+        )
+        .await;
+    let card = server.owner("GET", "/projects/AA/issues/1", None).await;
+    let second = server.run_through(agent, 1, None).await;
+    assert_eq!(second["context_resumed"], false, "{second}");
+    assert!(
+        text(&second, "context_note").contains("engine changed"),
+        "{second}"
+    );
+    let message = text(&second, "message");
+    assert!(message.contains("## Handoffs on this card"), "{message}");
+    assert!(message.contains("the button is half done"), "{message}");
+    let after = server.owner("GET", "/projects/AA/issues/1", None).await;
+    assert_eq!(after["context_id"], card["context_id"]);
+    assert_eq!(after["assignee_id"], card["assignee_id"]);
+
+    // A card of another area: the team still works from its own.
+    server
+        .owner(
+            "PATCH",
+            "/projects/AA/issues/2",
+            Some(json!({"context_id": storage})),
+        )
+        .await;
+    let third = server.run_through(agent, 2, None).await;
+    assert_eq!(third["project_context_id"], ui, "{third}");
+    let message = text(&third, "message");
+    // The team's session goes on, so its instructions are not repeated.
+    assert_eq!(third["context_resumed"], true, "{third}");
+    assert!(
+        message.contains("belongs to the context \"UI\""),
+        "{message}"
+    );
+    assert!(!message.contains("Rules of Storage."), "{message}");
+    assert!(!message.contains("- UI (context_id"), "{message}");
+    assert_eq!(
+        server.sql::<String>(&format!(
+            "SELECT write_limit FROM run WHERE id = {}",
+            id_of(&third)
+        )),
+        r#"{"paths":["web"],"shared":[]}"#
+    );
+    server.shutdown().await;
+}

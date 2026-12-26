@@ -1228,14 +1228,24 @@ pub fn create_run_choosing(
         })
     })?;
     let id = tx.last_insert_rowid();
-    areas::keep_for_run(tx, id, issue_id)?;
-    crate::write_limit::keep_for_run(tx, id, issue_id)?;
+    let tag: Option<i64> = tx.query_row(
+        "SELECT context_id FROM issue WHERE id = ?1",
+        [issue_id],
+        |row| row.get(0),
+    )?;
+    let area = selected.id.or(tag);
+    areas::keep_for_run(tx, id, issue_id, area)?;
+    crate::write_limit::keep_for_run(tx, id, area)?;
     if let Some(event) = trigger {
         crate::workflow_engine::inherit_mark(tx, id, event)?;
     }
     // A run handed on while the workflow is paused, or on a card it holds,
     // waits in the queue.
-    if new.failed.is_none() && !queued && held_back(tx, id)? {
+    // The gates above looked at the card's folders, not at the team's own.
+    let elsewhere = new.limits.is_some()
+        && area != tag
+        && !areas::hold_for(tx, project_id, issue_id, Some((now, id)))?.is_empty();
+    if new.failed.is_none() && !queued && (elsewhere || held_back(tx, id)?) {
         queued = true;
         tx.execute(
             "UPDATE run SET status = 'queued', queued_at = ?1, trigger_comment_id = ?2,

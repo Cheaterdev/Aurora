@@ -140,6 +140,7 @@ pub(crate) fn statement(
     conn: &Connection,
     project_id: i64,
     number: i64,
+    own: Option<i64>,
 ) -> Result<Option<String>, StoreError> {
     let task: Option<String> = conn
         .query_row(
@@ -158,10 +159,11 @@ pub(crate) fn statement(
         "SELECT c.name, c.id, c.owns FROM project_context c
          JOIN issue i ON i.project_id = c.project_id
          WHERE i.project_id = ?1 AND i.number = ?2 AND c.archived = 0 AND c.id <> i.context_id
+           AND c.id IS NOT ?3
          ORDER BY c.name, c.id",
     )?;
     let others = stmt
-        .query_map([project_id, number], |row| {
+        .query_map(params![project_id, number, own], |row| {
             let owns: String = row.get(2)?;
             let owns = if owns.is_empty() {
                 owns

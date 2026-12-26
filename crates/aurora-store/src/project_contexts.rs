@@ -629,7 +629,8 @@ pub(crate) fn resolve(
         [issue],
         |row| row.get::<_, Option<i64>>(0),
     )?;
-    let Some(id) = tag else {
+    let own = team_area(tx, agent.user_id, project, tag)?;
+    let Some(id) = own.or(tag) else {
         // A project switches to issue-driven selection when its first context is
         // configured. One that only names paths is not: it may be what a named
         // area was.
@@ -659,23 +660,31 @@ pub(crate) fn resolve(
     }
     let link = tx
         .query_row(
-            "SELECT model, effort, generation FROM project_context_agent
-         WHERE context_id = ?1 AND agent_id = ?2 AND active = 1",
+            "SELECT model, effort, generation, active FROM project_context_agent
+         WHERE context_id = ?1 AND agent_id = ?2",
             params![id, agent.id],
             |row| {
                 Ok((
                     row.get::<_, Option<String>>(0)?,
                     row.get::<_, Option<String>>(1)?,
                     row.get::<_, i64>(2)?,
+                    row.get::<_, bool>(3)?,
                 ))
             },
         )
         .optional()?;
-    let Some((model, effort, generation)) = link else {
-        return Ok(Some(Selected {
-            reason: "agent is not linked to the task context",
-            ..Selected::default()
-        }));
+    // A team needs no link to its own area; a link there only holds the
+    // team's model and effort.
+    let (model, effort, generation) = match link {
+        Some((model, effort, generation, true)) => (model, effort, generation),
+        Some((_, _, generation, false)) if own.is_some() => (None, None, generation),
+        None if own.is_some() => (None, None, 0),
+        _ => {
+            return Ok(Some(Selected {
+                reason: "agent is not linked to the task context",
+                ..Selected::default()
+            }));
+        }
     };
     let profile = launch_profile(agent);
     let existing: Option<i64> = tx
@@ -712,6 +721,80 @@ pub(crate) fn resolve(
         session_id: Some(session_id),
         model,
         effort,
-        reason: "task context applied",
+        reason: if own.is_some() && own != tag {
+            "the team's own area applied"
+        } else {
+            "task context applied"
+        },
     }))
+}
+
+/// The area of its own a team works from on a card tagged `tag`: the tag when
+/// the team owns it, else the only one it owns in the project. `None` leaves
+/// the run to the card's tag.
+fn team_area(
+    conn: &Connection,
+    user: i64,
+    project: i64,
+    tag: Option<i64>,
+) -> Result<Option<i64>, StoreError> {
+    let owned = conn
+        .prepare(
+            "SELECT id FROM project_context
+             WHERE team_user_id = ?1 AND project_id = ?2 AND archived = 0",
+        )?
+        .query_map([user, project], |row| row.get::<_, i64>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(match (tag, owned.as_slice()) {
+        (Some(tag), owned) if owned.contains(&tag) => Some(tag),
+        (_, [only]) => Some(*only),
+        _ => None,
+    })
+}
+
+/// The issue's id and the area its first message describes: the one the run
+/// was started with, or for a preview the one a run of the agent would take
+/// (as [`team_area`] chooses). One statement, as a message is built from a
+/// fixed number of them.
+pub(crate) fn issue_and_area(
+    conn: &Connection,
+    project: i64,
+    number: i64,
+    run: Option<i64>,
+    agent: i64,
+) -> Result<(i64, Option<i64>), StoreError> {
+    Ok(conn.query_row(
+        "SELECT i.id, COALESCE(
+             (SELECT r.project_context_id FROM run r WHERE r.id = ?3),
+             CASE WHEN ?3 IS NULL THEN COALESCE(
+                 (SELECT c.id FROM agent a JOIN project_context c ON c.team_user_id = a.user_id
+                  WHERE a.id = ?4 AND c.id = i.context_id AND c.archived = 0),
+                 (SELECT MIN(c.id) FROM agent a
+                  JOIN project_context c ON c.team_user_id = a.user_id
+                  WHERE a.id = ?4 AND c.project_id = i.project_id AND c.archived = 0
+                  HAVING COUNT(*) = 1))
+             END,
+             i.context_id)
+         FROM issue i WHERE i.project_id = ?1 AND i.number = ?2",
+        params![project, number, run, agent],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?)
+}
+
+/// Whether the engine changed since the last saved session of this area and
+/// agent, so that the session `session` had to start anew.
+pub(crate) fn engine_replaced(conn: &Connection, session: i64) -> Result<bool, StoreError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (
+             SELECT 1 FROM project_context_session new
+             JOIN project_context_session old ON old.session_id = (
+                 SELECT MAX(s.session_id) FROM project_context_session s
+                 JOIN agent_context a ON a.id = s.session_id
+                 WHERE s.context_id = new.context_id AND s.agent_id = new.agent_id
+                   AND s.session_id <> new.session_id AND a.session_ref IS NOT NULL)
+             WHERE new.session_id = ?1
+               AND (old.profile <> new.profile OR old.generation <> new.generation))",
+        [session],
+        |row| row.get(0),
+    )?)
 }

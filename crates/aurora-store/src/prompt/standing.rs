@@ -29,15 +29,16 @@ pub(super) fn compose(
     vars: &Vars,
     project_id: i64,
     number: i64,
+    context: Option<i64>,
     limit: Option<&Limit>,
 ) -> Result<Standing, StoreError> {
-    let area = area(conn, project_id, number, limit)?;
+    let area = area(conn, context, limit)?;
     let has_area = area.is_some();
     let layer = lang::parse(STANDING_LAYER)
         .map_err(|err| invalid(format!("the built-in standing part: {err}")))?;
     let parts = [
         area,
-        crate::follow_up::statement(conn, project_id, number)?,
+        crate::follow_up::statement(conn, project_id, number, context)?,
         Some(lang::render(&layer, vars).text),
     ];
     let text = parts
@@ -56,16 +57,13 @@ pub(super) fn compose(
 /// What the task's context owns, in words and folders; `None` without one.
 fn area(
     conn: &Connection,
-    project_id: i64,
-    number: i64,
+    context: Option<i64>,
     limit: Option<&Limit>,
 ) -> Result<Option<String>, StoreError> {
     let found: Option<(String, String, String)> = conn
         .query_row(
-            "SELECT c.name, c.owns, c.paths FROM issue i
-             JOIN project_context c ON c.id = i.context_id AND c.archived = 0
-             WHERE i.project_id = ?1 AND i.number = ?2",
-            params![project_id, number],
+            "SELECT name, owns, paths FROM project_context WHERE id = ?1 AND archived = 0",
+            params![context],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .optional()?;

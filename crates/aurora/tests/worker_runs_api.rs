@@ -1339,3 +1339,49 @@ async fn a_remote_run_of_a_tool_without_an_adapter_reports_no_cost() {
         .await;
     assert!(page.to_string().contains("total_cost_usd"), "{page}");
 }
+
+#[tokio::test]
+async fn a_worker_gets_the_settings_of_the_agent_team() {
+    let (_dir, db) = db();
+    let server = Server::start(&db, Some(PUBLIC_URL), true).await;
+    let (agent, _) = server.world().await;
+    let team = server.owner("GET", &format!("/agents/{agent}"), None).await["user_id"]
+        .as_i64()
+        .unwrap();
+    let area = server
+        .owner(
+            "POST",
+            "/projects/TRK/contexts",
+            Some(json!({"name": "UI", "instructions": "Rules of UI.", "paths": ["web"]})),
+        )
+        .await["id"]
+        .as_i64()
+        .unwrap();
+    server
+        .store
+        .write(move |tx| {
+            aurora_store::teams::update(
+                tx,
+                1,
+                &owner(),
+                team,
+                aurora_store::teams::TeamPatch {
+                    areas: Some(vec![area]),
+                    ..Default::default()
+                },
+            )
+        })
+        .await
+        .unwrap();
+    let (_, key) = server.worker("OFFICE-PC").await;
+    let run = server.start_run(agent, 1).await;
+    let answer = server
+        .poll(&key, json!({"runs": [], "tools": tools()}), None)
+        .await
+        .json();
+    let offer = &answer["offer"];
+    assert_eq!(offer["run_id"], run, "{answer}");
+    let message = offer["message"].as_str().unwrap();
+    assert!(message.contains("Rules of UI."), "{message}");
+    assert!(message.contains("## What you may change"), "{message}");
+}
