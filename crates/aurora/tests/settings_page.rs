@@ -9,12 +9,13 @@ use aurora_store::{OpenOptions, Store, auth, now_millis};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-const TABS: [(&str, &str); 9] = [
+const TABS: [(&str, &str); 10] = [
     ("network", "Network"),
     ("access", "Access"),
     ("users", "Users"),
     ("keys", "API keys"),
     ("agents", "Agents"),
+    ("teams", "Teams"),
     ("workers", "Workers"),
     ("artifacts", "Artifacts"),
     ("mcp", "MCP"),
@@ -447,7 +448,7 @@ async fn a_member_sees_only_the_keys_and_appearance_tabs() {
     assert_eq!(appearance.status, 200, "{}", appearance.body);
     for (tab, _) in TABS
         .iter()
-        .filter(|(t, _)| !["keys", "agents", "mcp", "appearance"].contains(t))
+        .filter(|(t, _)| !["keys", "agents", "teams", "mcp", "appearance"].contains(t))
     {
         assert!(
             !keys.body.contains(&format!("href=\"/settings/{tab}\"")),

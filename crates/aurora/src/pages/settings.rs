@@ -45,12 +45,13 @@ pub struct ServerFacts {
 }
 
 /// The tabs, in order: the address after `/settings/` and the name.
-pub const TABS: [(&str, &str); 9] = [
+pub const TABS: [(&str, &str); 10] = [
     ("network", "Network"),
     ("access", "Access"),
     ("users", "Users"),
     ("keys", "API keys"),
     ("agents", "Agents"),
+    ("teams", "Teams"),
     ("workers", "Workers"),
     ("artifacts", "Artifacts"),
     ("mcp", "MCP"),
@@ -62,8 +63,9 @@ pub const PEOPLE_TAB: &str = "keys";
 
 /// The tabs every person may open. The rest are the owner's. A member's MCP
 /// tab leaves out what only the owner may do; a member sees the agents but
-/// cannot change them, as on the Agents page before it moved here.
-pub const PEOPLE_TABS: [&str; 4] = [PEOPLE_TAB, "agents", "mcp", "appearance"];
+/// cannot change them, as on the Agents page before it moved here; the same
+/// goes for the teams.
+pub const PEOPLE_TABS: [&str; 5] = [PEOPLE_TAB, "agents", "teams", "mcp", "appearance"];
 
 /// The tabs this person sees in the tab bar.
 pub fn visible_tabs(owner: bool) -> impl Iterator<Item = &'static (&'static str, &'static str)> {

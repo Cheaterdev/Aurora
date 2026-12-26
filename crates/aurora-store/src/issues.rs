@@ -714,7 +714,9 @@ pub fn create_issue(
     let assignee_id = match new.assignee_id {
         Some(id) => {
             check_assignee(tx, id)?;
-            Some(crate::teams::assignee_for(tx, id)?)
+            let team = crate::teams::assignee_for(tx, id)?;
+            crate::teams::check_takes_cards(tx, team)?;
+            Some(team)
         }
         None => None,
     };
@@ -922,6 +924,9 @@ pub fn update_issue(
             assignee = Some(crate::teams::assignee_for(tx, id)?);
         }
         if assignee != current.assignee_id {
+            if let Some(team) = assignee {
+                crate::teams::check_takes_cards(tx, team)?;
+            }
             // The coordinator does not take a person's work over.
             if actor.role == Role::Agent
                 && crate::teams::holding(tx, current.id)?.is_some()

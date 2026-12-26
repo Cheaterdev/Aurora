@@ -227,6 +227,27 @@ fn how(tab: &str) -> How {
             ],
             flags: &[],
         },
+        "teams" => How {
+            title: "How teams work",
+            steps: &[
+                (
+                    listing::ICON_BOT,
+                    "An agent team",
+                    "is run by Aurora. It is made and edited as an agent.",
+                ),
+                (
+                    listing::ICON_PEOPLE,
+                    "A human team",
+                    "does its cards with its members' own AI agents. Aurora starts nothing for it.",
+                ),
+                (
+                    listing::ICON_INFO,
+                    "A card",
+                    "goes to one team; work for another team is a follow-up card.",
+                ),
+            ],
+            flags: &[],
+        },
         "workers" => How {
             title: "How workers work",
             steps: &[

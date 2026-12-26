@@ -57,6 +57,8 @@ mod settings_parts;
 mod settings_view;
 mod shell;
 mod stream;
+mod teams;
+mod teams_view;
 mod theme;
 pub(crate) mod time;
 mod validation;
@@ -126,6 +128,7 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
             get(|| async { Redirect::to("/settings/network") }),
         )
         .route("/settings", get(settings::index))
+        .route("/settings/teams", get(teams::page))
         .route("/settings/{tab}", get(settings::page))
         .route("/mcp-setup", get(mcp_setup::page))
         .route("/mcp-setup/status", get(mcp_setup::status))
@@ -254,6 +257,14 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
         .route("/workers/pairing-codes", post(workers::create_pairing_code))
         .route("/workers/{id}/settings", post(workers::save_settings))
         .route("/workers/{id}/revoke", post(workers::revoke))
+        .route("/settings/teams/new", post(teams::create))
+        .route("/settings/teams/{id}/save", post(teams::save))
+        .route("/settings/teams/{id}/members", post(teams::add_member))
+        .route(
+            "/settings/teams/{id}/members/{user}/remove",
+            post(teams::remove_member),
+        )
+        .route("/settings/teams/{id}/delete", post(teams::delete))
         .route(
             "/p/{key}/{number}/changes/integrate",
             post(integrate_submit),

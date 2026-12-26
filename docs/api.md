@@ -2213,9 +2213,10 @@ user and emits `mention.created`. Replies nest one level.
 ### `GET /api/v1/projects/{key}/mention-candidates`
 
 `?q=` filters by a part of the name, any case; names starting with it come
-first. At most 20 of `{name, kind}` (`human` or `agent`): people who are not
-disabled, and agents that are registered, enabled, mentionable and allowed on
-the project. Names a mention cannot express (a space, for one) are left out.
+first. At most 20 of `{name, kind}` (`human`, `agent` or `team`): people who are
+not disabled, human teams that are switched on (not a person's own team), and
+agents that are registered, enabled, mentionable and allowed on the project.
+Names a mention cannot express (a space, for one) are left out.
 Session only: any API key gets `403`.
 
 ### `GET /api/v1/projects/{key}/issues/{number}/comments`
@@ -3134,9 +3135,10 @@ Body: exactly one of `{"issue": number}` or `{"initiative": id}`. `201` with
 ## Teams
 
 Cards are given to teams. A team is `{user_id, name, sort, description, duty,
-agent_id, members: [{user_id, name}], areas: [{context_id, project, name}]}`.
-`sort` is `agent` or `human`; an agent team has an `agent_id` and no members.
-`duty` is `owner` or `role`. A registered agent sees only the areas of its
+enabled, personal, agent_id, members: [{user_id, name}], areas: [{context_id,
+project, name}]}`. `sort` is `agent` or `human`; an agent team has an `agent_id`
+and no members. A human team that is not `enabled` is given no new card.
+`personal` marks a person's own team. `duty` is `owner` or `role`. A registered agent sees only the areas of its
 allowed projects. `{team}` in a path is the team's user id or its name.
 
 A card's `assignee_id` is a team's `user_id`; `assignee` gives the name instead
@@ -3168,7 +3170,8 @@ One team.
 Any of `name`, `description`, `duty`, `members`, `areas`; `members` and `areas`
 replace the whole list. An agent team keeps its name and has no members (its
 engine settings are changed with `PATCH /api/v1/agents/{id}`). A person's own
-team keeps that person as its only member.
+team keeps that person as its only member. A human team is switched on and off,
+and deleted, under Settings > Teams.
 
 ## Agents
 

@@ -32,6 +32,7 @@ pub(super) const ICON_DOCS: &str = "M8 3h7l4 4v12H8z M15 3v4h4 M5 7v14h11";
 pub(super) const ICON_FOLDERS: &str = "M4 7h5l2 2h9v10H4z M7 4h4l2 2h8v2";
 pub(super) const ICON_FLAG: &str = "M6 21V4 M6 4h12l-3 4 3 4H6";
 pub(super) const ICON_BOT: &str = "M6 9h12a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2z M12 9V4 M9 13v2 M15 13v2";
+pub(super) const ICON_PEOPLE: &str = "M9 4a3.5 3.5 0 1 0 0 7 3.5 3.5 0 1 0 0-7z M2.5 20a6.5 6.5 0 0 1 13 0 M16 4.5a3.5 3.5 0 0 1 0 6.5 M18 14.5a6.5 6.5 0 0 1 3.5 5.5";
 pub(super) const ICON_KEY: &str = "M8 8a4 4 0 1 0 0 8 4 4 0 1 0 0-8z M12 12h9 M18 12v4 M21 12v3";
 pub(super) const ICON_BELL: &str = "M6 17v-6a6 6 0 0 1 12 0v6 M4 17h16 M10 20h4";
 pub(super) const ICON_CHECK_ALL: &str = "M2 12l5 5L18 6 M12 16l1 1 9-11";

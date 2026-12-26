@@ -22,7 +22,8 @@
 //!
 //! * `team.created` `{name, sort, duty, members: [user id], areas: [context id]}`
 //! * `team.updated` `{changes: {field: {from, to}}}` for `name`, `duty`,
-//!   `members` and `areas`; `{"changed": true}` for `description`
+//!   `enabled`, `members` and `areas`; `{"changed": true}` for `description`
+//! * `team.deleted` `{name}`, for a team of people
 //!
 //! Each area that changes hands also logs `project_context.owner_changed` in
 //! its project. An agent team's registry entry logs `agent.*` as usual.
@@ -89,6 +90,10 @@ pub struct Team {
     /// What the team owns or does, in words.
     pub description: String,
     pub duty: Duty,
+    /// Off: nothing new is given to it.
+    pub enabled: bool,
+    /// The own team of one person.
+    pub personal: bool,
     /// The registry entry of an agent team.
     pub agent_id: Option<i64>,
     /// Empty for an agent team.
@@ -114,6 +119,7 @@ pub struct TeamPatch {
     pub name: Option<String>,
     pub description: Option<String>,
     pub duty: Option<Duty>,
+    pub enabled: Option<bool>,
     pub members: Option<Vec<i64>>,
     pub areas: Option<Vec<i64>>,
 }
@@ -176,7 +182,7 @@ pub fn find(conn: &Connection, wanted: &Named) -> Result<i64, StoreError> {
             "SELECT u.id FROM user u
              WHERE (u.id = ?1 OR u.name = ?2 COLLATE NOCASE)
                AND (u.id IN (SELECT user_id FROM agent)
-                    OR u.id IN (SELECT user_id FROM human_team))",
+                    OR u.id IN (SELECT user_id FROM human_team WHERE removed IS NULL))",
             params![id, name],
             |row| row.get(0),
         )
@@ -261,7 +267,8 @@ pub fn get(conn: &Connection, user_id: i64) -> Result<Team, StoreError> {
     let found = conn
         .query_row(
             "SELECT u.name, a.id, COALESCE(a.description, h.description),
-                    COALESCE(a.duty, h.duty)
+                    COALESCE(a.duty, h.duty), COALESCE(a.enabled, u.disabled = 0),
+                    h.personal_of IS NOT NULL
              FROM user u
              LEFT JOIN agent a ON a.user_id = u.id
              LEFT JOIN human_team h ON h.user_id = u.id
@@ -273,11 +280,14 @@ pub fn get(conn: &Connection, user_id: i64) -> Result<Team, StoreError> {
                     row.get::<_, Option<i64>>(1)?,
                     row.get::<_, String>(2)?,
                     row.get::<_, String>(3)?,
+                    row.get::<_, bool>(4)?,
+                    row.get::<_, bool>(5)?,
                 ))
             },
         )
         .optional()?;
-    let (name, agent_id, description, duty) = found.ok_or_else(|| not_found("team"))?;
+    let (name, agent_id, description, duty, enabled, personal) =
+        found.ok_or_else(|| not_found("team"))?;
     let members = conn
         .prepare(
             "SELECT u.id, u.name FROM human_team_member m JOIN user u ON u.id = m.user_id
@@ -317,6 +327,8 @@ pub fn get(conn: &Connection, user_id: i64) -> Result<Team, StoreError> {
         } else {
             Duty::Owner
         },
+        enabled,
+        personal,
         agent_id,
         members,
         areas,
@@ -455,12 +467,32 @@ pub(crate) fn create_personal(
     Ok(team)
 }
 
+/// Refuses a card for a switched-off team of people. A person's own team is
+/// only off when its person is, which is not this rule's to judge.
+pub(crate) fn check_takes_cards(conn: &Connection, user_id: i64) -> Result<(), StoreError> {
+    let off: Option<String> = conn
+        .query_row(
+            "SELECT u.name FROM human_team h JOIN user u ON u.id = h.user_id
+             WHERE h.user_id = ?1 AND h.personal_of IS NULL AND u.disabled = 1",
+            [user_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match off {
+        Some(name) => Err(invalid(format!(
+            "the team {name} is switched off and takes no new cards"
+        ))),
+        None => Ok(()),
+    }
+}
+
 /// All teams of both sorts, by name.
 pub fn list(conn: &Connection) -> Result<Vec<Team>, StoreError> {
     let ids = conn
         .prepare(
             "SELECT id FROM user WHERE id IN (SELECT user_id FROM agent)
-                OR id IN (SELECT user_id FROM human_team) ORDER BY name COLLATE NOCASE, id",
+                OR id IN (SELECT user_id FROM human_team WHERE removed IS NULL)
+             ORDER BY name COLLATE NOCASE, id",
         )?
         .query_map([], |row| row.get::<_, i64>(0))?
         .collect::<Result<Vec<_>, _>>()?;
@@ -608,9 +640,22 @@ pub fn update(
     patch: TeamPatch,
 ) -> Result<Team, StoreError> {
     require_owner(actor)?;
+    find(tx, &Named::Id(user_id))?;
     let before = get(tx, user_id)?;
     if before.sort == TeamSort::Agent && (patch.name.is_some() || patch.members.is_some()) {
         return Err(invalid("an agent team has no members and keeps its name"));
+    }
+    if let Some(enabled) = patch.enabled {
+        match before.agent_id {
+            Some(agent) => {
+                agents::set_enabled(tx, now, actor, agent, enabled)?;
+            }
+            // Cards given to the person go to this team.
+            None if before.personal && !enabled => {
+                return Err(invalid("a person's own team cannot be switched off"));
+            }
+            None => auth::set_user_disabled(tx, user_id, !enabled)?,
+        }
     }
 
     if let Some(name) = patch.name.as_deref() {
@@ -699,6 +744,60 @@ pub fn update(
     Ok(after)
 }
 
+/// Cards of the team that are not finished or canceled.
+pub fn open_cards(conn: &Connection, user_id: i64) -> Result<i64, StoreError> {
+    Ok(conn.query_row(
+        "SELECT COUNT(*) FROM issue i JOIN \"column\" c ON c.id = i.column_id
+         WHERE i.assignee_id = ?1 AND i.archived = 0
+           AND c.state_type NOT IN ('completed', 'canceled')",
+        [user_id],
+        |row| row.get(0),
+    )?)
+}
+
+/// Removes a team of people: its members leave it and its areas are released.
+/// The row and its user stay, so finished cards still say who had them.
+pub fn remove_human(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    user_id: i64,
+) -> Result<(), StoreError> {
+    require_owner(actor)?;
+    find(tx, &Named::Id(user_id))?;
+    let team = get(tx, user_id)?;
+    if team.sort == TeamSort::Agent {
+        return Err(invalid("an agent team is deleted with its agent"));
+    }
+    if team.personal {
+        return Err(invalid("a person's own team cannot be deleted"));
+    }
+    let open = open_cards(tx, user_id)?;
+    if open > 0 {
+        return Err(Rejection::Conflict(format!(
+            "the team has {open} open card(s); give them to another team first"
+        ))
+        .into());
+    }
+    set_areas(tx, now, actor, user_id, &[])?;
+    set_members(tx, user_id, &BTreeSet::new())?;
+    tx.execute(
+        "UPDATE human_team SET removed = ?1, updated = ?1 WHERE user_id = ?2",
+        params![now, user_id],
+    )?;
+    auth::set_user_disabled(tx, user_id, true)?;
+    emit_as(
+        tx,
+        now,
+        Some(actor.user_id),
+        None,
+        "team",
+        user_id,
+        "team.deleted",
+        &json!({ "name": team.name }),
+    )
+}
+
 fn changes(before: &Team, after: &Team) -> Map<String, Value> {
     let members = |t: &Team| t.members.iter().map(|m| m.user_id).collect::<BTreeSet<_>>();
     let areas = |t: &Team| {
@@ -715,6 +814,7 @@ fn changes(before: &Team, after: &Team) -> Map<String, Value> {
     };
     record("name", json!(before.name), json!(after.name));
     record("duty", json!(before.duty), json!(after.duty));
+    record("enabled", json!(before.enabled), json!(after.enabled));
     record("members", json!(members(before)), json!(members(after)));
     record("areas", json!(areas(before)), json!(areas(after)));
     if before.description != after.description {

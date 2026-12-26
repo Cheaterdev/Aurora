@@ -2,7 +2,9 @@
 
 use crate::agents::{self, NewAgent};
 use crate::auth::{self, Principal, Role, Scope};
+use crate::comments;
 use crate::events::{self, Event, EventFilter};
+use crate::issues::{self, IssuePatch, NewIssue};
 use crate::project_contexts::{self, ContextInput};
 use crate::projects::Rejection;
 use crate::teams::{self, Duty, NewHumanTeam, TeamPatch, TeamSort};
@@ -331,5 +333,91 @@ async fn an_upgraded_file_keeps_its_agents_and_areas() {
     assert_eq!((contexts[0].revision, contexts[0].agents.len()), (3, 1));
     assert!(!agent.manage_workflows && !agent.manage_contexts && !agent.manage_automations);
     assert_eq!(agent.projects, ["AA"]);
+    store.close().await;
+}
+
+#[tokio::test]
+async fn a_team_of_people_is_switched_off_suggested_and_removed() {
+    let (_dir, store, ui, _storage) = world().await;
+    store
+        .write(move |tx| {
+            tx.execute(
+                "INSERT INTO issue_type (id, project_id, name) VALUES (1, 1, 'Chore')",
+                [],
+            )?;
+            let team = teams::create_human(tx, 2, &owner(), human("infra", &[2], &[ui]))?.user_id;
+            let offered = |tx: &rusqlite::Connection| -> Result<Vec<String>, StoreError> {
+                Ok(comments::mention_candidates(tx, "AA", "infra")?
+                    .into_iter()
+                    .map(|c| format!("{}:{}", c.name, c.kind))
+                    .collect())
+            };
+            assert_eq!(offered(tx)?, ["infra:team"]);
+            let card = NewIssue {
+                title: "release".into(),
+                assignee_id: Some(team),
+                ..NewIssue::default()
+            };
+            let number = issues::create_issue(tx, 3, &owner(), "AA", card.clone())?
+                .issue
+                .number;
+
+            let off = TeamPatch {
+                enabled: Some(false),
+                ..TeamPatch::default()
+            };
+            assert!(!teams::update(tx, 4, &owner(), team, off)?.enabled);
+            assert!(offered(tx)?.is_empty());
+            let refused = issues::create_issue(tx, 5, &owner(), "AA", card);
+            assert!(matches!(rejection(refused), Rejection::Invalid(_)));
+            // The card it has stays editable.
+            let same = IssuePatch {
+                assignee_id: Some(Some(team)),
+                title: Some("release 2".into()),
+                ..IssuePatch::default()
+            };
+            issues::update_issue(tx, 6, &owner(), "AA", number, same)?;
+
+            let refused = teams::remove_human(tx, 7, &owner(), team);
+            assert!(matches!(rejection(refused), Rejection::Conflict(_)));
+            let free = IssuePatch {
+                assignee_id: Some(None),
+                ..IssuePatch::default()
+            };
+            issues::update_issue(tx, 8, &owner(), "AA", number, free)?;
+            teams::remove_human(tx, 9, &owner(), team)?;
+
+            assert!(teams::list(tx)?.iter().all(|t| t.user_id != team));
+            let gone = teams::find(tx, &teams::Named::Id(team));
+            assert!(matches!(rejection(gone), Rejection::NotFound(_)));
+            let left = teams::get(tx, team)?;
+            assert!(left.members.is_empty() && left.areas.is_empty());
+            assert!(teams::is_human_team(tx, team)?);
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert!(log(&store).await.iter().any(|e| e.kind == "team.deleted"));
+    store.close().await;
+}
+
+#[tokio::test]
+async fn a_persons_own_team_stays_on() {
+    let (_dir, store, _, _) = world().await;
+    store
+        .write(|tx| {
+            let team = teams::create_personal(tx, 2, None, 2)?;
+            let off = TeamPatch {
+                enabled: Some(false),
+                ..TeamPatch::default()
+            };
+            let refused = teams::update(tx, 3, &owner(), team, off);
+            assert!(matches!(rejection(refused), Rejection::Invalid(_)));
+            let refused = teams::remove_human(tx, 4, &owner(), team);
+            assert!(matches!(rejection(refused), Rejection::Invalid(_)));
+            Ok(())
+        })
+        .await
+        .unwrap();
     store.close().await;
 }

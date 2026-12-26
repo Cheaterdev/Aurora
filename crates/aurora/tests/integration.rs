@@ -79,6 +79,7 @@ mod secure_defaults;
 mod settings_page;
 mod soak;
 mod teams_api;
+mod teams_page;
 mod test_definitions_api;
 mod themes;
 mod transcript_api;

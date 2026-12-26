@@ -106,6 +106,7 @@ pub(crate) fn save(
             name: fields.name,
             description: fields.description,
             duty: fields.duty,
+            enabled: None,
             members: fields.members.map(|m| member_ids(tx, m)).transpose()?,
             areas: fields.areas,
         };

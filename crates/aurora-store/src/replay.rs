@@ -301,7 +301,7 @@ fn apply_registry(s: &mut Snapshot, e: &Event) -> Res<bool> {
         | "key.rotated"
         | "key.revoked" => {}
         // Teams are not modelled here.
-        "team.created" | "team.updated" => {}
+        "team.created" | "team.updated" | "team.deleted" => {}
         // Workers, their keys and settings are not modelled here, like users.
         "worker.paired" | "worker.revoked" | "worker.settings_changed" => {}
         // Server settings are not modelled here either.

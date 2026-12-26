@@ -1058,7 +1058,7 @@
     list.id = area.id + '-mentions';
     list.className = 'mention-list';
     list.setAttribute('role', 'listbox');
-    list.setAttribute('aria-label', 'People and agents to mention');
+    list.setAttribute('aria-label', 'People, teams and agents to mention');
     list.hidden = true;
     var status = document.createElement('p');
     status.className = 'sr-only';
@@ -1082,6 +1082,10 @@
     mention = null;
   }
 
+  function mentionKind(kind) {
+    return kind === 'agent' || kind === 'team' ? kind : 'person';
+  }
+
   function selectMention(index, announce) {
     var options = mention.list.children;
     mention.index = (index + options.length) % options.length;
@@ -1092,7 +1096,7 @@
     mention.area.setAttribute('aria-activedescendant', chosen.id);
     chosen.scrollIntoView({ block: 'nearest' });
     var person = mention.items[mention.index];
-    var text = person.name + ', ' + (person.kind === 'agent' ? 'agent' : 'person');
+    var text = person.name + ', ' + mentionKind(person.kind);
     mention.status.textContent = announce
       ? options.length + (options.length === 1 ? ' suggestion. ' : ' suggestions. ') + text
       : text;
@@ -1117,7 +1121,7 @@
       var kind = document.createElement('span');
       kind.className = 'badge';
       kind.setAttribute('data-variant', 'outline');
-      kind.textContent = item.kind === 'agent' ? 'agent' : 'person';
+      kind.textContent = mentionKind(item.kind);
       option.appendChild(name);
       option.appendChild(kind);
       mention.list.appendChild(option);

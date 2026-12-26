@@ -234,7 +234,7 @@ pub const MAX_CANDIDATES: usize = 20;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct MentionCandidate {
     pub name: String,
-    /// `human` or `agent`.
+    /// `human`, `agent` or `team` (a team of people).
     pub kind: String,
 }
 
@@ -257,9 +257,11 @@ pub(crate) fn clean_mention_name(name: &str) -> Result<String, StoreError> {
 }
 
 /// Up to [`MAX_CANDIDATES`] names containing `query` (any case), those that
-/// start with it first. People who are not disabled, and the agents a mention
-/// in this project would start: registered, enabled, mentions on and the
-/// project allowed. Names the mention syntax cannot express are left out.
+/// start with it first. People who are not disabled, the teams of people that
+/// are switched on, and the agents a mention in this project would start:
+/// registered, enabled, mentions on and the project allowed. A person's own
+/// team is left out, the person is offered. So are names the mention syntax
+/// cannot express.
 pub fn mention_candidates(
     conn: &Connection,
     project_key: &str,
@@ -267,9 +269,12 @@ pub fn mention_candidates(
 ) -> Result<Vec<MentionCandidate>, StoreError> {
     let project = get_project(conn, project_key)?;
     let mut stmt = conn.prepare(
-        "SELECT u.name, u.kind FROM user u
+        "SELECT u.name, CASE WHEN h.user_id IS NULL THEN u.kind ELSE 'team' END FROM user u
+         LEFT JOIN human_team h
+           ON h.user_id = u.id AND h.personal_of IS NULL AND h.removed IS NULL
          WHERE u.disabled = 0
            AND (u.kind = 'human'
+                OR h.user_id IS NOT NULL
                 OR (u.kind = 'agent' AND u.role = 'agent' AND EXISTS (
                     SELECT 1 FROM agent a
                     JOIN agent_project ap ON ap.agent_id = a.id AND ap.project_id = ?1
