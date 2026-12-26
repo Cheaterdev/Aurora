@@ -1,11 +1,11 @@
 //! The Teams tab of Settings: the list of agent and human teams, and the
-//! window of a human team with its members. An agent team is still edited on
-//! its agent's page. The rules live in `aurora_store::teams`.
+//! windows they are edited in (an agent team's is in `agent_team.rs`). The
+//! rules live in `aurora_store::teams`.
 //!
-//! Every form posts and comes back with `?team=<id>&section=<name>`, which
-//! draws that team's window open.
+//! `?team=<id>&section=<name>` draws that team's window open; every form that
+//! posts comes back to it.
 
-use aurora_store::agents::{self, Agent};
+use aurora_store::agents::{self, Agent, NewAgent};
 use aurora_store::auth::{self as store_auth, Principal, User};
 use aurora_store::runs;
 use aurora_store::rusqlite::{Connection, Transaction};
@@ -17,14 +17,27 @@ use axum::{Extension, Form};
 use serde::Deserialize;
 
 use super::contexts::{apply, fresh_request_id};
-use super::{PageResult, html_response, ok};
+use super::data::{self, AgentData};
+use super::{PageResult, html_response, no_store, ok};
+use crate::claude_args::{self, Settings};
 use crate::routes::ApiError;
 
 const PAGE: &str = "/settings/teams";
 
-/// A section of a human team's window.
+/// The sections of a team's window.
 pub(super) const OVERVIEW: &str = "overview";
 pub(super) const MEMBERS: &str = "members";
+pub(super) const INSTRUCTIONS: &str = "instructions";
+pub(super) const PROJECTS: &str = "projects";
+pub(super) const RIGHTS: &str = "rights";
+pub(super) const QUEUE: &str = "queue";
+pub(super) const SESSION: &str = "session";
+pub(super) const ENGINE: &str = "engine";
+pub(super) const KEYS: &str = "keys";
+
+pub(super) fn window_id(team: i64) -> String {
+    format!("team-window-{team}")
+}
 
 #[derive(Deserialize, Default)]
 pub(super) struct PageQuery {
@@ -60,13 +73,26 @@ pub(super) struct PageData {
     /// Why the last change was refused.
     pub error: Option<String>,
     /// The new team that was refused, to show its dialog again.
-    pub typed: Option<(String, String)>,
+    pub typed: Option<Typed>,
     pub request_id: String,
+    /// The agent team whose window is open.
+    pub agent: Option<AgentData>,
+    /// Working copies and processes left behind; owner only.
+    pub housekeeping: Option<crate::housekeeping::Report>,
+    /// Why a working copy was not removed as asked.
+    pub housekeeping_notice: Option<String>,
+}
+
+/// What was typed into "New team".
+pub(super) struct Typed {
+    pub name: String,
+    pub description: String,
+    pub agent: bool,
 }
 
 fn notice_text(code: Option<&str>) -> Option<&'static str> {
     Some(match code? {
-        "created" => "The team was made. Add the people who are in it.",
+        "created" => "The team was made.",
         "saved" => "Saved.",
         "deleted" => "The team was deleted.",
         _ => return None,
@@ -74,10 +100,19 @@ fn notice_text(code: Option<&str>) -> Option<&'static str> {
 }
 
 fn section_name(name: Option<&str>) -> &'static str {
-    match name {
-        Some(MEMBERS) => MEMBERS,
-        _ => OVERVIEW,
-    }
+    [
+        MEMBERS,
+        INSTRUCTIONS,
+        PROJECTS,
+        RIGHTS,
+        QUEUE,
+        SESSION,
+        ENGINE,
+        KEYS,
+    ]
+    .into_iter()
+    .find(|known| Some(*known) == name)
+    .unwrap_or(OVERVIEW)
 }
 
 fn load(conn: &Connection, reader: &Principal) -> Result<PageData, StoreError> {
@@ -119,21 +154,87 @@ fn load(conn: &Connection, reader: &Principal) -> Result<PageData, StoreError> {
         error: None,
         typed: None,
         request_id: fresh_request_id(),
+        agent: None,
+        housekeeping: None,
+        housekeeping_notice: None,
     })
+}
+
+/// The page's data with the window `open` names.
+async fn page_data(
+    store: &Store,
+    principal: Principal,
+    open: Option<(i64, &'static str)>,
+    max_runs: Option<i64>,
+) -> Result<PageData, StoreError> {
+    let mut data = store
+        .read(move |c| {
+            let mut page = load(c, &principal)?;
+            let shown = open.and_then(|(team, _)| {
+                page.rows
+                    .iter()
+                    .find(|row| row.team.user_id == team)
+                    .and_then(|row| row.agent.as_ref())
+            });
+            if let Some(facts) = shown {
+                page.agent = Some(data::load_agent(c, &principal, facts.agent.id)?);
+            }
+            Ok(page)
+        })
+        .await?;
+    if let Some(agent) = data.agent.as_mut() {
+        agent.max_runs = max_runs;
+    }
+    data.open = open;
+    if data.owner {
+        let dir = crate::transcript::data_dir(store);
+        let git = crate::gitwork::Git::system();
+        let report = crate::housekeeping::report(store, &git, &dir);
+        data.housekeeping = Some(report.await?);
+    }
+    Ok(data)
 }
 
 /// `GET /settings/teams`. Every person may look; only the owner changes.
 pub(super) async fn page(
     State(store): State<Store>,
     Extension(principal): Extension<Principal>,
+    Extension(runner): Extension<Option<crate::Runner>>,
     Query(query): Query<PageQuery>,
 ) -> PageResult {
-    let mut data = store.read(move |c| load(c, &principal)).await?;
-    data.notice = notice_text(query.done.as_deref());
-    data.open = query
+    let open = query
         .team
         .map(|team| (team, section_name(query.section.as_deref())));
-    Ok(ok(super::teams_view::page(&data)))
+    let max_runs = runner.map(|runner| runner.max_runs());
+    let mut data = page_data(&store, principal, open, max_runs).await?;
+    data.notice = notice_text(query.done.as_deref());
+    Ok(no_store(ok(super::teams_view::page(&data))))
+}
+
+/// The Remove button of a listed working copy.
+pub(super) async fn remove_copy(
+    State(store): State<Store>,
+    Extension(principal): Extension<Principal>,
+    Path(run): Path<i64>,
+) -> PageResult {
+    if !principal.is_owner() {
+        return Err(super::PageError::NotFound);
+    }
+    let dir = crate::transcript::data_dir(&store);
+    let git = crate::gitwork::Git::system();
+    let actor = principal.user_id;
+    let done = crate::copies::remove_for_owner(&store, &git, &dir, run, actor, None).await?;
+    let Some(crate::copies::Removal::Kept(why)) = done else {
+        return Ok(Redirect::to(&format!("{PAGE}#housekeeping")).into_response());
+    };
+    let mut data = page_data(&store, principal, None, None).await?;
+    data.housekeeping_notice = Some(format!(
+        "The working copy of run {run} was not removed: {why}"
+    ));
+    let page = ok(super::teams_view::page(&data));
+    Ok(no_store(
+        (axum::http::StatusCode::CONFLICT, page).into_response(),
+    ))
 }
 
 fn back(done: &str, window: Option<(i64, &str)>) -> Response {
@@ -149,15 +250,14 @@ async fn refused(
     principal: Principal,
     err: ApiError,
     open: Option<(i64, &'static str)>,
-    typed: Option<(String, String)>,
+    typed: Option<Typed>,
 ) -> Result<Response, ApiError> {
     let status = err.status();
     if !principal.is_owner() {
         return Ok(err.into_response());
     }
-    let mut data = store.read(move |c| load(c, &principal)).await?;
+    let mut data = page_data(store, principal, open, None).await?;
     data.error = Some(err.message().to_string());
-    data.open = open;
     data.typed = typed;
     Ok(html_response(status, super::teams_view::page(&data)))
 }
@@ -192,28 +292,56 @@ pub(super) struct NewForm {
     name: String,
     #[serde(default)]
     description: String,
+    /// Who is in it: `agent` or `people`.
+    #[serde(default)]
+    sort: String,
     #[serde(default)]
     request_id: String,
 }
 
-/// `POST /settings/teams/new`: a new team of people, with nobody in it yet.
+/// An agent team starts as Claude Code with the usual settings and no project;
+/// the rest is set in its window.
+fn new_agent(name: &str, description: &str) -> Result<NewAgent, StoreError> {
+    let args = claude_args::build(&Settings::for_new_agent(), None)
+        .map_err(|why| StoreError::from(aurora_store::Rejection::Invalid(why)))?;
+    Ok(NewAgent {
+        name: Some(name.to_string()),
+        description: Some(description.to_string()),
+        command: "claude".into(),
+        args,
+        ..NewAgent::default()
+    })
+}
+
+/// `POST /settings/teams/new`: a new agent team, or a team of people with
+/// nobody in it yet.
 pub(super) async fn create(
     State(store): State<Store>,
     Extension(principal): Extension<Principal>,
     Form(form): Form<NewForm>,
 ) -> Result<Response, ApiError> {
-    let fingerprint = serde_json::json!(["create-team", form.name, form.description]).to_string();
-    let new = NewHumanTeam {
-        name: form.name.clone(),
-        description: form.description.clone(),
-        ..NewHumanTeam::default()
-    };
+    let agent = form.sort == "agent";
+    let fingerprint =
+        serde_json::json!(["create-team", form.sort, form.name, form.description]).to_string();
+    let (name, description) = (form.name.clone(), form.description.clone());
     let result = apply(
         &store,
         &principal,
         Some(&form.request_id),
         &[fingerprint.as_bytes()],
-        move |tx| teams::create_human(tx, now_millis(), &principal, new).map(drop),
+        move |tx| {
+            if agent {
+                let new = new_agent(&name, &description)?;
+                teams::create_agent(tx, now_millis(), &principal, new, Duty::Owner, &[]).map(drop)
+            } else {
+                let new = NewHumanTeam {
+                    name,
+                    description,
+                    ..NewHumanTeam::default()
+                };
+                teams::create_human(tx, now_millis(), &principal, new).map(drop)
+            }
+        },
     )
     .await;
     match result {
@@ -222,10 +350,15 @@ pub(super) async fn create(
             let made = store
                 .read(move |c| teams::find(c, &Named::Name(name)))
                 .await?;
-            Ok(back("created", Some((made, MEMBERS))))
+            let section = if agent { PROJECTS } else { MEMBERS };
+            Ok(back("created", Some((made, section))))
         }
         Err(err) => {
-            let typed = Some((form.name, form.description));
+            let typed = Some(Typed {
+                name: form.name,
+                description: form.description,
+                agent,
+            });
             refused(&store, principal, err, None, typed).await
         }
     }
@@ -271,7 +404,7 @@ pub(super) async fn save(
             let team = teams::get(tx, id)?;
             if team.sort != TeamSort::Human {
                 return Err(StoreError::from(aurora_store::Rejection::Invalid(
-                    "an agent team is edited on its agent's page".into(),
+                    "an agent team is saved through the API".into(),
                 )));
             }
             let patch = TeamPatch {

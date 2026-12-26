@@ -1011,7 +1011,7 @@ async fn mcp_enforces_the_allow_list_and_lists_agents_without_commands() {
 // ---- pages ----
 
 #[tokio::test]
-async fn the_agent_pages_list_create_edit_and_escape() {
+async fn the_agent_team_window_lists_edits_and_escapes() {
     let server = Server::start().await;
     server.two_projects().await;
     let tricky = server
@@ -1028,48 +1028,62 @@ async fn the_agent_pages_list_create_edit_and_escape() {
     let secret = tricky["key"].as_str().unwrap().to_string();
     let id = tricky["agent"]["id"].as_i64().unwrap();
     let owner = Some(server.owner.as_str());
+    let user = tricky["agent"]["user_id"].as_i64().unwrap();
+    let team = format!("/settings/teams?team={user}");
 
-    // The agents are a tab of Settings, which is on every page.
+    // Teams are a tab of Settings, which is on every page.
     let home = server.raw("GET", "/?list=1", owner, "").await;
     assert_eq!(home.status, 200);
     assert!(home.body.contains("href=\"/settings\""), "no Settings link");
 
-    let list = server.raw("GET", "/settings/agents", owner, "").await;
+    let list = server.raw("GET", "/settings/teams", owner, "").await;
     assert_eq!(list.status, 200);
     assert_eq!(list.header("cache-control").as_deref(), Some("no-store"));
-    assert!(list.body.contains("data-form=\"new-agent\""));
-    assert!(list.body.contains("href=\"/agents/") && list.body.contains("pager"));
-    assert!(list.body.contains("name=\"create_key\""));
-    assert!(list.body.contains("id=\"key-ready\"") && list.body.contains("AURORA-NEW-KEY"));
-    assert!(!list.body.contains("id=\"key-ready\" aria-labelledby=\"key-ready-title\" aria-describedby=\"key-ready-about\" data-open-on-load"));
+    assert!(list.body.contains("name=\"sort\" value=\"agent\""));
+    assert!(list.body.contains(&format!("href=\"{team}\"")) && list.body.contains("pager"));
+    assert!(!list.body.contains("data-form=\"edit-agent\""));
     assert!(
         !list.body.contains(&secret),
         "the key must not be in the list page"
     );
     assert!(!list.body.contains("<script>alert"), "escaped");
-    assert!(
-        !list.body.contains("<script>") || list.body.matches("<script").count() == 1,
-        "only the app script"
-    );
+    for piece in list.body.split("<script").skip(1) {
+        assert!(
+            piece.starts_with(" src=\"/assets/"),
+            "inline script: {piece:.60}"
+        );
+    }
 
-    let edit = server.raw("GET", &format!("/agents/{id}"), owner, "").await;
+    // The old addresses lead to the team pages.
+    for (old, new) in [
+        ("/settings/agents".to_string(), "/settings/teams"),
+        ("/agents".to_string(), "/settings/teams"),
+        (format!("/agents/{id}"), team.as_str()),
+    ] {
+        let moved = server.raw("GET", &old, owner, "").await;
+        assert_eq!(moved.status, 303, "{old}");
+        assert_eq!(moved.header("location").as_deref(), Some(new), "{old}");
+    }
+
+    let edit = server.raw("GET", &team, owner, "").await;
     assert_eq!(edit.status, 200);
     assert!(edit.body.contains("data-form=\"edit-agent\""));
-    assert!(
-        edit.body
-            .contains(r#"id="edit-agent" aria-labelledby="edit-agent-title""#)
-    );
-    assert_eq!(edit.body.matches("data-step-tab=").count(), 5);
-    assert!(
-        edit.body
-            .contains(r#"class="tabs" data-tabs-initialized="true""#)
-    );
-    assert!(edit.body.contains(r#"aria-controls="edit-agent-step-0""#));
-    assert!(
-        edit.body
-            .contains(r#"role="tabpanel" id="edit-agent-step-0""#)
-    );
-    assert!(edit.body.contains("data-action=\"disable-agent\""));
+    for section in [
+        "overview",
+        "instructions",
+        "projects",
+        "rights",
+        "queue",
+        "session",
+        "engine",
+        "keys",
+    ] {
+        assert!(
+            edit.body.contains(&format!("data-section=\"{section}\"")),
+            "the window lacks {section}"
+        );
+    }
+    assert!(edit.body.contains("name=\"enabled\" checked"));
     assert!(edit.body.contains("data-action=\"delete-agent\""));
     assert!(
         edit.body.contains("run-&lt;b&gt;it&lt;/b&gt;"),
@@ -1100,22 +1114,16 @@ async fn the_agent_pages_list_create_edit_and_escape() {
         404
     );
 
-    // A member sees the agent, not the command or the controls.
-    let seen = server
-        .raw("GET", &format!("/agents/{id}"), Some(MEMBER_KEY), "")
-        .await;
+    // A member sees the team, not the command or the controls.
+    let seen = server.raw("GET", &team, Some(MEMBER_KEY), "").await;
     assert_eq!(seen.status, 200);
     assert!(seen.body.contains("pager"));
-    assert!(!seen.body.contains("run-"), "the command is redacted");
+    assert!(!seen.body.contains("run-&lt;"), "the command is redacted");
     assert!(!seen.body.contains("quoted"));
     assert!(!seen.body.contains("textarea"));
     assert!(!seen.body.contains("data-form=\"edit-agent\""));
     assert!(!seen.body.contains("data-action=\"delete-agent\""));
-    let member_list = server
-        .raw("GET", "/settings/agents", Some(MEMBER_KEY), "")
-        .await;
-    assert_eq!(member_list.status, 200);
-    assert!(!member_list.body.contains("data-form=\"new-agent\""));
+    assert!(!seen.body.contains("name=\"sort\""));
 
     // A registered agent's key gets none of the pages.
     assert_eq!(
@@ -1127,8 +1135,9 @@ async fn the_agent_pages_list_create_edit_and_escape() {
     server
         .owner("POST", &format!("/agents/{id}/disable"), None)
         .await;
-    let off = server.raw("GET", &format!("/agents/{id}"), owner, "").await;
-    assert!(off.body.contains("disabled") && off.body.contains("data-action=\"enable-agent\""));
+    let off = server.raw("GET", &team, owner, "").await;
+    assert!(off.body.contains("data-enabled=\"false\""), "{}", off.body);
+    assert!(!off.body.contains("name=\"enabled\" checked"));
 }
 
 #[tokio::test]
@@ -1155,7 +1164,8 @@ async fn the_agent_form_offers_claude_settings_and_leaves_other_programs_alone()
         )
         .await;
     let id = made["id"].as_i64().unwrap();
-    let page = server.raw("GET", &format!("/agents/{id}"), owner, "").await;
+    let team = format!("/settings/teams?team={}", made["user_id"]);
+    let page = server.raw("GET", &team, owner, "").await;
     let ticked = |name: &str| page.body.contains(&format!("name=\"{name}\" checked"));
     assert!(page.body.contains("data-plain hidden"), "{}", page.body);
     assert!(page.body.contains("data-stored=\"true\""));
@@ -1164,7 +1174,7 @@ async fn the_agent_form_offers_claude_settings_and_leaves_other_programs_alone()
     assert!(!ticked("claude_session"));
     assert!(page.body.contains("--effort\nhigh</textarea>"));
     assert!(!page.body.contains("dangerously"));
-    assert!(page.body.contains("href=\"#prompt\""));
+    assert!(page.body.contains("data-dialog=\"team-templates\""));
 
     server
         .owner(
@@ -1173,7 +1183,7 @@ async fn the_agent_form_offers_claude_settings_and_leaves_other_programs_alone()
             Some(json!({"rules": [], "default_context": "main"})),
         )
         .await;
-    let page = server.raw("GET", &format!("/agents/{id}"), owner, "").await;
+    let page = server.raw("GET", &team, owner, "").await;
     assert!(page.body.contains("name=\"claude_session\" checked"));
 
     let other = server
@@ -1184,7 +1194,12 @@ async fn the_agent_form_offers_claude_settings_and_leaves_other_programs_alone()
         )
         .await;
     let page = server
-        .raw("GET", &format!("/agents/{}", other["id"]), owner, "")
+        .raw(
+            "GET",
+            &format!("/settings/teams?team={}", other["user_id"]),
+            owner,
+            "",
+        )
         .await;
     assert!(page.body.contains("data-claude hidden"), "{}", page.body);
     assert!(!page.body.contains("data-plain hidden"));
@@ -1226,7 +1241,7 @@ async fn the_agent_form_offers_claude_settings_and_leaves_other_programs_alone()
 async fn the_page_script_and_styles_carry_the_agent_screens() {
     let server = Server::start().await;
     let owner = Some(server.owner.as_str());
-    let page = server.raw("GET", "/settings/agents", owner, "").await;
+    let page = server.raw("GET", "/settings/teams", owner, "").await;
     let script = page
         .body
         .split("src=\"")
@@ -1237,7 +1252,7 @@ async fn the_page_script_and_styles_carry_the_agent_screens() {
     let js = server.raw("GET", &script, None, "").await;
     assert_eq!(js.status, 200);
     for needle in [
-        "new-agent",
+        "new-key",
         "edit-agent",
         "claude mcp add",
         "revoke-key",

@@ -17,16 +17,16 @@ use aurora_store::auth::User;
 /// Rows for new rules at the end of the rules form.
 const SPARE_RULE_ROWS: usize = 2;
 
-/// The contexts pages open under Settings › Agents.
+/// The contexts pages open under Settings › Teams.
 fn in_settings(title: &str, user: &User, body: Markup) -> Markup {
-    tab_page(title, "contexts", user, "agents", body)
+    tab_page(title, "contexts", user, "teams", body)
 }
 
 fn crumbs(agent_id: i64, agent_name: &str, context: Option<&str>) -> Markup {
     html! {
         nav.breadcrumb.crumbs aria-label="Breadcrumb" {
             ol {
-                li { a href="/settings/agents" { "Agents" } }
+                li { a href="/settings/teams" { "Teams" } }
                 li aria-hidden="true" { "\u{a0}/\u{a0}" }
                 li { a href={ "/agents/" (agent_id) } { (agent_name) } }
                 li aria-hidden="true" { "\u{a0}/\u{a0}" }

@@ -12,6 +12,7 @@
 //! without one is redirected to `/sign-in` (or to `/setup` while there is no
 //! owner), except fragment requests from the script, which get a 401.
 
+mod agent_team;
 mod appearance;
 mod artifact_images;
 mod artifact_settings;
@@ -141,10 +142,7 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
         .route("/runs/live", get(run_list_fragment))
         .route("/dashboards", get(dashboards::list_page))
         .route("/dashboards/{name}", get(dashboards::view_page))
-        .route(
-            "/agents",
-            get(|| async { Redirect::to("/settings/agents") }),
-        )
+        .route("/agents", get(|| async { Redirect::to("/settings/teams") }))
         .route("/agents/{id}", get(agent_page))
         .route("/agents/claude-args", post(claude_form::compose))
         .route("/agents/{id}/contexts", get(contexts::list_page))
@@ -383,7 +381,10 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
             "/p/{key}/{number}/firings/{id}/dismiss",
             post(workflows::dismiss),
         )
-        .route("/settings/agents/copies/{run}/remove", post(remove_copy))
+        .route(
+            "/settings/teams/copies/{run}/remove",
+            post(teams::remove_copy),
+        )
         .route("/agents/{id}/contexts", post(contexts::create))
         .route("/agents/{id}/context-rules", post(contexts::save_rules))
         .route("/agents/{id}/contexts/{context}/save", post(contexts::save))
@@ -898,73 +899,17 @@ fn no_store(mut response: Response) -> Response {
     response
 }
 
-/// `GET /settings/agents`; `/agents` sends here.
-async fn agents_page(
-    State(store): State<Store>,
-    Extension(principal): Extension<Principal>,
-) -> PageResult {
-    let data = agents_data(&store, principal).await?;
-    Ok(no_store(ok(view::agents_page(&data))))
-}
-
-async fn agents_data(store: &Store, principal: Principal) -> Result<data::AgentsData, StoreError> {
-    let owner = principal.is_owner();
-    let mut data = store
-        .read(move |c| data::load_agents(c, &principal))
-        .await?;
-    if owner {
-        let dir = crate::transcript::data_dir(store);
-        let git = crate::gitwork::Git::system();
-        let report = crate::housekeeping::report(store, &git, &dir);
-        data.housekeeping = Some(report.await?);
-    }
-    Ok(data)
-}
-
-/// The Remove button of a listed working copy.
-async fn remove_copy(
-    State(store): State<Store>,
-    Extension(principal): Extension<Principal>,
-    Path(run): Path<i64>,
-) -> PageResult {
-    if !principal.is_owner() {
-        return Err(PageError::NotFound);
-    }
-    let dir = crate::transcript::data_dir(&store);
-    let git = crate::gitwork::Git::system();
-    let actor = principal.user_id;
-    let done = crate::copies::remove_for_owner(&store, &git, &dir, run, actor, None).await?;
-    let Some(crate::copies::Removal::Kept(why)) = done else {
-        return Ok(Redirect::to("/settings/agents#housekeeping").into_response());
-    };
-    let mut data = agents_data(&store, principal).await?;
-    data.housekeeping_notice = Some(format!(
-        "The working copy of run {run} was not removed: {why}"
-    ));
-    let page = ok(view::agents_page(&data));
-    Ok(no_store((StatusCode::CONFLICT, page).into_response()))
-}
-
-#[derive(Deserialize)]
-struct AgentPageQuery {
-    done: Option<String>,
-}
-
+/// The address an agent's page had; its team's window took its place.
 async fn agent_page(
     State(store): State<Store>,
     Extension(principal): Extension<Principal>,
-    Extension(runner): Extension<Option<crate::Runner>>,
     Path(id): Path<i64>,
-    Query(query): Query<AgentPageQuery>,
 ) -> PageResult {
-    let mut data = store
-        .read(move |c| data::load_agent(c, &principal, id))
+    let agent = store
+        .read(move |c| aurora_store::agents::get_agent(c, &principal, id))
         .await?;
-    data.max_runs = runner.map(|runner| runner.max_runs());
-    Ok(no_store(ok(view::agent_page(
-        &data,
-        query.done.as_deref() == Some("saved"),
-    ))))
+    let team = format!("/settings/teams?team={}", agent.user_id);
+    Ok(Redirect::to(&team).into_response())
 }
 
 #[derive(Deserialize)]

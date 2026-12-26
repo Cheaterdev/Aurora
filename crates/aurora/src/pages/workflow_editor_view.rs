@@ -435,8 +435,8 @@ pub(super) fn nothing_to_pick(data: &EditorData, field: &Field) -> Option<Markup
     } else if field.name.ends_with(".agent") {
         (
             "No agent works on this project yet.",
-            "/settings/agents".to_string(),
-            "Settings, Agents",
+            "/settings/teams".to_string(),
+            "Settings, Teams",
         )
     } else {
         return None;

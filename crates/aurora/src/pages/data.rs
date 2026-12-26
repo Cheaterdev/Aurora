@@ -474,22 +474,8 @@ pub fn load_home(conn: &Connection, user_id: i64) -> Result<HomeData, StoreError
     })
 }
 
-pub struct AgentsData {
-    pub user: User,
-    pub owner: bool,
-    pub agents: Vec<Agent>,
-    pub projects: Vec<Project>,
-    /// The "Housekeeping" panel's content; owner only (`None` for anyone else).
-    pub housekeeping: Option<crate::housekeeping::Report>,
-    /// Why a working copy was not removed as asked.
-    pub housekeeping_notice: Option<String>,
-    /// Per agent, in the order of `agents`: runs going, and runs waiting.
-    pub activity: Vec<(i64, usize)>,
-}
-
 pub struct AgentData {
     pub linked_contexts: Vec<(String, i64, String)>,
-    pub user: User,
     pub owner: bool,
     pub agent: Agent,
     pub projects: Vec<Project>,
@@ -505,33 +491,13 @@ pub struct AgentData {
     pub default_context: Option<String>,
 }
 
-/// What the "Prompt" section of the agent page shows.
+/// What the first message templates of an agent team show.
 pub struct PromptData {
     pub default_source: TemplateSource,
     pub templates: Vec<PromptTemplate>,
     /// Issue types per project key, for the override form.
     pub issue_types: Vec<(String, Vec<IssueType>)>,
     pub variables: Vec<VariableInfo>,
-}
-
-pub fn load_agents(conn: &Connection, reader: &Principal) -> Result<AgentsData, StoreError> {
-    let agents = agents::list_agents(conn, reader)?;
-    let activity = agents
-        .iter()
-        .map(|agent| {
-            let queue = runs::queue_view(conn, None, Some(agent.id))?;
-            Ok((queue.running, queue.queued.len()))
-        })
-        .collect::<Result<Vec<_>, StoreError>>()?;
-    Ok(AgentsData {
-        user: auth::get_user(conn, reader.user_id)?,
-        owner: reader.is_owner(),
-        agents,
-        projects: projects::list_projects(conn)?,
-        housekeeping: None,
-        housekeeping_notice: None,
-        activity,
-    })
 }
 
 pub fn load_agent(conn: &Connection, reader: &Principal, id: i64) -> Result<AgentData, StoreError> {
@@ -567,7 +533,6 @@ pub fn load_agent(conn: &Connection, reader: &Principal, id: i64) -> Result<Agen
     Ok(AgentData {
         linked_contexts: aurora_store::project_contexts::linked_to_agent(conn, id)?,
         default_context,
-        user: auth::get_user(conn, reader.user_id)?,
         owner: reader.is_owner(),
         agent,
         projects: all_projects,

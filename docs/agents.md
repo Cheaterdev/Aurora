@@ -239,7 +239,7 @@ for every tool.
 |---|---|
 | `assigned` | A card is assigned to the agent's user, and the agent has `on_assign`. |
 | `mentioned` | A comment contains `@name`, and the agent has `on_mention`. |
-| `manual` | The owner starts one: `POST /api/v1/agents/{id}/runs` or the button on the agent page. |
+| `manual` | The owner starts one: `POST /api/v1/agents/{id}/runs` or the button in the agent team's window. |
 | `schedule` | An automation rule starts it (see [automations.md](automations.md)). |
 
 A run starts only if the agent is enabled and the card's project is in its

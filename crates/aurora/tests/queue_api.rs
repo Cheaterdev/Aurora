@@ -1003,7 +1003,7 @@ async fn the_pages_show_the_queue_position_a_cancel_button_and_the_agent_panel()
     let mut server = Server::start(1).await;
     server.project("AA").await;
     server.issue("AA", "<script>alert(1)</script> & more").await;
-    let (agent, user, _) = server.agent("bot", &["--sleep", LONG], &["AA"], 2).await;
+    let (_, user, _) = server.agent("bot", &["--sleep", LONG], &["AA"], 2).await;
     server.assign("AA", 1, user).await;
     let r1 = server.run_of("AA-1").await;
     server.wait_status(r1, "running").await;
@@ -1030,10 +1030,11 @@ async fn the_pages_show_the_queue_position_a_cancel_button_and_the_agent_panel()
     let live = server.page(&format!("/p/AA/runs/{r2}/live")).await;
     assert!(live.body.contains("data-status=\"queued\""));
 
-    let panel = server.page(&format!("/agents/{agent}")).await;
+    let team = format!("/settings/teams?team={user}");
+    let panel = server.page(&team).await;
     assert_eq!(panel.status, 200);
     assert!(
-        panel.body.contains("id=\"queue-heading\""),
+        panel.body.contains("data-section=\"queue\""),
         "{}",
         panel.body
     );
@@ -1045,7 +1046,7 @@ async fn the_pages_show_the_queue_position_a_cancel_button_and_the_agent_panel()
     assert!(panel.body.contains("waiting for a free slot overall"));
 
     server.cancel(r2).await;
-    let after = server.page(&format!("/agents/{agent}")).await;
+    let after = server.page(&team).await;
     assert!(after.body.contains("No run is waiting."));
     let after = server.page("/p/AA/2").await;
     assert!(!after.body.contains("Queued (position"));

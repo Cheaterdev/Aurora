@@ -2774,17 +2774,17 @@ async fn shutdown_ends_open_streams_without_waiting_for_the_drain() {
 /// The owner's Housekeeping panel: unknown folders are listed by
 /// name, escaped, with the manual commands as text; nothing is removed.
 #[tokio::test]
-async fn the_agents_page_shows_the_housekeeping_panel_to_the_owner_and_escapes_names() {
+async fn the_teams_page_shows_the_housekeeping_panel_to_the_owner_and_escapes_names() {
     let server = Server::start().await;
     let cookie = server.owner_cookie().await;
     let stray = server._dir.path().join("worktrees").join("a&b'c");
     std::fs::create_dir_all(&stray).unwrap();
 
-    let anonymous = get(server.addr, "/settings/agents", None).await;
+    let anonymous = get(server.addr, "/settings/teams", None).await;
     assert_ne!(anonymous.status, 200, "needs a session");
     assert!(!anonymous.body.contains("Housekeeping"));
 
-    let page = get(server.addr, "/settings/agents", Some(&cookie)).await;
+    let page = get(server.addr, "/settings/teams", Some(&cookie)).await;
     assert_eq!(page.status, 200);
     assert!(page.body.contains("Housekeeping"), "{}", page.body);
     assert!(
@@ -2812,7 +2812,7 @@ async fn pages_have_landmarks_unique_titles_and_mark_the_current_section() {
         "/dashboard",
         "/runs",
         "/dashboards",
-        "/settings/agents",
+        "/settings/teams",
         "/p/WEB",
         "/p/WEB/documents",
         "/p/WEB/initiatives",
@@ -3101,7 +3101,7 @@ async fn every_signed_in_page_has_the_rail_and_the_stylesheet_fits_it_to_a_phone
         "/dashboard",
         "/runs",
         "/dashboards",
-        "/settings/agents",
+        "/settings/teams",
         "/notifications",
         "/settings/appearance",
         "/settings/keys",

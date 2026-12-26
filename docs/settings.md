@@ -10,14 +10,14 @@ its own address, so links and the back button work without a script.
 | Access | `/settings/access` | Owner |
 | Users | `/settings/users` | Owner |
 | API keys | `/settings/keys` | Owner and members |
-| Agents | `/settings/agents` | Owner and members |
+| Teams | `/settings/teams` | Owner and members |
 | Workers | `/settings/workers` | Owner |
 | Artifacts | `/settings/artifacts` | Owner |
 | MCP | `/settings/mcp` | Owner and members |
 | Appearance | `/settings/appearance` | Owner and members |
 
 `/settings` opens Network for the owner and API keys for a member. A member's
-tab bar shows only API keys, Agents, MCP and Appearance; the other tabs answer
+tab bar shows only API keys, Teams, MCP and Appearance; the other tabs answer
 `403`. Agent users do not see the Settings entry and are refused.
 
 ## Network
@@ -72,13 +72,15 @@ person or agent user, and rotates or revokes them; agent users themselves are
 made in Users. A member sees and manages only their own keys. A secret is shown once, when a key is created or rotated. See
 [install.md](install.md#api-keys).
 
-## Agents
+## Teams
 
-Every agent as a row, with a filter, and for the owner **New agent** and
-**Housekeeping**. A member sees the agents but cannot
-create or change them. An agent's own page (`/agents/{id}`) and its contexts
+Agent teams and human teams, for the owner **New team** and **Housekeeping**. A
+team opens in a window (`/settings/teams?team={user id}`). An agent team's
+window holds its overview, instructions and first message templates, projects,
+rights, queue and manual start, base session, engine and keys. A member sees
+the teams but cannot create or change them. An agent's contexts
 (`/agents/{id}/contexts`, `/agents/{id}/contexts/{context}`) keep their
-addresses and open inside Settings with the Agents tab marked. See
+addresses and open inside Settings with the Teams tab marked. See
 [agents.md](agents.md).
 
 ## Workers
@@ -122,11 +124,12 @@ before you save.
 ## Old addresses
 
 `/keys` redirects to `/settings/keys`, `/mcp-setup` to `/settings/mcp`,
-`/appearance` to `/settings/appearance`, `/agents` to `/settings/agents` and
+`/appearance` to `/settings/appearance`, `/agents` and `/settings/agents` to
+`/settings/teams`, `/agents/{id}` to that agent's team window and
 `/workers` to `/settings/workers`. The key forms still post to `/keys`,
 `/keys/{id}/rotate` and `/keys/{id}/revoke`, and come back to the tab; the form
 for an agent user posts to `/settings/users/agents`; the appearance form still
-posts to `/appearance`. The agent and context forms still post to
+posts to `/appearance`. The context forms still post to
 `/agents/...`, and the worker forms to `/workers/pairing-codes`,
 `/workers/{id}/settings` and `/workers/{id}/revoke`, coming back to the
 Workers tab. The REST API (`/api/v1/keys`, `/api/v1/users`, `/api/v1/agents`,

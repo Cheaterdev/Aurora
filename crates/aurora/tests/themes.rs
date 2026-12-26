@@ -316,7 +316,7 @@ async fn the_form_saves_without_the_script_and_every_page_follows() {
         "/?list=1",
         "/dashboard",
         "/dashboards",
-        "/settings/agents",
+        "/settings/teams",
         "/search?q=x",
         "/settings/appearance",
         // A page that could not be found is still drawn in the person's theme.

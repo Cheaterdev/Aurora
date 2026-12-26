@@ -401,7 +401,7 @@ async fn every_list_page_with_no_data_says_what_is_missing_and_where_to_start() 
 
     for (path, text) in [
         ("/?list=1", "No projects yet"),
-        ("/settings/agents", "No agents yet"),
+        ("/settings/teams", "No agent team yet"),
         ("/dashboards", "No dashboards yet."),
         ("/dashboard", "No agent is running right now."),
         ("/dashboard", "No run has ended yet."),
@@ -420,9 +420,9 @@ async fn every_list_page_with_no_data_says_what_is_missing_and_where_to_start() 
         home.body
             .contains(r#"<dialog class="dialog" id="new-project""#)
     );
-    let agents = server.page("/settings/agents").await;
-    assert!(agents.body.contains(r#"data-dialog="new-agent""#));
-    assert!(agents.body.contains(r#"id="new-agent""#));
+    let teams = server.page("/settings/teams").await;
+    assert!(teams.body.contains(r#"data-dialog="new-team""#));
+    assert!(teams.body.contains(r#"id="new-team""#));
 
     let (status, _) = server
         .api(
@@ -489,13 +489,14 @@ async fn an_issue_without_runs_comments_or_links_says_so_and_a_new_agent_has_no_
 async fn main_paths(server: &Server, number: i64) -> Vec<String> {
     let (_, agents) = server.api("GET", "/agents", Value::Null).await;
     let agent = agents.as_array().unwrap()[0]["id"].as_i64().unwrap();
+    let team = agents.as_array().unwrap()[0]["user_id"].as_i64().unwrap();
     vec![
         "/?list=1".to_string(),
         "/dashboard".to_string(),
         "/runs".to_string(),
         "/dashboards".to_string(),
-        "/settings/agents".to_string(),
-        format!("/agents/{agent}"),
+        "/settings/teams".to_string(),
+        format!("/settings/teams?team={team}"),
         format!("/agents/{agent}/contexts"),
         "/settings/workers".to_string(),
         "/settings/network".to_string(),
@@ -1266,28 +1267,7 @@ async fn the_agent_form_sets_and_shows_the_role_and_only_an_owner_can_change_it(
     let (server, _) = full().await;
     let member = server.member_cookie().await;
 
-    // The new-agent form offers both roles, worker first and selected.
-    let html = server.page("/settings/agents").await.body;
-    let all = tags(&html);
-    let label = all
-        .iter()
-        .find(|t| !t.closing && t.name == "label" && t.attr("for") == Some("a-role"))
-        .expect("the role select has a label");
-    assert_eq!(text_after(&html, label, &all), "Role");
-    assert!(tag_with_id(&all, "select", "a-role").is_some());
-    let options: Vec<&Tag> = all
-        .iter()
-        .filter(|t| {
-            !t.closing
-                && t.name == "option"
-                && t.attr("value")
-                    .is_some_and(|v| v == "worker" || v == "coordinator")
-        })
-        .collect();
-    assert_eq!(options.len(), 2);
-    assert!(options[0].has("selected") && !options[1].has("selected"));
-
-    // Create with the role, as the form does, and read it back everywhere.
+    // Create with the role, and read it back everywhere.
     let (status, made) = server
         .api(
             "POST",
@@ -1300,8 +1280,18 @@ async fn the_agent_form_sets_and_shows_the_role_and_only_an_owner_can_change_it(
         .as_i64()
         .or(made["agent"]["id"].as_i64())
         .expect("an id");
-    let html = server.page(&format!("/agents/{id}")).await.body;
+    let user = made["user_id"]
+        .as_i64()
+        .or(made["agent"]["user_id"].as_i64())
+        .expect("a user id");
+    let team = format!("/settings/teams?team={user}");
+    let html = server.page(&team).await.body;
     let all = tags(&html);
+    let label = all
+        .iter()
+        .find(|t| !t.closing && t.name == "label" && t.attr("for") == Some("a-sort"))
+        .expect("the sort select has a label");
+    assert_eq!(text_after(&html, label, &all), "Sort");
     assert!(
         all.iter().any(|t| {
             !t.closing
@@ -1317,12 +1307,12 @@ async fn the_agent_form_sets_and_shows_the_role_and_only_an_owner_can_change_it(
         .api("PATCH", &format!("/agents/{id}"), json!({"role": "worker"}))
         .await;
     assert_eq!(status, 200, "{patched}");
-    let html = server.page(&format!("/agents/{id}")).await.body;
+    let html = server.page(&team).await.body;
     let all = tags(&html);
     let worker = all
         .iter()
-        .find(|t| !t.closing && t.name == "option" && t.attr("value") == Some("worker"))
-        .expect("the worker option");
+        .find(|t| !t.closing && t.name == "option" && t.attr("value") == Some("owner"))
+        .expect("the owner option");
     assert!(worker.has("selected"));
     let (status, _) = server
         .api(
@@ -1334,18 +1324,20 @@ async fn the_agent_form_sets_and_shows_the_role_and_only_an_owner_can_change_it(
     assert_eq!(status, 200);
 
     // A member reads the role as a fact, has no select, and cannot set it.
-    let html = server.page_as(&member, &format!("/agents/{id}")).await.body;
-    assert!(!html.contains("a-role"), "no role select for a member");
+    let html = server.page_as(&member, &team).await.body;
+    assert!(!html.contains("a-sort"), "no sort select for a member");
     let all = tags(&html);
+    // The member's human teams have windows before this one.
     let dt = all
         .iter()
-        .find(|t| !t.closing && t.name == "dt" && text_after(&html, t, &all) == "Role")
-        .expect("the Role fact");
+        .rfind(|t| !t.closing && t.name == "dt" && text_after(&html, t, &all) == "Sort")
+        .expect("the Sort fact");
     let dd = all
         .iter()
         .find(|t| !t.closing && t.name == "dd" && t.at > dt.at)
         .expect("its value");
-    assert_eq!(text_after(&html, dd, &all), "coordinator");
+    let fact = text_after(&html, dd, &all);
+    assert!(fact.starts_with("Coordinator"), "{fact}");
     let (status, _) = server
         .api_as(
             &member,

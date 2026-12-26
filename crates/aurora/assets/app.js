@@ -933,25 +933,11 @@
       copyMcpLine(button);
     } else if (action === 'open-vscode-mcp') {
       openVsCodeMcp(button);
-    } else if (action === 'enable-agent-row' || action === 'disable-agent-row') {
-      api('POST', '/agents/' + button.dataset.agentId + '/' + (action === 'enable-agent-row' ? 'enable' : 'disable'))
-        .then(function () { location.reload(); }, function (err) { toast(err.message, 'error'); });
-    } else if (action === 'delete-agent-row') {
-      ask('Delete ' + button.dataset.name + '? Its user and keys stay; the registry entry goes.', 'Delete')
-        .then(function (ok) {
-          if (!ok) { return; }
-          api('DELETE', '/agents/' + button.dataset.agentId)
-            .then(function () { location.reload(); }, function (err) { toast(err.message, 'error'); });
-        });
-    } else if (action === 'enable-agent' || action === 'disable-agent') {
-      agentAction(button, function () {
-        return api('POST', agentPath() + '/' + (action === 'enable-agent' ? 'enable' : 'disable'));
-      }, function () { location.reload(); });
     } else if (action === 'delete-agent') {
-      ask('Delete this agent? Its user and keys stay; the registry entry goes.', 'Delete').then(function (ok) {
+      ask('Delete this team? Its user and keys stay; the registry entry goes.', 'Delete').then(function (ok) {
         if (!ok) { return; }
         agentAction(button, function () { return api('DELETE', agentPath()); },
-          function () { location.href = '/settings/agents'; });
+          function () { location.href = '/settings/teams?done=deleted'; });
       });
     } else if (action === 'new-key') {
       agentAction(button, function () {
@@ -980,6 +966,10 @@
       restoreRevision(button);
     } else if (action === 'edit-template') {
       editTemplate(button);
+    } else if (action === 'add-template') {
+      var templates = $('#team-templates');
+      clearTemplateForm($('form[data-form="save-template"]', templates));
+      templates.showModal();
     } else if (action === 'delete-template') {
       ask('Delete this override? The agent falls back to the next template.', 'Delete').then(function (ok) {
         if (!ok) { return; }
@@ -990,7 +980,7 @@
     } else if (action === 'clear-template-form') {
       clearTemplateForm(button.closest('form'));
     } else if (action === 'insert-variable') {
-      insertVariable(button.dataset.text);
+      insertVariable(button.dataset.text, button.closest('dialog'));
     } else if (action === 'preview-prompt') {
       previewPrompt(button);
     } else if (action === 'reload-page') {
@@ -1482,14 +1472,20 @@
 
   // ---- agents ----
 
-  function agentPayload(form, creating) {
+  function agentPayload(form) {
     var e = form.elements;
     var payload = {
       description: e.description.value.trim(),
       command: e.command.value.trim(),
       args: e.args.value.split(/\r?\n/).filter(function (line) { return line !== ''; }),
       instructions: e.instructions.value,
-      role: e.role.value,
+      role: e.sort.value === 'coordinator' ? 'coordinator' : 'worker',
+      manage_contexts: e.manage_contexts.checked,
+      manage_automations: e.manage_automations.checked,
+      manage_workflows: e.manage_workflows.checked,
+      placement: e.placement.value,
+      tool: e.tool.value.trim() || null,
+      auto_restart: e.auto_restart.checked,
       max_concurrent: Number(e.max_concurrent.value),
       timeout_seconds: Number(e.timeout_seconds.value),
       on_assign: e.on_assign.checked,
@@ -1497,19 +1493,18 @@
       projects: $$('input[name="project"]:checked', form).map(function (box) { return box.value; })
     };
     var seconds = e.max_run_seconds.value.trim();
-    if (seconds !== '') { payload.max_run_seconds = Number(seconds); } else if (!creating) { payload.max_run_seconds = null; }
+    payload.max_run_seconds = seconds === '' ? null : Number(seconds);
     var dollars = e.max_cost_usd.value.trim();
-    if (dollars !== '') { payload.max_cost_micros = Math.round(Number(dollars) * 1e6); } else if (!creating) { payload.max_cost_micros = null; }
+    payload.max_cost_micros = dollars === '' ? null : Math.round(Number(dollars) * 1e6);
     ['model', 'work_dir'].forEach(function (name) {
-      var text = e[name].value.trim();
-      if (text !== '') { payload[name] = text; } else if (!creating) { payload[name] = null; }
+      payload[name] = e[name].value.trim() || null;
     });
     return payload;
   }
 
   // ---- agents: the Claude Code settings ----
 
-  var AGENT_FORMS = 'form[data-form="new-agent"], form[data-form="edit-agent"]';
+  var AGENT_FORMS = 'form[data-form="edit-agent"]';
 
   function isClaude(command) {
     var file = command.trim().split(/[\\/]/).pop();
@@ -1523,7 +1518,6 @@
 
   function claudeWanted(form) {
     var e = form.elements;
-    var block = $('[data-claude]', form);
     var session = e.claude_session.checked;
     return {
       command: e.command.value.trim(),
@@ -1536,7 +1530,7 @@
       patterns: lines(e.claude_patterns.value, true),
       folders: lines(e.claude_folders.value, true),
       // Ticking "keep one session" adds the working copy; one that was there stays.
-      add_workdir: session || (block.dataset.workdir === 'true' && session === form.claudeSession),
+      add_workdir: session || (form.dataset.workdir === 'true' && session === form.claudeSession),
       pass_model: e.claude_model.checked,
       extra: lines(e.extra_args.value, false)
     };
@@ -1573,8 +1567,8 @@
   function refreshClaude(form) {
     var e = form.elements;
     var claude = isClaude(e.command.value);
-    $('[data-claude]', form).hidden = !claude;
-    $('[data-plain]', form).hidden = claude;
+    $$('[data-claude]', form).forEach(function (part) { part.hidden = !claude; });
+    $$('[data-plain]', form).forEach(function (part) { part.hidden = claude; });
     e.claude_patterns.disabled = !e.claude_run.checked;
     $('#a-instructions-warning', form).hidden = e.instructions.value.trim() === '';
     clearTimeout(form.claudeTimer);
@@ -1601,9 +1595,8 @@
   }
 
   function rememberClaude(form) {
-    var block = $('[data-claude]', form);
     form.claudeSession = form.elements.claude_session.checked;
-    form.claudeInitial = block.dataset.stored ? claudeSnapshot(form) : null;
+    form.claudeInitial = form.dataset.stored ? claudeSnapshot(form) : null;
     form.claudeLine = $('#a-line', form).textContent;
   }
 
@@ -1613,6 +1606,8 @@
       ['input', 'change'].forEach(function (type) {
         form.addEventListener(type, function () { refreshClaude(form); });
       });
+      // Discard: the fields have their old values only after the event.
+      form.addEventListener('reset', function () { setTimeout(function () { refreshClaude(form); }); });
       refreshClaude(form);
     });
   }
@@ -1647,20 +1642,6 @@
       '/mcp --header "Authorization: Bearer ' + secret + '"';
     box.hidden = false;
     box.scrollIntoView({ block: 'center' });
-  }
-
-  // The agents page's key dialog comes with placeholders for the key and the
-  // address; the page reloads when it closes, to show the new agent.
-  function showKeyDialog(name, secret) {
-    var dialog = $('#key-ready');
-    $('#key-ready-name', dialog).textContent = name;
-    $$('code', dialog).forEach(function (code) {
-      if (code.dataset.template === undefined) { code.dataset.template = code.textContent; }
-      code.textContent = code.dataset.template.split('AURORA-NEW-KEY').join(secret)
-        .split('AURORA-ADDRESS').join(location.origin);
-    });
-    dialog.addEventListener('close', function () { location.reload(); }, { once: true });
-    dialog.showModal();
   }
 
   function copyKey(button) {
@@ -1930,6 +1911,8 @@
     form.elements.issue_type_id.value = button.dataset.typeId || '';
     form.elements.body.value = button.dataset.body;
     message($('.field-msg', form), '');
+    var dialog = form.closest('dialog');
+    if (!dialog.open) { dialog.showModal(); }
     form.elements.body.focus();
     lastPromptField = form.elements.body;
   }
@@ -1940,8 +1923,10 @@
     message($('.field-msg', form), '');
   }
 
-  function insertVariable(text) {
-    var field = lastPromptField && document.contains(lastPromptField) ? lastPromptField : $('#t-body');
+  // Into the field of the same dialog; the one behind it cannot be seen.
+  function insertVariable(text, dialog) {
+    var field = lastPromptField && dialog && dialog.contains(lastPromptField) ? lastPromptField
+      : dialog && $('[data-prompt-field]', dialog);
     if (!field || !text) { return; }
     var start = field.selectionStart === undefined ? field.value.length : field.selectionStart;
     var end = field.selectionEnd === undefined ? start : field.selectionEnd;
@@ -2341,51 +2326,36 @@
       if (form.elements.issue_type_id.value) { payload.issue_type_id = Number(form.elements.issue_type_id.value); }
       return api('PUT', agentPath() + '/templates', payload).then(function () { location.reload(); });
     },
-    'new-agent': function (form) {
-      var payload = agentPayload(form, true);
-      payload.name = form.elements.name.value.trim();
-      payload.create_key = form.elements.create_key.checked;
-      var session = isClaude(payload.command) && form.elements.claude_session.checked;
-      var out = $('.field-msg', form);
-      return agentArgs(form, payload).then(function () {
-        return api('POST', '/agents', payload);
-      }).then(function (made) {
-        var agent = made.key ? made.agent : made;
-        // The agent exists now: a failure here must not hide it or its key.
-        var kept = session ? saveSession('/agents/' + agent.id, true).then(function () { return ''; },
-          function (err) { return ' Keeping a session could not be set: ' + err.message; })
-          : Promise.resolve('');
-        return kept.then(function (problem) {
-          if (!made.key && !problem) { location.href = '/agents/' + agent.id; return; }
-          form.reset();
-          refreshClaude(form);
-          if (made.key && $('#key-ready')) {
-            if (problem) { toast(problem.trim(), 'error'); }
-            form.closest('dialog').close();
-            showKeyDialog(agent.name, made.key);
-            return;
-          }
-          if (made.key) { showKey(made.key); }
-          out.textContent = 'Created.' + problem + ' The agent is ';
-          var link = document.createElement('a');
-          link.href = '/agents/' + agent.id;
-          link.textContent = agent.name;
-          out.appendChild(link);
-        });
-      });
-    },
     'edit-agent': function (form) {
-      var payload = agentPayload(form, false);
+      var payload = agentPayload(form);
       var claude = isClaude(payload.command);
       var session = form.elements.claude_session;
+      var dialog = form.closest('dialog');
+      var team = form.dataset.userId;
+      var duty = form.elements.sort.value === 'owner' ? 'owner' : 'role';
+      var enabled = form.elements.enabled.checked;
       return agentArgs(form, payload).then(function () {
         return api('PATCH', agentPath(), payload);
+      }).then(function () {
+        if (form.elements.sort.value !== form.dataset.sort) {
+          return api('PATCH', '/teams/' + team, { duty: duty });
+        }
+      }).then(function () {
+        if (enabled !== (form.dataset.enabled === 'true')) {
+          return api('POST', agentPath() + (enabled ? '/enable' : '/disable'));
+        }
       }).then(function () {
         if (claude && !session.disabled && session.checked !== form.claudeSession) {
           return saveSession(agentPath(), session.checked);
         }
       }).then(function () {
-        location.href = agentPath() + '?done=saved';
+        var shown = shownPart(dialog);
+        location.href = '/settings/teams?done=saved&team=' + team + '&section=' + shown +
+          '#' + dialog.id + '/' + shown;
+      }, function (err) {
+        // The bar holds the reason, so it stays.
+        dialog.setAttribute('data-dirty', '');
+        throw err;
       });
     },
     'add-issue': function (form) {
@@ -3067,83 +3037,6 @@
       openDialog({ dataset: { dialog: 'new-document', fillParent: list.dataset.parent } });
     }
   }
-
-  // ---- agent setup and editing: one section of the form at a time ----
-
-  function wizardStep(dialog, n) {
-    var panels = $$('[data-step]', dialog);
-    var last = panels.length - 1;
-    dialog.step = n;
-    panels.forEach(function (panel) { panel.hidden = Number(panel.dataset.step) !== n; });
-    $$('[data-step-tab]', dialog).forEach(function (tab) {
-      var k = Number(tab.dataset.stepTab);
-      tab.setAttribute('aria-selected', String(k === n));
-      tab.tabIndex = k === n ? 0 : -1;
-    });
-    $('[data-step-back]', dialog).hidden = n === 0;
-    $('[data-step-next]', dialog).hidden = n === last;
-    $('[data-step-last]', dialog).hidden = n !== last;
-    $('.step-count', dialog).textContent = 'Step ' + (n + 1) + ' of ' + (last + 1);
-  }
-
-  // The fields of the step shown must be valid before going on.
-  function wizardStepValid(dialog) {
-    var panel = $('[data-step="' + dialog.step + '"]', dialog);
-    var bad = $$('input, textarea, select', panel).filter(function (field) {
-      return !field.disabled && !field.checkValidity();
-    })[0];
-    if (bad) { bad.reportValidity(); return false; }
-    return true;
-  }
-
-  function wizardGo(dialog, n) {
-    while (dialog.step < n && wizardStepValid(dialog)) { wizardStep(dialog, dialog.step + 1); }
-    if (n < dialog.step) { wizardStep(dialog, n); }
-    return dialog.step === n;
-  }
-
-  function startWizards() {
-    $$('dialog.wizard').forEach(function (dialog) {
-      wizardStep(dialog, 0);
-      dialog.addEventListener('close', function () { wizardStep(dialog, 0); });
-      dialog.addEventListener('click', function (event) {
-        var target = event.target.closest('[data-step-next], [data-step-back], [data-step-tab]');
-        if (!target) { return; }
-        if (target.hasAttribute('data-step-back')) {
-          wizardStep(dialog, dialog.step - 1);
-        } else if (target.hasAttribute('data-step-next')) {
-          if (wizardStepValid(dialog)) { wizardStep(dialog, dialog.step + 1); }
-        } else {
-          wizardGo(dialog, Number(target.dataset.stepTab));
-        }
-      });
-      dialog.addEventListener('keydown', function (event) {
-        if (!event.target.matches('[data-step-tab]')) { return; }
-        var tabs = $$('[data-step-tab]', dialog);
-        var last = tabs.length - 1;
-        var i = dialog.step;
-        var rtl = getComputedStyle(event.target.parentElement).direction === 'rtl';
-        var forward = rtl ? 'ArrowLeft' : 'ArrowRight';
-        var backward = rtl ? 'ArrowRight' : 'ArrowLeft';
-        var next = event.key === forward ? (i + 1) % tabs.length :
-          event.key === backward ? (i + last) % tabs.length :
-          event.key === 'Home' ? 0 : event.key === 'End' ? last : null;
-        if (next === null) { return; }
-        event.preventDefault();
-        if (wizardGo(dialog, next)) { tabs[next].focus(); }
-      });
-    });
-  }
-
-  // Enter in a field before the last step goes on instead of sending the
-  // form, which would stop at an empty field of a later step.
-  document.addEventListener('keydown', function (event) {
-    if (event.key !== 'Enter' || event.isComposing || !event.target.matches('input')) { return; }
-    var dialog = event.target.closest('dialog.wizard');
-    if (!dialog || dialog.step >= $$('[data-step]', dialog).length - 1) { return; }
-    event.preventDefault();
-    if (wizardStepValid(dialog)) { wizardStep(dialog, dialog.step + 1); }
-  });
 
   // Notifications and runs come newest first; the days are the reader's own.
   function groupNotesByDay() {
@@ -4109,10 +4002,11 @@
 
   // The window the address names, opened as the page loads.
   function startWindows() {
-    $$('.window[data-sections][data-open-on-load]').forEach(function (dialog) {
-      openWindow(dialog, shownPart(dialog));
-    });
     var named = /^#([\w-]+)\/([\w-]*)$/.exec(location.hash);
+    $$('.window[data-sections][data-open-on-load]').forEach(function (dialog) {
+      // After a reload the address may name a later section than the server drew.
+      openWindow(dialog, named && named[1] === dialog.id && named[2] || shownPart(dialog));
+    });
     var dialog = named && document.getElementById(named[1]);
     if (dialog && !dialog.open && dialog.matches('.window[data-sections]')) { openWindow(dialog, named[2]); }
   }
@@ -6516,7 +6410,6 @@
   $$('[data-field]').forEach(remember);
   startProjects();
   startListPage();
-  startWizards();
   // A form the server refused comes back open, with its message.
   $$('dialog[data-open-on-load]:not([data-sections])').forEach(function (dialog) { dialog.showModal(); });
   startWindows();

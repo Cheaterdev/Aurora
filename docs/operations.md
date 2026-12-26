@@ -415,7 +415,7 @@ Select-String -Path target\release\aurora.exe -Pattern AURORA_TEST_FAILPOINT -Qu
 The server starts one run when an issue is assigned to a registered agent's user
 or a comment mentions it (and the agent is enabled, allowed on the project and
 has that trigger switched on), or when a person starts one (`POST
-/api/v1/agents/{id}/runs`, or "Run on a card now" on the agent page). The
+/api/v1/agents/{id}/runs`, or "Run on a card now" in the agent team's window). The
 rules are in `docs/api.md` (Runs); this is what runs where.
 
 - **Dispatcher.** An event consumer named `runner`, registered at the newest
@@ -572,7 +572,7 @@ the core stores the reference as opaque text.
 ## Housekeeping
 
 `GET /api/v1/admin/housekeeping` (owner only) and the "Housekeeping" panel of
-the Agents page list: entries of `<data folder>/worktrees/` that no run accounts
+the Teams tab list: entries of `<data folder>/worktrees/` that no run accounts
 for (unknown), runs whose `created`/`kept` working copy folder is missing, the
 kept copies, and the `reaped` note of every reconciled run. The server also logs
 one line per unknown or missing copy at start-up.
@@ -657,7 +657,7 @@ queued run never times out while it waits.
   a few seconds to go, so for that moment more processes than the limit can exist.
 - **Seeing it.** `GET /api/v1/queue`; the issue page's Runs section (a "Queued
   (position n)" chip and a Cancel button); the run page ("waiting for a free
-  slot"); and the "Queue" panel of the agent page (running against the limits and
+  slot"); and "Queue and start" in the agent team's window (running against the limits and
   the agent's queued runs; it shows the state at page load).
   `queue_full_drops` in the API counts dropped triggers since the server started.
 
@@ -673,7 +673,7 @@ What a run cost and took is recorded when it ends (fields and the JSON are in
   as Claude Code's `stream-json` prints). A run whose agent reports nothing
   shows "not reported" and adds nothing to the cost sums; the sums say how many
   runs reported.
-- **Budget per agent**: `max_run_seconds` and `max_cost_micros` (agent page, or
+- **Budget per agent**: `max_run_seconds` and `max_cost_micros` (the team window's Engine section, or
   `PATCH /agents/{id}`). A run over a limit is stopped like a cancel (the whole
   process tree) and ends `canceled`, marked "stopped by budget limit", with the
   limit in its `run.finished` event. The time limit always works. The cost limit

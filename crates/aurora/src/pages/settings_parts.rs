@@ -206,34 +206,18 @@ fn how(tab: &str) -> How {
             ],
             flags: &[],
         },
-        "agents" => How {
-            title: "How agents work",
-            steps: &[
-                (
-                    listing::ICON_BOT,
-                    "An agent",
-                    "is a program with its own key, projects and limits.",
-                ),
-                (
-                    listing::ICON_ZAP,
-                    "It starts",
-                    "when a card is given to it, by a workflow or by hand.",
-                ),
-                (
-                    listing::ICON_BROOM,
-                    "Housekeeping",
-                    "lists kept working copies and what a crash left behind.",
-                ),
-            ],
-            flags: &[],
-        },
         "teams" => How {
             title: "How teams work",
             steps: &[
                 (
                     listing::ICON_BOT,
                     "An agent team",
-                    "is run by Aurora. It is made and edited as an agent.",
+                    "is run by Aurora: it has its own key, projects and limits.",
+                ),
+                (
+                    listing::ICON_ZAP,
+                    "It starts",
+                    "when a card is given to it, by a workflow or by hand.",
                 ),
                 (
                     listing::ICON_PEOPLE,

@@ -370,7 +370,7 @@ fn cast(data: &ImportData, template: &Template, roles: &[String], optional: bool
                     section {
                         p {
                             @if data.shell.user.role == Role::Owner {
-                                a href="/settings/agents" { "Add one in Settings" }
+                                a href="/settings/teams" { "Add one in Settings" }
                                 ", then come back."
                             } @else {
                                 "Ask the owner of this server to add one."

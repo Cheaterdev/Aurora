@@ -116,6 +116,37 @@ impl Server {
     }
 }
 
+#[tokio::test]
+async fn an_agent_team_is_made_from_the_new_team_dialog_and_opens_its_window() {
+    let server = Server::start().await;
+    let new = "request_id=form-agent-0001&name=builder&description=Builds&sort=agent";
+    let made = server.post("/settings/teams/new", new).await;
+    assert_eq!(made.status, 303, "{}", made.body);
+    let team = server.number("SELECT user_id FROM agent").await;
+    let window = format!("&team={team}&section=projects");
+    assert!(made.head.contains(&window), "{}", made.head);
+    // Sent twice, one team.
+    assert_eq!(server.post("/settings/teams/new", new).await.status, 303);
+    assert_eq!(server.number("SELECT COUNT(*) FROM agent").await, 1);
+    assert_eq!(
+        server
+            .number("SELECT COUNT(*) FROM human_team WHERE personal_of IS NULL")
+            .await,
+        0
+    );
+
+    let page = server
+        .get(
+            &format!("/settings/teams?done=created{window}"),
+            &server.owner,
+        )
+        .await;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert!(page.body.contains("data-form=\"edit-agent\""));
+    assert!(page.body.contains("data-open-on-load"));
+    assert!(page.body.contains("The team was made."));
+}
+
 const TEAM: &str = "SELECT user_id FROM human_team WHERE personal_of IS NULL";
 const MEMBERS: &str = "SELECT COUNT(*) FROM human_team_member m JOIN human_team h
      ON h.user_id = m.team_user_id WHERE h.personal_of IS NULL";

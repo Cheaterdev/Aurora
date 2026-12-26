@@ -758,10 +758,15 @@ async fn the_variable_catalogue_is_open_to_every_signed_in_user() {
     }
 }
 
-// ---- the agent page ----
+// ---- the agent team window ----
 
 async fn page(s: &Server, key: Option<&str>, path: &str) -> Reply {
     s.raw("GET", path, key, "", None).await
+}
+
+async fn team_page(s: &Server, agent: i64) -> String {
+    let found = s.owner_ok("GET", &format!("/agents/{agent}"), None).await;
+    format!("/settings/teams?team={}", found["user_id"])
 }
 
 #[tokio::test]
@@ -782,7 +787,8 @@ async fn the_owner_sees_the_prompt_section_and_nobody_else_sees_any_template_tex
     )
     .await;
 
-    let owner = page(&s, Some(&s.owner), &format!("/agents/{agent}")).await;
+    let team = team_page(&s, agent).await;
+    let owner = page(&s, Some(&s.owner), &team).await;
     assert_eq!(owner.status, 200);
     let html = &owner.body;
     for needle in [
@@ -797,7 +803,7 @@ async fn the_owner_sees_the_prompt_section_and_nobody_else_sees_any_template_tex
         "id=\"t-body\"",
         "AA: Task",
     ] {
-        assert!(html.contains(needle), "the agent page lacks {needle}");
+        assert!(html.contains(needle), "the team window lacks {needle}");
     }
     // Every catalogue variable can be inserted with a click.
     for variable in VARIABLES {
@@ -827,7 +833,7 @@ async fn the_owner_sees_the_prompt_section_and_nobody_else_sees_any_template_tex
     // A member, an agent's key and a signed-out visitor see no template text
     // and no controls.
     for key in [Some(MEMBER_KEY), Some(agent_key.as_str())] {
-        let seen = page(&s, key, &format!("/agents/{agent}")).await;
+        let seen = page(&s, key, &team).await;
         if seen.status != 200 {
             assert!(!seen.body.contains("SECRET-INSTRUCTIONS"));
             continue;
@@ -845,7 +851,7 @@ async fn the_owner_sees_the_prompt_section_and_nobody_else_sees_any_template_tex
             assert!(!seen.body.contains(needle), "a non-owner sees {needle}");
         }
     }
-    let anonymous = page(&s, None, &format!("/agents/{agent}")).await;
+    let anonymous = page(&s, None, &team).await;
     assert!(!anonymous.body.contains("SECRET-INSTRUCTIONS"));
     assert!(!anonymous.body.contains("alert(1)"));
 }
@@ -854,9 +860,8 @@ async fn the_owner_sees_the_prompt_section_and_nobody_else_sees_any_template_tex
 async fn the_page_offers_the_default_source_and_every_project_and_type() {
     let s = Server::start(None).await;
     let (agent, _, _, _) = s.world().await;
-    let fresh = page(&s, Some(&s.owner), &format!("/agents/{agent}"))
-        .await
-        .body;
+    let team = team_page(&s, agent).await;
+    let fresh = page(&s, Some(&s.owner), &team).await.body;
     assert!(fresh.contains("the built-in default"), "{fresh}");
     assert!(fresh.contains("No overrides."));
     for option in ["value=\"AA\"", "AA: Task", "AA: Bug", "Any card type"] {
@@ -868,9 +873,7 @@ async fn the_page_offers_the_default_source_and_every_project_and_type() {
         Some(json!({"instructions": "Own words."})),
     )
     .await;
-    let own = page(&s, Some(&s.owner), &format!("/agents/{agent}"))
-        .await
-        .body;
+    let own = page(&s, Some(&s.owner), &team).await.body;
     assert!(own.contains("the instructions of this agent"));
     s.owner_ok(
         "PUT",
@@ -878,9 +881,7 @@ async fn the_page_offers_the_default_source_and_every_project_and_type() {
         Some(json!({"project": "AA", "body": "Project level"})),
     )
     .await;
-    let listed = page(&s, Some(&s.owner), &format!("/agents/{agent}"))
-        .await
-        .body;
+    let listed = page(&s, Some(&s.owner), &team).await.body;
     assert!(listed.contains("AA, any card type"));
     assert!(listed.contains("13 characters"));
     assert!(!listed.contains("No overrides."));
@@ -890,9 +891,8 @@ async fn the_page_offers_the_default_source_and_every_project_and_type() {
 async fn the_script_and_styles_carry_the_prompt_screen_and_never_read_messages_as_markup() {
     let s = Server::start(None).await;
     let (agent, _, _, _) = s.world().await;
-    let html = page(&s, Some(&s.owner), &format!("/agents/{agent}"))
-        .await
-        .body;
+    let team = team_page(&s, agent).await;
+    let html = page(&s, Some(&s.owner), &team).await.body;
     let script = html
         .split("src=\"")
         .find(|piece| piece.starts_with("/assets/app"))
@@ -925,15 +925,10 @@ async fn the_script_and_styles_carry_the_prompt_screen_and_never_read_messages_a
         .to_string();
     let css = s.raw("GET", &css_href, None, "", None).await.body;
     assert!(css.contains("--target: 44px"));
-    for rule in [
-        ".template-list li",
-        ".var-list li",
-        ".prompt-text",
-        ".prompt-form select",
-    ] {
+    for rule in [".var-list li", ".prompt-text", ".prompt-form select"] {
         assert!(css.contains(rule), "app.css lacks {rule}");
     }
-    let rows = css.split(".template-list li,").nth(1).unwrap();
+    let rows = css.split(".var-list li {").nth(1).unwrap();
     assert!(
         rows.split('}')
             .next()

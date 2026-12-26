@@ -4,18 +4,15 @@ use aurora_store::auth::{Role, User};
 use aurora_store::teams::{Duty, TeamSort};
 use maud::{Markup, html};
 
+use super::agent_team;
 use super::forms::{field_error, flash};
 use super::settings_parts::{self, avatar, card, open_button, quiet};
-use super::teams::{MEMBERS, OVERVIEW, PageData, Row};
+use super::teams::{MEMBERS, OVERVIEW, PageData, Row, window_id};
 use super::window::{self, Entry, Section, Window};
 use super::{listing, settings_view, shell};
 
 /// More projects than this are only counted.
 const ROW_PROJECTS: usize = 3;
-
-fn window_id(team: i64) -> String {
-    format!("team-window-{team}")
-}
 
 fn kind_icon(row: &Row) -> &'static str {
     match row.team.sort {
@@ -64,23 +61,25 @@ fn who(row: &Row) -> String {
     }
 }
 
-fn status(row: &Row) -> Markup {
+/// Runs going, else waiting, else whether the team is on.
+fn state_of(row: &Row) -> (&'static str, String) {
     if !row.team.enabled {
-        return settings_parts::state("off", "Off");
+        return ("off", "Off".into());
     }
     match &row.agent {
-        Some(facts) if facts.running > 0 => {
-            settings_parts::state("run", &format!("{} running", facts.running))
-        }
-        Some(facts) if facts.waiting > 0 => {
-            settings_parts::state("wait", &format!("{} waiting", facts.waiting))
-        }
-        Some(_) => settings_parts::state("on", "Idle"),
-        None => settings_parts::state(
+        Some(facts) if facts.running > 0 => ("run", format!("{} running", facts.running)),
+        Some(facts) if facts.waiting > 0 => ("wait", format!("{} waiting", facts.waiting)),
+        Some(_) => ("on", "Idle".into()),
+        None => (
             "on",
-            &listing::count(row.team.members.len(), "member", "members"),
+            listing::count(row.team.members.len(), "member", "members"),
         ),
     }
+}
+
+fn status(row: &Row) -> Markup {
+    let (kind, word) = state_of(row);
+    settings_parts::state(kind, &word)
 }
 
 fn team_row(row: &Row) -> Markup {
@@ -92,8 +91,8 @@ fn team_row(row: &Row) -> Markup {
             (listing::tile(hue(row), kind_icon(row)))
             div.val-what {
                 span {
-                    @if let Some(facts) = &row.agent {
-                        a.val-open href={ "/agents/" (facts.agent.id) } { (team.name) }
+                    @if row.agent.is_some() {
+                        a.val-open href={ "/settings/teams?team=" (team.user_id) } { (team.name) }
                     } @else {
                         button.val-open type="button" data-action="open-dialog" data-dialog=(window)
                             aria-controls=(window) { (team.name) }
@@ -117,7 +116,7 @@ fn team_row(row: &Row) -> Markup {
     }
 }
 
-fn team_card(id: &str, title: &str, about: &str, rows: &[&Row], none: &str) -> Markup {
+fn team_card(id: &str, title: &str, about: &str, rows: &[&Row], none: Markup) -> Markup {
     card(
         id,
         title,
@@ -127,7 +126,7 @@ fn team_card(id: &str, title: &str, about: &str, rows: &[&Row], none: &str) -> M
         html! {
             section {
                 @if rows.is_empty() {
-                    (quiet(listing::ICON_PEOPLE, html! { (none) }, html! {}))
+                    (none)
                 } @else {
                     ul.val-rows.set-teams {
                         @for row in rows { (team_row(row)) }
@@ -139,10 +138,9 @@ fn team_card(id: &str, title: &str, about: &str, rows: &[&Row], none: &str) -> M
 }
 
 fn new_dialog(data: &PageData) -> Markup {
-    let (name, description) = data
-        .typed
-        .as_ref()
-        .map_or(("", ""), |(n, d)| (n.as_str(), d.as_str()));
+    let (name, description, agent) = data.typed.as_ref().map_or(("", "", true), |typed| {
+        (typed.name.as_str(), typed.description.as_str(), typed.agent)
+    });
     let error = data
         .typed
         .is_some()
@@ -155,8 +153,19 @@ fn new_dialog(data: &PageData) -> Markup {
             form method="post" action="/settings/teams/new" data-busy="Making\u{2026}" {
                 input type="hidden" name="request_id" value=(data.request_id);
                 (listing::dialog_parts("new-team", "New team",
-                    "A team of people, who do its cards with their own AI agents.", html! {
+                    "Everything can be changed later.", html! {
                     section {
+                        fieldset.fieldset {
+                            legend { "Who is in it" }
+                            label.window-check {
+                                input.input type="radio" name="sort" value="agent" checked[agent];
+                                "An agent (Aurora starts its runs)"
+                            }
+                            label.window-check {
+                                input.input type="radio" name="sort" value="people" checked[!agent];
+                                "People (they work with their own agents)"
+                            }
+                        }
                         div.field {
                             label.label for="new-team-name" { "Name" }
                             input.input #new-team-name type="text" name="name" required maxlength="100"
@@ -170,10 +179,6 @@ fn new_dialog(data: &PageData) -> Markup {
                             textarea.textarea #new-team-description name="description" rows="2" {
                                 (description)
                             }
-                        }
-                        p.hint {
-                            "An agent team is made as an agent, on the "
-                            a href="/settings/agents" { "Agents tab" } "."
                         }
                     }
                     footer {
@@ -441,6 +446,133 @@ fn team_window(data: &PageData, row: &Row) -> Markup {
     }
 }
 
+/// The window of the agent team the address names.
+fn agent_window(data: &PageData) -> Markup {
+    let Some((open, section)) = data.open else {
+        return html! {};
+    };
+    let (Some(agent), Some(row)) = (
+        &data.agent,
+        data.rows.iter().find(|row| row.team.user_id == open),
+    ) else {
+        return html! {};
+    };
+    agent_team::window(&agent_team::Shown {
+        data: agent,
+        duty: row.team.duty,
+        hue: hue(row),
+        state: state_of(row).1,
+        section,
+        notice: data.notice,
+        error: data
+            .typed
+            .is_none()
+            .then_some(data.error.as_deref())
+            .flatten(),
+    })
+}
+
+fn housekeeping_row(hue: usize, icon: &str, name: Markup, command: &str, note: Markup) -> Markup {
+    html! {
+        li {
+            (listing::tile(hue, icon))
+            div.val-what {
+                span.val-name { (name) }
+                @if !command.is_empty() { span.val-command title=(command) { (command) } }
+            }
+            span.val-fact { (note) }
+        }
+    }
+}
+
+/// One kept working copy: what it holds, its size and, when nothing would be
+/// lost, the button that removes it.
+fn copy_row(copy: &crate::housekeeping::KeptCopy) -> Markup {
+    let holds = copy.holds.as_ref();
+    html! {
+        li {
+            (listing::tile(2, listing::ICON_BROOM))
+            div.val-what {
+                span.val-name { "Working copy of run " (copy.run) }
+                @let branch = copy.branch.as_deref().unwrap_or("no branch");
+                span.val-command title=(branch) { (branch) }
+                @if let Some(holds) = holds {
+                    span.meta { (holds.summary()) }
+                    @if !holds.files.is_empty() {
+                        details.val-more {
+                            summary { "Uncommitted files" }
+                            pre.val-output { (holds.files.join("\n")) }
+                        }
+                    }
+                }
+            }
+            span.val-fact {
+                (copy.state.as_str())
+                @if !copy.folder_exists { ", folder missing" }
+                @if let Some(bytes) = copy.size_bytes {
+                    ", " (crate::housekeeping::size_text(bytes))
+                }
+            }
+            @if holds.is_some_and(|h| h.removable) {
+                form.card-action method="post"
+                    action={ "/settings/teams/copies/" (copy.run) "/remove" }
+                    data-busy="Removing\u{2026}" {
+                    button.btn data-variant="outline" type="submit"
+                        aria-label={ "Remove the working copy of run " (copy.run) } { "Remove" }
+                }
+            }
+        }
+    }
+}
+
+/// Kept working copies and what start-up reconciliation leaves for the owner
+/// to decide; nothing when there is none.
+fn housekeeping_card(report: &crate::housekeeping::Report, notice: Option<&str>) -> Markup {
+    let copies = report.unknown_working_copies.len() + report.kept_working_copies.len();
+    let found = copies + report.leftover_processes.len();
+    if found == 0 {
+        return html! {};
+    }
+    card(
+        "housekeeping",
+        "Housekeeping",
+        Some(found),
+        "Working copies kept after runs, and what a crash left behind",
+        html! {},
+        html! {
+            section {
+                @if let Some(notice) = notice {
+                    div.alert data-variant="destructive" role="alert" { h2 { (notice) } }
+                }
+                ul.val-rows.set-notes {
+                    @for copy in &report.kept_working_copies {
+                        (copy_row(copy))
+                    }
+                    @for copy in &report.unknown_working_copies {
+                        (housekeeping_row(6, listing::ICON_FOLDERS,
+                            html! { "A " (copy.kind) " Aurora does not know" }, &copy.name,
+                            html! { "look inside before removing it" }))
+                    }
+                    @for left in &report.leftover_processes {
+                        (housekeeping_row(6, listing::ICON_TERMINAL,
+                            html! { "Process of run " (left.run) }, "", html! { (left.note) }))
+                    }
+                }
+                @if copies > 0 {
+                    details.val-more.set-more {
+                        summary { "Remove a working copy by hand" }
+                        pre.val-output {
+                            "git -C <repository> worktree remove <worktree folder>      # add --force for a dirty one\n"
+                            "git -C <repository> branch -D aurora/<KEY>-<n>-run<id>\n"
+                            "git -C <repository> worktree prune                          # if the folder was deleted by hand"
+                        }
+                    }
+                }
+            }
+        },
+    )
+}
+
 pub(super) fn page(data: &PageData) -> Markup {
     let of = |wanted: fn(&Row) -> bool| data.rows.iter().filter(|r| wanted(r)).collect::<Vec<_>>();
     let agents = of(|r| r.team.sort == TeamSort::Agent);
@@ -470,17 +602,21 @@ pub(super) fn page(data: &PageData) -> Markup {
             @if loose { (flash(data.notice, error)) }
             div.val-stack {
                 (team_card("agent-teams", "Agent teams", "Aurora starts their runs.", &agents,
-                    "No agent team yet. An agent added on the Agents tab is one."))
+                    agent_team::none_yet()))
                 (team_card("human-teams", "Human teams",
                     "Their members do the cards with their own AI agent. Aurora starts nothing.",
-                    &humans, "No human team yet."))
+                    &humans, quiet(listing::ICON_PEOPLE, html! { "No human team yet." }, html! {})))
                 (team_card("solo-teams", "One person",
                     "Every account has a team of one. They are made by themselves and can be renamed.",
-                    &solo, "No account has a team of its own."))
+                    &solo, quiet(listing::ICON_PEOPLE, html! { "No account has a team of its own." }, html! {})))
+            }
+            @if let Some(report) = &data.housekeeping {
+                (housekeeping_card(report, data.housekeeping_notice.as_deref()))
             }
             @for row in data.rows.iter().filter(|r| r.team.sort == TeamSort::Human) {
                 (team_window(data, row))
             }
+            (agent_window(data))
             @if data.owner { (new_dialog(data)) }
         },
     )

@@ -215,7 +215,7 @@ fn working(d: &Dashboard) -> Markup {
                     (quiet(listing::ICON_BOT, html! {
                         strong { "No agent is running right now." }
                         " Start a run from a card or an "
-                        a href="/settings/agents" { "agent's page" } "."
+                        a href="/settings/teams" { "agent team" } "."
                     }))
                 } @else {
                     ul.dash-runs {

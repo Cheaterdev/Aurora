@@ -354,8 +354,8 @@ pub(super) fn tab(page: &'static str, user: &User, tab: &str, panel: Markup) -> 
     )
 }
 
-/// A page under a tab that keeps its own title and heading: the agent and
-/// context pages under Agents.
+/// A page under a tab that keeps its own title and heading: the context pages
+/// under Teams.
 pub(super) fn tab_page(
     title: &str,
     page: &'static str,

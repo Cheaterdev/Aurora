@@ -4682,7 +4682,7 @@ accounts for; `name` is relative to the data folder (`worktrees/<name>`), `kind`
 `folder` or `file`. `kept_working_copies` are the runs whose working copy is
 `created` or `kept`, with whether `worktrees/<run id>` exists. Nothing is
 deleted, killed or restarted by this endpoint; the same lists are shown in the
-"Housekeeping" panel of the Agents page (owner only).
+"Housekeeping" panel of Settings > Teams (owner only).
 
 ### `POST /api/v1/admin/housekeeping/copies/{run}/remove`
 

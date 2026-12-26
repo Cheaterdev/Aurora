@@ -208,10 +208,6 @@ fn connect_texts(address: &str, secret: &str) -> (String, String, String) {
     (command, json, write)
 }
 
-/// Placeholders the agents page fills in with the key its script receives.
-pub(super) const KEY_PLACEHOLDER: &str = "AURORA-NEW-KEY";
-pub(super) const ADDRESS_PLACEHOLDER: &str = "AURORA-ADDRESS";
-
 fn connect_tab(n: usize, label: &str, selected: bool) -> Markup {
     html! {
         button type="button" role="tab" id={ "connect-tab-" (n) } aria-controls={ "connect-panel-" (n) }
@@ -220,8 +216,8 @@ fn connect_tab(n: usize, label: &str, selected: bool) -> Markup {
 }
 
 /// The dialog that shows a new secret once, with what to paste into a client.
-/// `open` shows it as the page loads; the agents page opens it from its script.
-pub(super) fn key_dialog(fresh: &Fresh, open: bool) -> Markup {
+/// `open` shows it as the page loads.
+fn key_dialog(fresh: &Fresh, open: bool) -> Markup {
     let (command, json, write) = connect_texts(&fresh.address, &fresh.secret);
     let panel = |n: usize, id: &str, text: &str, hint: Option<&str>| {
         html! {

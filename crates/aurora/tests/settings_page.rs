@@ -9,12 +9,11 @@ use aurora_store::{OpenOptions, Store, auth, now_millis};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-const TABS: [(&str, &str); 10] = [
+const TABS: [(&str, &str); 9] = [
     ("network", "Network"),
     ("access", "Access"),
     ("users", "Users"),
     ("keys", "API keys"),
-    ("agents", "Agents"),
     ("teams", "Teams"),
     ("workers", "Workers"),
     ("artifacts", "Artifacts"),
@@ -458,15 +457,17 @@ async fn a_member_sees_only_the_keys_and_appearance_tabs() {
     assert!(!keys.body.contains("href=\"/settings/workers\""));
 }
 
-/// Agents and Workers moved into Settings: the old page addresses lead to the
-/// tabs, the pages under Agents open inside Settings, a member is shown no
-/// link that would be refused, and the worker program's addresses still answer.
+/// Agents are teams and Workers moved into Settings: the old page addresses
+/// lead to the tabs, an agent's contexts open inside Settings, a member is
+/// shown no link that would be refused, and the worker program's addresses
+/// still answer.
 #[tokio::test]
-async fn agents_and_workers_are_tabs_and_their_old_addresses_lead_there() {
+async fn teams_and_workers_are_tabs_and_their_old_addresses_lead_there() {
     let server = Server::start().await;
     let owner = server.owner.clone();
     for (old, new) in [
-        ("/agents", "/settings/agents"),
+        ("/agents", "/settings/teams"),
+        ("/settings/agents", "/settings/teams"),
         ("/workers", "/settings/workers"),
         ("/workers?done=saved", "/settings/workers?done=saved"),
         ("/workers?done=elsewhere", "/settings/workers"),
@@ -478,7 +479,7 @@ async fn agents_and_workers_are_tabs_and_their_old_addresses_lead_there() {
     }
 
     // The sidebar no longer lists them; Settings is current on both tabs.
-    for tab in ["agents", "workers"] {
+    for tab in ["teams", "workers"] {
         let page = server.get(&format!("/settings/{tab}"), &owner).await;
         assert_eq!(page.status, 200, "{tab}: {}", page.body);
         let rail = page.body.split_once("aria-label=\"Main\"").unwrap().1;
@@ -491,9 +492,9 @@ async fn agents_and_workers_are_tabs_and_their_old_addresses_lead_there() {
     assert!(workers.body.contains("action=\"/workers/pairing-codes\""));
     assert!(workers.body.contains("data-dialog=\"add-worker\""));
 
-    // An agent's page and its contexts keep their addresses, inside Settings
-    // with the Agents tab marked.
-    let id = server
+    // An agent's old page leads to its team; its contexts keep their address,
+    // inside Settings with the Teams tab marked.
+    let (id, user) = server
         .store
         .write(move |tx| {
             let new = aurora_store::agents::NewAgent {
@@ -501,30 +502,40 @@ async fn agents_and_workers_are_tabs_and_their_old_addresses_lead_there() {
                 command: "claude".into(),
                 ..Default::default()
             };
-            Ok(aurora_store::agents::create_agent(tx, now_millis(), &OWNER, new)?.id)
+            let made = aurora_store::agents::create_agent(tx, now_millis(), &OWNER, new)?;
+            Ok((made.id, made.user_id))
         })
         .await
         .unwrap();
-    for path in [format!("/agents/{id}"), format!("/agents/{id}/contexts")] {
+    let old = server.get(&format!("/agents/{id}"), &owner).await;
+    assert_eq!(old.status, 303, "{}", old.body);
+    let team = format!("/settings/teams?team={user}");
+    let location = format!("location: {team}");
+    assert!(
+        old.head.lines().any(|line| line == location),
+        "{}",
+        old.head
+    );
+    for path in [team.clone(), format!("/agents/{id}/contexts")] {
         let page = server.get(&path, &owner).await;
         assert_eq!(page.status, 200, "{path}: {}", page.body);
         assert!(
             page.body
-                .contains("href=\"/settings/agents\" aria-current=\"page\">Agents</a>"),
+                .contains("href=\"/settings/teams\" aria-current=\"page\">Teams</a>"),
             "{path}"
         );
         assert!(page.body.contains("id=\"settings-tab-heading\""), "{path}");
         assert!(!page.body.contains("href=\"/agents\""), "{path}");
     }
 
-    // A member opens Agents and is never offered Workers, which stays the owner's.
+    // A member opens Teams and is never offered Workers, which stays the owner's.
     let member = server.member().await;
-    let agents = server.get("/settings/agents", &member).await;
-    assert_eq!(agents.status, 200, "{}", agents.body);
-    assert!(!agents.body.contains("href=\"/settings/workers\""));
-    assert!(!agents.body.contains("href=\"/settings/network\""));
+    let teams = server.get("/settings/teams", &member).await;
+    assert_eq!(teams.status, 200, "{}", teams.body);
+    assert!(!teams.body.contains("href=\"/settings/workers\""));
+    assert!(!teams.body.contains("href=\"/settings/network\""));
     assert_eq!(server.get("/settings/workers", &member).await.status, 403);
-    let detail = server.get(&format!("/agents/{id}"), &member).await;
+    let detail = server.get(&team, &member).await;
     assert_eq!(detail.status, 200, "{}", detail.body);
     assert!(!detail.body.contains("href=\"/settings/workers\""));
 

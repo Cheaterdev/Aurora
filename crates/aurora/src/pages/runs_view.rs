@@ -424,7 +424,7 @@ pub fn fragment(data: &RunListData) -> Markup {
                         h2 { "No runs yet." }
                         p {
                             "Start one from a card or an "
-                            a href="/settings/agents" { "agent's page" }
+                            a href="/settings/teams" { "agent team" }
                             ". Runs show up here as they start."
                         }
                     }

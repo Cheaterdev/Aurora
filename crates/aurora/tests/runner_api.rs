@@ -1083,7 +1083,7 @@ async fn the_run_pages_show_the_run_escaped_and_with_a_cancel_button_while_it_is
             Some(json!({"title": "<script>alert(1)</script> & more"})),
         )
         .await;
-    let (agent, user, _) = server.agent(&fake_agent(), &[]).await;
+    let (_, user, _) = server.agent(&fake_agent(), &[]).await;
     server.assign(2, user).await;
     let run = server.wait_run(None, true).await;
     let id = run["id"].as_i64().unwrap();
@@ -1135,7 +1135,7 @@ async fn the_run_pages_show_the_run_escaped_and_with_a_cancel_button_while_it_is
     assert_eq!(server.page(&format!("/p/BB/runs/{id}")).await.status, 404);
     assert_eq!(server.page("/p/AA/runs/9999").await.status, 404);
 
-    let agent_page = server.page(&format!("/agents/{agent}")).await;
+    let agent_page = server.page(&format!("/settings/teams?team={user}")).await;
     assert!(agent_page.body.contains("data-form=\"start-run\""));
     assert!(agent_page.body.contains("Run on a card now"));
     assert!(agent_page.body.contains("data-action=\"preview-run\""));
