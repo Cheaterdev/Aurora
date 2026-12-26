@@ -677,6 +677,12 @@ pub fn record_use(
     if newer_run_owns(&current, run_id) {
         return Ok(current);
     }
+    // What a review leaves behind is not kept: the saved session stays the
+    // one that did the work, for when the card is sent back.
+    let session_ref = match session_ref {
+        Some(_) if is_review(tx, run_id)? => None,
+        other => other,
+    };
     tx.execute(
         "UPDATE agent_context
          SET last_used = ?1, last_run_id = ?2, session_ref = COALESCE(?3, session_ref)
@@ -714,7 +720,8 @@ pub fn mark_instructions_sent(
 ) -> Result<(), StoreError> {
     let current = context_config(tx, id)?;
     check_run_of(tx, &current, run_id)?;
-    if newer_run_owns(&current, run_id) {
+    // A review's session is not kept, so the saved one was not told.
+    if newer_run_owns(&current, run_id) || is_review(tx, run_id)? {
         return Ok(());
     }
     tx.execute(
@@ -1319,4 +1326,72 @@ pub fn plan_start(context: &Context) -> StartPlan {
         }
     }
     plan
+}
+
+/// [`plan_start`] for the run `run_id`: a review never continues the saved
+/// session, so it does not judge work from inside the session that did it.
+pub fn plan_run(
+    conn: &Connection,
+    context: &Context,
+    run_id: i64,
+) -> Result<StartPlan, StoreError> {
+    if !is_review(conn, run_id)? {
+        return Ok(plan_start(context));
+    }
+    let mut fresh = context.clone();
+    fresh.has_session = false;
+    let mut plan = plan_start(&fresh);
+    if context.has_session {
+        let why = "this run is a review, so it started a fresh session";
+        plan.note = Some(match plan.note {
+            Some(held) => format!("{why}; {held}"),
+            None => why.to_string(),
+        });
+    }
+    Ok(plan)
+}
+
+/// Whether the run acts as a review: asked for by a review request, or a
+/// workflow step that calls itself a review or a validation (by its node's key
+/// or role, by the block's key when it has no node, or by how its message
+/// begins). The restart of a review is one too.
+fn is_review(conn: &Connection, run_id: i64) -> Result<bool, StoreError> {
+    let mut id = run_id;
+    // A restart carries neither the trigger nor the workflow step over.
+    while let Some(original) = conn
+        .query_row("SELECT restart_of FROM run WHERE id = ?1", [id], |row| {
+            row.get::<_, Option<i64>>(0)
+        })
+        .optional()?
+        .flatten()
+        .filter(|original| *original < id)
+    {
+        id = original;
+    }
+    let found: Option<(bool, String, String)> = conn
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM event e WHERE e.id = r.trigger_event_id
+                               AND e.kind IN ('review.opened', 'review.reviewer_requested')),
+                    CASE WHEN COALESCE(r.workflow_node, '') <> ''
+                         THEN r.workflow_node || ' ' || COALESCE(
+                              (SELECT json_extract(n.body_json, '$.role') FROM workflow_node n
+                               WHERE n.workflow_id = r.workflow_id
+                                 AND n.node_key = r.workflow_node), '')
+                         ELSE COALESCE(r.workflow_link, '') END,
+                    COALESCE(r.workflow_message, '')
+             FROM run r WHERE r.id = ?1",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    let Some((requested, names, message)) = found else {
+        return Ok(false);
+    };
+    let says_review = |text: &str| {
+        let text = text.to_lowercase();
+        text.contains("review") || text.contains("validat")
+    };
+    Ok(requested
+        || says_review(&names)
+        || message.split_whitespace().next().is_some_and(says_review))
 }

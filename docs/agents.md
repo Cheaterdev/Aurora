@@ -713,6 +713,14 @@ are **not sent** until a person approves that version with
 `POST /api/v1/contexts/{id}/approve-instructions`. So an agent cannot give a
 later run of itself orders without a person seeing them.
 
+**Reviews.** A review never continues the saved session, and its own session is
+not kept, so a card sent back resumes the session that did the work. A run is a
+review when a review request started it, when its workflow node's key or role
+(for a block without a node: the block's key) contains `review` or `validat`,
+or when the first word of its message does; a restart of a review is one too. A
+review asked for in any other way (a mention, a run started by hand) is not
+recognised.
+
 **Resume that fails.** If the program reports that the saved session is gone,
 the run starts again once without a session; the context's `restarts` count goes
 up, the run's `context_note` says so and the card gets one comment. A crash keeps

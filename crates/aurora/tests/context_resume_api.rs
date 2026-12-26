@@ -49,6 +49,7 @@ struct Server {
     _dir: tempfile::TempDir,
     stop: Option<oneshot::Sender<()>>,
     done: Option<tokio::task::JoinHandle<anyhow::Result<()>>>,
+    engine: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl Drop for Server {
@@ -73,6 +74,11 @@ impl Server {
     }
 
     async fn boot_with(options: RunnerOptions) -> Server {
+        Server::boot_as(options, false).await
+    }
+
+    /// `engine`: workflows act, as in the real server.
+    async fn boot_as(options: RunnerOptions, engine: bool) -> Server {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("test.db");
         let store = Store::open(&db).unwrap();
@@ -82,6 +88,13 @@ impl Server {
         let config = RunnerConfig::for_server(&store, addr, options);
         let data = config.data_dir.clone();
         let runner = aurora::Runner::start(store.clone(), config).await.unwrap();
+        let engine = if engine {
+            let settings = Default::default();
+            let spawned = aurora::workflow_engine::spawn(store.clone(), runner.clone(), settings);
+            Some(spawned.await.unwrap())
+        } else {
+            None
+        };
         let (stop, stopped) = oneshot::channel::<()>();
         let done = tokio::spawn(aurora::serve_with(
             listener,
@@ -101,6 +114,7 @@ impl Server {
             _dir: dir,
             stop: Some(stop),
             done: Some(done),
+            engine,
         };
         server
             .owner(
@@ -129,6 +143,10 @@ impl Server {
     }
 
     async fn shutdown(&mut self) {
+        if let Some(engine) = self.engine.take() {
+            engine.abort();
+            let _ = engine.await;
+        }
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
         }
@@ -1007,4 +1025,92 @@ mod crash {
             1,
         );
     }
+}
+
+// ---- a review ----
+
+#[tokio::test]
+async fn a_review_after_a_build_has_its_own_session_and_sent_back_resumes_the_builds() {
+    let mut server = Server::boot_as(options(), true).await;
+    let (agent, _) = server.agent("bot", &[], json!({})).await;
+    let context = server.context(agent, "backend", None).await;
+    let columns = server.owner("GET", "/projects/AA/columns", None).await;
+    let column = |state: &str| {
+        columns
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["state_type"] == state)
+            .map(id_of)
+            .unwrap()
+    };
+    let block = |key: &str, state: &str, message: &str| {
+        json!({"key": key, "on": "issue.moved", "settle_seconds": 0,
+               "condition": {"field": "to_state_type", "op": "eq", "value": state},
+               "action": {"kind": "start_agent", "agent": "bot", "context": "backend",
+                          "message": message}})
+    };
+    server
+        .owner(
+            "POST",
+            "/projects/AA/workflows",
+            Some(json!({"definition": {
+                "name": "loop",
+                "budget": {"max_runs_per_day": 10},
+                "links": [
+                    block("build", "unstarted", "Build it."),
+                    block("review", "started", "Review it."),
+                ],
+            }})),
+        )
+        .await;
+    // Out of the column the build is started from, before anything listens.
+    server
+        .owner(
+            "POST",
+            "/projects/AA/issues/1/move",
+            Some(json!({"column_id": column("completed")})),
+        )
+        .await;
+    server
+        .owner("POST", "/projects/AA/workflows/loop/enable", None)
+        .await;
+
+    let mut runs = Vec::new();
+    for (n, state) in ["unstarted", "started", "unstarted"].iter().enumerate() {
+        server
+            .owner(
+                "POST",
+                "/projects/AA/issues/1/move",
+                Some(json!({"column_id": column(state)})),
+            )
+            .await;
+        let started = Instant::now();
+        while server.sql::<i64>("SELECT COUNT(*) FROM run WHERE status = 'succeeded'") <= n as i64 {
+            assert!(started.elapsed() < Duration::from_secs(30), "run {n}");
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        runs.push(
+            server
+                .run(server.sql::<i64>("SELECT MAX(id) FROM run"))
+                .await,
+        );
+        if n == 1 {
+            assert_eq!(
+                server.get_context(context).await["session_ref"],
+                session_of(id_of(&runs[0])).as_str(),
+                "the review's session is not saved"
+            );
+        }
+    }
+    let build = session_of(id_of(&runs[0]));
+    let review = &runs[1];
+    assert_eq!(review["context_resumed"], false, "{review}");
+    let tail = text(review, "output_tail");
+    assert!(!tail.contains("--resume"), "{tail}");
+    assert!(tail.contains(&session_of(id_of(review))), "{tail}");
+    assert_eq!(runs[2]["context_resumed"], true);
+    let tail = text(&runs[2], "output_tail");
+    assert!(tail.contains(&format!("--resume|{build}")), "{tail}");
+    server.shutdown().await;
 }

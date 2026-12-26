@@ -3497,6 +3497,8 @@ agent's key); anything shaped like an API key in it is stored as
   session the program reports. The reference is saved on the context when the
   agent first reports it, not only at the end, and again when the run ends. A
   program without a provider runs without resuming.
+- **A review starts fresh** and its session is not saved (see
+  [agents.md](agents.md), "Reviews").
 - **One run at a time per context.** A second run for a context that has a run
   starting or running is `queued`; `GET /queue` shows `waiting_on: "context"`
   and `reason: "context busy"`, and it starts when the first one ends.

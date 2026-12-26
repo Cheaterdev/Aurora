@@ -515,3 +515,67 @@ async fn migration_adds_the_resume_columns_to_a_populated_version_twenty_four_da
     assert!(!by_agent.instructions_approved, "an agent wrote it");
     store.close().await;
 }
+
+#[tokio::test]
+async fn a_review_neither_resumes_the_saved_session_nor_replaces_it() {
+    let w = world().await;
+    let (agent, _) = w.builder;
+    let ctx = make(&w, agent, "UI").await.id;
+    let built = start_run(&w, agent, 1, Some(ctx)).await.run.id;
+    w.store
+        .write(move |tx| contexts::record_use(tx, 20, ctx, built, Some("built")))
+        .await
+        .unwrap();
+    end_run(&w, built).await;
+
+    // What makes each a review: a block's key, its message, being a restart
+    // of a review, and being asked for by a review request.
+    for mark in [
+        "workflow_link = 'review'",
+        "workflow_link = 'link', workflow_message = 'Review the result'",
+        "restart_of = (SELECT MAX(id) FROM run r WHERE r.id < run.id)",
+        "trigger_event_id = (SELECT MAX(id) FROM event WHERE kind = 'review.opened')",
+    ] {
+        let review = start_run(&w, agent, 1, Some(ctx)).await.run.id;
+        w.store
+            .write(move |tx| {
+                if mark.starts_with("trigger") {
+                    tx.execute(
+                        "INSERT INTO event (time, entity_kind, entity_id, kind, payload_json)
+                         VALUES (25, 'review', 1, 'review.opened', '{}')",
+                        [],
+                    )?;
+                }
+                tx.execute(&format!("UPDATE run SET {mark} WHERE id = ?1"), [review])?;
+                let context = contexts::context_config(tx, ctx)?;
+                let plan = contexts::plan_run(tx, &context, review)?;
+                assert!(!plan.resume, "{mark}");
+                assert!(plan.note.is_some_and(|n| n.contains("fresh session")));
+                contexts::record_use(tx, 30, ctx, review, Some("reviewed"))?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        end_run(&w, review).await;
+    }
+
+    // Sent back: the build's own session, also when its message names a review.
+    let back = start_run(&w, agent, 1, Some(ctx)).await.run.id;
+    let resumed = w
+        .store
+        .write(move |tx| {
+            tx.execute(
+                "UPDATE run SET workflow_link = 'build',
+                        workflow_message = 'Build it and leave it for review' WHERE id = ?1",
+                [back],
+            )?;
+            let context = contexts::context_config(tx, ctx)?;
+            Ok((
+                contexts::plan_run(tx, &context, back)?.resume,
+                context.session_ref,
+            ))
+        })
+        .await
+        .unwrap();
+    assert_eq!(resumed, (true, Some("built".to_string())));
+}

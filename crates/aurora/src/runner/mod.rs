@@ -727,7 +727,7 @@ fn settle_context_state(tx: &Transaction<'_>, now: i64, run_id: i64) -> Result<(
     let Some(context) = detail.run.context_id else {
         return Ok(());
     };
-    let plan = contexts::plan_start(&contexts::context_config(tx, context)?);
+    let plan = contexts::plan_run(tx, &contexts::context_config(tx, context)?, run_id)?;
     if detail.run.project_context_id.is_some() {
         if let Some((instructions, revision)) = &plan.instructions {
             let layer = prompt::render_context_layer(&prompt::ContextLayer {
@@ -767,7 +767,7 @@ pub(crate) fn render_first_message(
     let context = match created.run.context_id {
         Some(context_id) => {
             let context = contexts::context_config(tx, context_id)?;
-            let plan = contexts::plan_start(&context);
+            let plan = contexts::plan_run(tx, &context, id)?;
             Some((context, plan))
         }
         None => None,
