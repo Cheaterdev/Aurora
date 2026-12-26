@@ -5,7 +5,7 @@ use aurora_store::agents::NewAgent;
 use aurora_store::auth::Principal;
 use aurora_store::rusqlite::{Connection, Transaction};
 use aurora_store::teams::{self, Duty, Named, NewHumanTeam, Team, TeamPatch};
-use aurora_store::{Rejection, Store, StoreError, now_millis};
+use aurora_store::{Rejection, Store, StoreError, now_millis, team_base};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -182,6 +182,50 @@ pub(crate) async fn create_team(
 ) -> ApiResult<Response> {
     idem::json(&store, StatusCode::CREATED, move |tx| {
         save(tx, now_millis(), &principal, None, body)
+    })
+    .await
+}
+
+/// The base to approve.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Approval {
+    id: i64,
+}
+
+pub(crate) async fn get_base(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path((project, team)): Path<(String, String)>,
+) -> ApiResult<Response> {
+    let team = named(team);
+    let found = store
+        .read(move |c| team_base::get(c, &actor, &project, &team))
+        .await?;
+    Ok(Json(found).into_response())
+}
+
+pub(crate) async fn approve_base(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path((project, team)): Path<(String, String)>,
+    ApiJson(body): ApiJson<Approval>,
+) -> ApiResult<Response> {
+    let team = named(team);
+    idem::json(&store, StatusCode::OK, move |tx| {
+        team_base::approve(tx, now_millis(), &actor, &project, &team, body.id)
+    })
+    .await
+}
+
+pub(crate) async fn drop_base(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path((project, team, id)): Path<(String, String, i64)>,
+) -> ApiResult<Response> {
+    let team = named(team);
+    idem::json(&store, StatusCode::OK, move |tx| {
+        team_base::drop_base(tx, now_millis(), &actor, &project, &team, id)
     })
     .await
 }

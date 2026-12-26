@@ -522,6 +522,9 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | POST | `/teams` | Owner | - |
 | GET | `/teams/{team}` | Any | - |
 | PATCH | `/teams/{team}` | Owner | - |
+| GET | `/projects/{key}/teams/{team}/base` | Person | - |
+| POST | `/projects/{key}/teams/{team}/base/approve` | Person | - |
+| DELETE | `/projects/{key}/teams/{team}/base/{id}` | Person | - |
 
 ### Agents, templates and contexts
 
@@ -3172,6 +3175,28 @@ replace the whole list. An agent team keeps its name and has no members (its
 engine settings are changed with `PATCH /api/v1/agents/{id}`). A person's own
 team keeps that person as its only member. A human team is switched on and off,
 and deleted, under Settings > Teams.
+
+### `GET /api/v1/projects/{key}/teams/{team}/base`
+
+The base of an agent team in a project: `{project, team, in_use, waiting}`. Each
+slot is `null` or `{id, map, commit, standing_mark, tokens, computer, folder,
+made_by, made_at, approved_by, approved_at, unusable}`. `waiting` is a newer
+base no person has approved yet; `in_use` stays until one is. `unusable` says
+why a base cannot be used (the team's program, arguments, model, effort or fixed
+folder changed since it was made), else `null`. The agent program's session id
+is never returned. One base per team and project, whatever areas the team owns;
+a team of people has none (`422`). Nothing builds a base yet.
+
+### `POST /api/v1/projects/{key}/teams/{team}/base/approve`
+
+`{"id"}`: takes that waiting base into use, replacing the one there. Approving
+the one already in use changes nothing. `409` when `id` is neither or the base
+is unusable.
+
+### `DELETE /api/v1/projects/{key}/teams/{team}/base/{id}`
+
+Drops that base, in use or waiting; one already gone changes nothing. Approve and
+drop answer with the same object as the `GET`.
 
 ## Agents
 

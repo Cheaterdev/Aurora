@@ -78,6 +78,7 @@ mod search_api;
 mod secure_defaults;
 mod settings_page;
 mod soak;
+mod team_base_api;
 mod teams_api;
 mod teams_page;
 mod test_definitions_api;

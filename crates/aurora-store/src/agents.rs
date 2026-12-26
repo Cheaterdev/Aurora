@@ -1057,6 +1057,7 @@ pub fn delete_agent(
         "DELETE FROM project_context_agent WHERE agent_id = ?1",
         [id],
     )?;
+    crate::team_base::forget(tx, now, actor, agent.user_id)?;
     tx.execute("DELETE FROM agent WHERE id = ?1", [id])?;
     emit_as(
         tx,

@@ -1,0 +1,491 @@
+//! The **base** of an agent team in a project: one prepared session of the agent
+//! program and the map of what the team owns, which later runs may start from.
+//! One per team and project, covering every area the team owns there; a team
+//! without an area can have one too, a team of people cannot.
+//!
+//! There are two slots: the base **in use** (a person approved it) and a newer
+//! one **waiting** for approval. Only [`approve`] moves a base into use, since
+//! the map is instructions an agent wrote. Everything here is for people.
+//!
+//! The session id is opaque: it is never serialized and never put in an event.
+//!
+//! A base belongs to the engine it was made with. [`Engine`] is taken when the
+//! build starts; a later change of it makes the base unusable, which reading it
+//! says.
+//!
+//! # Events
+//!
+//! Entity kind `team`, the team's user id as entity id, in the project:
+//!
+//! * `team.base_stored` `{base, commit, tokens, replaced}`
+//! * `team.base_approved` `{base, replaced}`
+//! * `team.base_dropped` `{base, slot}`
+
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+
+use crate::StoreError;
+use crate::agents;
+use crate::auth::{Principal, Role};
+use crate::projects::{self, Rejection, conflict, emit_as, invalid};
+use crate::teams::{self, Brief, Member, Named};
+
+pub const MAX_SESSION_REF_CHARS: usize = 1000;
+pub const MAX_MAP_CHARS: usize = 200_000;
+/// For the commit, the mark, the computer and the folder.
+const MAX_FACT_CHARS: usize = 1000;
+
+/// Marks of what a team's runs are started with, one per part.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Engine {
+    program: String,
+    arguments: String,
+    model: String,
+    effort: String,
+    folder: String,
+}
+
+impl Engine {
+    fn changed_since(&self, made: &Engine) -> Vec<&'static str> {
+        [
+            ("program", &self.program, &made.program),
+            ("arguments", &self.arguments, &made.arguments),
+            ("model", &self.model, &made.model),
+            ("effort", &self.effort, &made.effort),
+            ("folder", &self.folder, &made.folder),
+        ]
+        .into_iter()
+        .filter(|(_, now, then)| now != then)
+        .map(|(part, ..)| part)
+        .collect()
+    }
+}
+
+/// A base as its builder hands it over.
+#[derive(Debug, Clone)]
+pub struct NewBase {
+    /// The agent program's session id.
+    pub session_ref: String,
+    pub map: String,
+    /// `None` outside a repository.
+    pub commit: Option<String>,
+    /// The mark of the standing part it was told.
+    pub standing_mark: String,
+    pub tokens: i64,
+    pub computer: String,
+    pub folder: String,
+    /// [`engine`] as it was when the build started.
+    pub engine: Engine,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Base {
+    pub id: i64,
+    #[serde(skip)]
+    pub session_ref: String,
+    pub map: String,
+    pub commit: Option<String>,
+    pub standing_mark: String,
+    pub tokens: i64,
+    pub computer: String,
+    pub folder: String,
+    pub made_by: Member,
+    pub made_at: i64,
+    pub approved_by: Option<Member>,
+    pub approved_at: Option<i64>,
+    /// Why it cannot be used; `None` when it can.
+    pub unusable: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Bases {
+    /// Project key.
+    pub project: String,
+    pub team: Brief,
+    pub in_use: Option<Base>,
+    pub waiting: Option<Base>,
+}
+
+/// The agent team and project a call is about.
+struct Target {
+    team: Brief,
+    agent_id: i64,
+    project_id: i64,
+    project: String,
+}
+
+fn require_person(actor: &Principal) -> Result<(), StoreError> {
+    if actor.role == Role::Agent {
+        return Err(Rejection::Forbidden(
+            "a team's base is read, approved and dropped by people".into(),
+        )
+        .into());
+    }
+    Ok(())
+}
+
+fn target(conn: &Connection, project: &str, team: &Named) -> Result<Target, StoreError> {
+    let project = projects::get_project(conn, project)?;
+    let user_id = teams::find(conn, team)?;
+    let agent_id: Option<i64> = conn
+        .query_row(
+            "SELECT id FROM agent WHERE user_id = ?1",
+            [user_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let (Some(agent_id), Some(team)) = (agent_id, teams::brief(conn, user_id)?) else {
+        return Err(invalid("a team of people has no base"));
+    };
+    Ok(Target {
+        team,
+        agent_id,
+        project_id: project.id,
+        project: project.key,
+    })
+}
+
+fn mark_of(value: &impl Serialize) -> String {
+    format!("{:x}", Sha256::digest(json!(value).to_string().as_bytes()))
+}
+
+fn engine_of(conn: &Connection, target: &Target) -> Result<Engine, StoreError> {
+    let agent = agents::agent_config(conn, target.agent_id)?;
+    let Some(private) = agent.private else {
+        return Err(StoreError::Panicked);
+    };
+    // The team's own model and effort sit on its links to its areas.
+    let overrides = |column: &str| -> Result<Vec<String>, StoreError> {
+        Ok(conn
+            .prepare(&format!(
+                "SELECT DISTINCT l.{column} FROM project_context_agent l
+                 JOIN project_context c ON c.id = l.context_id
+                 WHERE l.agent_id = ?1 AND c.project_id = ?2 AND c.team_user_id = ?3
+                   AND c.archived = 0 AND l.active = 1 AND l.{column} IS NOT NULL
+                 ORDER BY 1"
+            ))?
+            .query_map(
+                params![target.agent_id, target.project_id, target.team.user_id],
+                |row| row.get(0),
+            )?
+            .collect::<Result<_, _>>()?)
+    };
+    let worker_tool = (agent.placement == "worker").then_some(agent.tool);
+    Ok(Engine {
+        program: mark_of(&(&private.command, worker_tool)),
+        arguments: mark_of(&private.args),
+        model: mark_of(&(&private.model, overrides("model")?)),
+        effort: mark_of(&overrides("effort")?),
+        folder: mark_of(&private.work_dir),
+    })
+}
+
+/// What the team's runs in the project are started with now.
+pub fn engine(conn: &Connection, project: &str, team: &Named) -> Result<Engine, StoreError> {
+    engine_of(conn, &target(conn, project, team)?)
+}
+
+const SELECT: &str = "SELECT b.id, b.session_ref, b.map, b.commit_id, b.standing_mark, b.tokens,
+        b.computer, b.folder, m.id, m.name, b.made_at, a.id, a.name, b.approved_at, b.engine
+     FROM team_base b
+     JOIN user m ON m.id = b.made_by
+     LEFT JOIN user a ON a.id = b.approved_by
+     WHERE b.team_user_id = ?1 AND b.project_id = ?2 AND b.slot = ?3";
+
+fn base_row(row: &Row<'_>) -> rusqlite::Result<(Base, String)> {
+    let approved_by = match row.get::<_, Option<i64>>(11)? {
+        Some(user_id) => Some(Member {
+            user_id,
+            name: row.get(12)?,
+        }),
+        None => None,
+    };
+    let base = Base {
+        id: row.get(0)?,
+        session_ref: row.get(1)?,
+        map: row.get(2)?,
+        commit: row.get(3)?,
+        standing_mark: row.get(4)?,
+        tokens: row.get(5)?,
+        computer: row.get(6)?,
+        folder: row.get(7)?,
+        made_by: Member {
+            user_id: row.get(8)?,
+            name: row.get(9)?,
+        },
+        made_at: row.get(10)?,
+        approved_by,
+        approved_at: row.get(13)?,
+        unusable: None,
+    };
+    Ok((base, row.get(14)?))
+}
+
+fn slot(
+    conn: &Connection,
+    target: &Target,
+    now: &Engine,
+    slot: &str,
+) -> Result<Option<Base>, StoreError> {
+    let found = conn
+        .query_row(
+            SELECT,
+            params![target.team.user_id, target.project_id, slot],
+            base_row,
+        )
+        .optional()?;
+    let Some((mut base, made)) = found else {
+        return Ok(None);
+    };
+    let changed = match serde_json::from_str::<Engine>(&made) {
+        Ok(made) => now.changed_since(&made),
+        Err(_) => vec!["record"],
+    };
+    if !changed.is_empty() {
+        base.unusable = Some(format!(
+            "the team's engine changed since this base was made ({}); build a new one",
+            changed.join(", ")
+        ));
+    }
+    Ok(Some(base))
+}
+
+fn read(conn: &Connection, target: &Target) -> Result<Bases, StoreError> {
+    let engine = engine_of(conn, target)?;
+    Ok(Bases {
+        project: target.project.clone(),
+        team: target.team.clone(),
+        in_use: slot(conn, target, &engine, "in_use")?,
+        waiting: slot(conn, target, &engine, "waiting")?,
+    })
+}
+
+pub fn get(
+    conn: &Connection,
+    actor: &Principal,
+    project: &str,
+    team: &Named,
+) -> Result<Bases, StoreError> {
+    require_person(actor)?;
+    read(conn, &target(conn, project, team)?)
+}
+
+fn fact(name: &str, text: &str, max: usize) -> Result<(), StoreError> {
+    if text.trim().is_empty() || text.chars().count() > max || text.contains('\0') {
+        return Err(invalid(format!("{name} must be 1 to {max} characters")));
+    }
+    Ok(())
+}
+
+fn emit(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    target: &Target,
+    kind: &str,
+    payload: serde_json::Value,
+) -> Result<(), StoreError> {
+    emit_as(
+        tx,
+        now,
+        Some(actor.user_id),
+        Some(target.project_id),
+        "team",
+        target.team.user_id,
+        kind,
+        &payload,
+    )
+}
+
+/// Puts a newly built base in the waiting slot, over an earlier one there. The
+/// one in use stays. Storing what either slot already holds changes nothing.
+pub fn store(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project: &str,
+    team: &Named,
+    new: NewBase,
+) -> Result<Bases, StoreError> {
+    require_person(actor)?;
+    let target = target(tx, project, team)?;
+    let allowed: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM agent_project WHERE agent_id = ?1 AND project_id = ?2)",
+        [target.agent_id, target.project_id],
+        |row| row.get(0),
+    )?;
+    if !allowed {
+        return Err(invalid("the team may not work in this project"));
+    }
+    fact("session id", &new.session_ref, MAX_SESSION_REF_CHARS)?;
+    fact("map", &new.map, MAX_MAP_CHARS)?;
+    if let Some(commit) = &new.commit {
+        fact("commit", commit, MAX_FACT_CHARS)?;
+    }
+    fact("standing mark", &new.standing_mark, MAX_FACT_CHARS)?;
+    fact("computer", &new.computer, MAX_FACT_CHARS)?;
+    fact("folder", &new.folder, MAX_FACT_CHARS)?;
+    if new.tokens < 0 {
+        return Err(invalid("tokens cannot be negative"));
+    }
+
+    let before = read(tx, &target)?;
+    let held = [&before.in_use, &before.waiting]
+        .into_iter()
+        .flatten()
+        .any(|base| {
+            base.session_ref == new.session_ref && base.map == new.map && base.commit == new.commit
+        });
+    if held {
+        return Ok(before);
+    }
+    tx.execute(
+        "DELETE FROM team_base WHERE team_user_id = ?1 AND project_id = ?2 AND slot = 'waiting'",
+        [target.team.user_id, target.project_id],
+    )?;
+    let engine = serde_json::to_string(&new.engine)?;
+    tx.execute(
+        "INSERT INTO team_base (team_user_id, project_id, slot, session_ref, map, commit_id,
+             standing_mark, tokens, computer, folder, engine, made_by, made_at)
+         VALUES (?1, ?2, 'waiting', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+        params![
+            target.team.user_id,
+            target.project_id,
+            new.session_ref,
+            new.map,
+            new.commit,
+            new.standing_mark,
+            new.tokens,
+            new.computer,
+            new.folder,
+            engine,
+            actor.user_id,
+            now
+        ],
+    )?;
+    let id = tx.last_insert_rowid();
+    emit(
+        tx,
+        now,
+        actor,
+        &target,
+        "team.base_stored",
+        json!({
+            "base": id,
+            "commit": new.commit,
+            "tokens": new.tokens,
+            "replaced": before.waiting.map(|base| base.id),
+        }),
+    )?;
+    read(tx, &target)
+}
+
+/// Takes the waiting base `id` into use, in place of the one there. Approving
+/// the one already in use changes nothing. `Conflict` when `id` is neither, so
+/// what was read is what is approved, and when it cannot be used.
+pub fn approve(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project: &str,
+    team: &Named,
+    id: i64,
+) -> Result<Bases, StoreError> {
+    require_person(actor)?;
+    let target = target(tx, project, team)?;
+    let before = read(tx, &target)?;
+    if before.in_use.as_ref().is_some_and(|base| base.id == id) {
+        return Ok(before);
+    }
+    let Some(waiting) = before.waiting.filter(|base| base.id == id) else {
+        return Err(conflict(
+            "that base is not waiting for approval; read the team's base again",
+        ));
+    };
+    if let Some(reason) = waiting.unusable {
+        return Err(conflict(reason));
+    }
+    tx.execute(
+        "DELETE FROM team_base WHERE team_user_id = ?1 AND project_id = ?2 AND slot = 'in_use'",
+        [target.team.user_id, target.project_id],
+    )?;
+    tx.execute(
+        "UPDATE team_base SET slot = 'in_use', approved_by = ?1, approved_at = ?2 WHERE id = ?3",
+        params![actor.user_id, now, id],
+    )?;
+    emit(
+        tx,
+        now,
+        actor,
+        &target,
+        "team.base_approved",
+        json!({ "base": id, "replaced": before.in_use.map(|base| base.id) }),
+    )?;
+    read(tx, &target)
+}
+
+/// Drops the base `id`, in use or waiting. One already gone changes nothing.
+pub fn drop_base(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project: &str,
+    team: &Named,
+    id: i64,
+) -> Result<Bases, StoreError> {
+    require_person(actor)?;
+    let target = target(tx, project, team)?;
+    let found: Option<String> = tx
+        .query_row(
+            "DELETE FROM team_base WHERE id = ?1 AND team_user_id = ?2 AND project_id = ?3
+             RETURNING slot",
+            [id, target.team.user_id, target.project_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(slot) = found {
+        emit(
+            tx,
+            now,
+            actor,
+            &target,
+            "team.base_dropped",
+            json!({ "base": id, "slot": slot }),
+        )?;
+    }
+    read(tx, &target)
+}
+
+/// Drops every base of a team that stops being one.
+pub(crate) fn forget(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    team_user_id: i64,
+) -> Result<(), StoreError> {
+    let gone = tx
+        .prepare("DELETE FROM team_base WHERE team_user_id = ?1 RETURNING id, project_id, slot")?
+        .query_map([team_user_id], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    for (id, project, slot) in gone {
+        emit_as(
+            tx,
+            now,
+            Some(actor.user_id),
+            Some(project),
+            "team",
+            team_user_id,
+            "team.base_dropped",
+            &json!({ "base": id, "slot": slot }),
+        )?;
+    }
+    Ok(())
+}

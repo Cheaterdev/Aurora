@@ -147,6 +147,21 @@ fn api_tables() -> (Table, Table) {
             get(teams::get_team).patch(teams::update_team),
         )
         .route(
+            "/projects/{key}/teams/{team}/base",
+            &["GET"],
+            get(teams::get_base),
+        )
+        .route(
+            "/projects/{key}/teams/{team}/base/approve",
+            &["POST"],
+            post(teams::approve_base),
+        )
+        .route(
+            "/projects/{key}/teams/{team}/base/{id}",
+            &["DELETE"],
+            delete(teams::drop_base),
+        )
+        .route(
             "/agents",
             &["GET", "POST"],
             get(agents::list_agents).post(agents::create_agent),
