@@ -374,10 +374,19 @@ pub fn get_user(conn: &Connection, id: i64) -> Result<User, StoreError> {
         .ok_or_else(|| not_found("user"))
 }
 
+/// Every user; the user of a team of people has the kind `team`.
 pub fn list_users(conn: &Connection) -> Result<Vec<User>, StoreError> {
     let mut stmt = conn.prepare(&format!("{USER_SELECT} ORDER BY id"))?;
     let rows = stmt.query_map([], user_row)?;
-    Ok(rows.collect::<Result<_, _>>()?)
+    let mut users: Vec<User> = rows.collect::<Result<_, _>>()?;
+    let teams = conn
+        .prepare("SELECT user_id FROM human_team")?
+        .query_map([], |row| row.get::<_, i64>(0))?
+        .collect::<Result<std::collections::HashSet<_>, _>>()?;
+    for user in users.iter_mut().filter(|u| teams.contains(&u.id)) {
+        user.kind = "team".to_string();
+    }
+    Ok(users)
 }
 
 /// The users a person may be given keys for: everybody except the extension
@@ -427,6 +436,9 @@ pub(crate) fn insert_user(
         "user.created",
         &json!({ "name": user.name, "role": user.role, "kind": user.kind }),
     )?;
+    if user.kind == "human" && crate::teams::has_personal_teams(tx)? {
+        crate::teams::create_personal(tx, now, actor, user.id)?;
+    }
     Ok(user)
 }
 

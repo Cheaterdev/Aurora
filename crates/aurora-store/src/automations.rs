@@ -518,6 +518,48 @@ struct Facts {
     payload: Value,
     /// A move that is about to happen: a field with no value is `null`.
     moving: bool,
+    also: Also,
+}
+
+/// What a condition may name instead of a value: a personal team answers to its
+/// person, a copied agent team to the agent it was copied from.
+#[derive(Default)]
+struct Also {
+    assignee: Option<Value>,
+    actor: Option<Value>,
+    run_agent: Option<Value>,
+    run_agent_id: Option<Value>,
+}
+
+fn also(
+    conn: &Connection,
+    assignee: Option<i64>,
+    actor: Option<i64>,
+    run: Option<&RunFacts>,
+) -> Result<Also, StoreError> {
+    let stands_for = |user: Option<i64>| -> Result<Option<Value>, StoreError> {
+        Ok(match user {
+            Some(user) => crate::teams::stands_for(conn, user)?.map(|id| json!(id)),
+            None => None,
+        })
+    };
+    let source = match run {
+        Some(run) => conn
+            .query_row(
+                "SELECT s.id, u.name FROM agent c JOIN agent s ON s.id = c.shares_limits_of
+                 JOIN user u ON u.id = s.user_id WHERE c.id = ?1",
+                [run.agent_id],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()?,
+        None => None,
+    };
+    Ok(Also {
+        assignee: stands_for(assignee)?,
+        actor: stands_for(actor)?,
+        run_agent_id: source.as_ref().map(|(id, _)| json!(id)),
+        run_agent: source.map(|(_, name)| json!(name)),
+    })
 }
 
 /// A card about to enter a column, as [`move_holds`] judges it: its column and
@@ -592,6 +634,7 @@ pub(crate) fn move_holds(
             "to": { "column_id": facts.to_column },
         }),
         moving: true,
+        also: also(conn, facts.assignee, Some(facts.mover), None).map_err(|e| e.to_string())?,
     }
     .holds(&cond))
 }
@@ -660,10 +703,18 @@ impl Facts {
                 let Some(actual) = self.field(field).or(self.moving.then_some(Value::Null)) else {
                     return false;
                 };
+                let also = match field {
+                    Field::AssigneeId => &self.also.assignee,
+                    Field::ActorId => &self.also.actor,
+                    Field::RunAgent => &self.also.run_agent,
+                    Field::RunAgentId => &self.also.run_agent_id,
+                    _ => &None,
+                };
+                let is = |v: &Value| &actual == v || also.as_ref() == Some(v);
                 match op {
-                    Op::Eq => &actual == value,
-                    Op::Ne => &actual != value,
-                    Op::In => value.as_array().is_some_and(|list| list.contains(&actual)),
+                    Op::Eq => is(value),
+                    Op::Ne => !is(value),
+                    Op::In => value.as_array().is_some_and(|list| list.iter().any(is)),
                     Op::Contains => match &actual {
                         Value::Array(items) => items.contains(value),
                         Value::String(text) => value
@@ -779,6 +830,12 @@ fn facts_of(conn: &Connection, event: &Event) -> Result<Facts, StoreError> {
         (None, None)
     };
     Ok(Facts {
+        also: also(
+            conn,
+            issue.as_ref().and_then(|i| i.assignee),
+            event.actor,
+            run.as_ref(),
+        )?,
         issue,
         from_state,
         to_state,

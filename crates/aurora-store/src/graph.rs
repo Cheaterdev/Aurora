@@ -91,7 +91,9 @@ pub fn dependency_graph(
         "SELECT i.id, i.number, i.title, c.state_type, i.archived, i.initiative_id,
                 c.name, u.name, u.kind
          FROM issue i JOIN \"column\" c ON c.id = i.column_id
-         LEFT JOIN user u ON u.id = i.assignee_id
+         LEFT JOIN user u ON u.id = COALESCE(
+             (SELECT h.personal_of FROM human_team h WHERE h.user_id = i.assignee_id),
+             i.assignee_id)
          WHERE i.project_id = ?1 ORDER BY i.number",
     )?;
     let mut by_id: HashMap<i64, Row> = HashMap::new();

@@ -53,7 +53,7 @@ async fn populated_version_twelve_database_gets_templates_and_rules() {
         })
         .await
         .unwrap();
-    assert_eq!((users, projects, templates, index), (2, 1, 0, 1));
+    assert_eq!((users, projects, templates, index), (3, 1, 0, 1));
     assert!(rules, "existing projects have no rules");
 
     // The new table and column work on the migrated database.

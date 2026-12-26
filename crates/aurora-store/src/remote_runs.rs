@@ -240,11 +240,16 @@ fn may_take(
     project: &str,
     tool: &str,
 ) -> Result<bool, StoreError> {
-    let accepts = settings
-        .agents
-        .as_ref()
-        .is_none_or(|ids| ids.contains(&agent_id))
-        && settings
+    // A copy is taken wherever the agent it was copied from is.
+    let source: Option<i64> = conn.query_row(
+        "SELECT shares_limits_of FROM agent WHERE id = ?1",
+        [agent_id],
+        |row| row.get(0),
+    )?;
+    let accepts =
+        settings.agents.as_ref().is_none_or(|ids| {
+            ids.contains(&agent_id) || source.is_some_and(|id| ids.contains(&id))
+        }) && settings
             .projects
             .as_ref()
             .is_none_or(|keys| keys.iter().any(|k| k == project));

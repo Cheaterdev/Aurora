@@ -256,7 +256,8 @@ pub fn notify_stuck(tx: &Transaction<'_>, now: i64) -> Result<usize, StoreError>
              SELECT u.id, i.id, ?2, 'triage_stuck', ?3
              FROM issue i JOIN user u ON u.role IN ('owner', 'member') AND u.disabled = 0
              WHERE i.id = ?1
-             ORDER BY u.id IS i.assignee_id DESC, u.id",
+             ORDER BY u.id IS COALESCE((SELECT h.personal_of FROM human_team h
+                                        WHERE h.user_id = i.assignee_id), i.assignee_id) DESC, u.id",
             params![issue_id, message, now],
         )?;
         tx.execute(

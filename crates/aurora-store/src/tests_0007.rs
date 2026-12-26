@@ -74,8 +74,8 @@ async fn populated_version_six_database_gains_comments_and_keeps_its_data() {
     assert_eq!(count("SELECT COUNT(*) FROM issue_link"), 1);
     assert_eq!(count("SELECT COUNT(*) FROM comment"), 1);
     assert_eq!(count("SELECT COUNT(*) FROM comment_mention"), 1);
-    // The old event, plus comment.created and one mention.created.
-    assert_eq!(count("SELECT COUNT(*) FROM event"), 3);
+    // The old event, two for the person's own team, comment.created and one mention.created.
+    assert_eq!(count("SELECT COUNT(*) FROM event"), 5);
 
     let old = Connection::open(&backup).unwrap();
     let tables: i64 = old

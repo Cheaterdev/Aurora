@@ -87,6 +87,7 @@ pub mod runs;
 pub mod search;
 pub mod settings;
 pub mod snapshot;
+mod team_upgrade;
 pub mod teams;
 pub mod test_definitions;
 pub mod validation_gate;
@@ -1364,6 +1365,8 @@ mod tests_runs;
 mod tests_search;
 #[cfg(test)]
 mod tests_settings;
+#[cfg(test)]
+mod tests_team_upgrade;
 #[cfg(test)]
 mod tests_teams;
 #[cfg(test)]

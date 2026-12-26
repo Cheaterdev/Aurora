@@ -108,7 +108,9 @@ fn from_clause(source: Source) -> &'static str {
             "issue i JOIN project p ON p.id = i.project_id
              JOIN \"column\" c ON c.id = i.column_id
              JOIN issue_type t ON t.id = i.type_id
-             LEFT JOIN user u ON u.id = i.assignee_id"
+             LEFT JOIN user u ON u.id = COALESCE(
+                 (SELECT h.personal_of FROM human_team h WHERE h.user_id = i.assignee_id),
+                 i.assignee_id)"
         }
         Source::Runs => {
             "run r JOIN project p ON p.id = r.project_id

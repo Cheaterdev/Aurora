@@ -324,8 +324,10 @@ async fn an_upgraded_file_keeps_its_agents_and_areas() {
         .await
         .unwrap();
     assert_eq!((team.name.as_str(), team.duty), ("old bot", Duty::Owner));
-    assert!(team.areas.is_empty() && team.members.is_empty());
-    assert_eq!(contexts[0].team_user_id, None);
+    // The only agent of the only context it serves takes that area over.
+    assert_eq!(team.areas.len(), 1);
+    assert!(team.members.is_empty());
+    assert_eq!(contexts[0].team_user_id, Some(1));
     assert_eq!((contexts[0].revision, contexts[0].agents.len()), (3, 1));
     assert!(!agent.manage_workflows && !agent.manage_contexts && !agent.manage_automations);
     assert_eq!(agent.projects, ["AA"]);

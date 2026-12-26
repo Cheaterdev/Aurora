@@ -77,7 +77,8 @@ async fn populated_version_four_database_gains_auth_and_keeps_its_data() {
         .write(move |tx| auth::create_owner(tx, 7, "Owner", &hash))
         .await
         .unwrap();
-    assert_eq!(owner.id, 3);
+    // Id 3 is the old person's own team.
+    assert_eq!(owner.id, 4);
 
     // The new tables work against the migrated data.
     let actor = auth::Principal {
@@ -103,7 +104,15 @@ async fn populated_version_four_database_gains_auth_and_keeps_its_data() {
         .unwrap();
     assert_eq!(
         pending.iter().map(|e| e.kind.as_str()).collect::<Vec<_>>(),
-        ["user.created", "key.created"],
+        [
+            // The old person's own team, then the owner and theirs, then the key.
+            "user.created",
+            "team.created",
+            "user.created",
+            "user.created",
+            "team.created",
+            "key.created"
+        ],
         "the runner cursor was at the pre-migration event; later ones follow"
     );
     store.close().await;

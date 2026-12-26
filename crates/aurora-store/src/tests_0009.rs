@@ -97,8 +97,8 @@ async fn populated_version_eight_database_gains_documents_and_keeps_its_data() {
     assert_eq!(count("SELECT COUNT(*) FROM issue"), 1);
     assert_eq!(count("SELECT COUNT(*) FROM comment"), 1);
     assert_eq!(count("SELECT COUNT(*) FROM document_revision"), 1);
-    // The old event, document.created and two document.link_added.
-    assert_eq!(count("SELECT COUNT(*) FROM event"), 4);
+    // The old event, two for the person's own team, document.created and two document.link_added.
+    assert_eq!(count("SELECT COUNT(*) FROM event"), 6);
 
     // The table rules hold below the store too.
     let both = conn.execute(

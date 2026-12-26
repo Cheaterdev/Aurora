@@ -151,7 +151,10 @@ async fn owner_can_be_created_only_once() {
         assert!(matches!(rejection(err), Rejection::Conflict(_)), "{name}");
     }
     let users = store.read(auth::list_users).await.unwrap();
-    assert_eq!(users, [owner]);
+    // Besides the owner there is only the owner's own team.
+    let names: Vec<&str> = users.iter().map(|u| u.name.as_str()).collect();
+    assert_eq!(names, ["Ada", "Ada-team"]);
+    assert_eq!(users[0], owner);
     store.close().await;
 }
 
@@ -763,6 +766,8 @@ async fn user_and_key_changes_write_one_event_each_without_secrets() {
         [
             "user.created",
             "user.created",
+            "team.created",
+            "user.created",
             "key.created",
             "key.rotated",
             "key.revoked"
@@ -771,16 +776,17 @@ async fn user_and_key_changes_write_one_event_each_without_secrets() {
     assert_eq!(seen[0].3, None, "setup has no acting user");
     assert_eq!(seen[0].4["role"], "owner");
     assert_eq!((seen[0].1.as_str(), seen[0].2), ("user", owner.id));
-    assert_eq!(seen[1].3, Some(owner.id));
-    assert_eq!(seen[1].4["name"], "robot");
-    for (event, key_event) in seen[2..].iter().zip(["created", "rotated", "revoked"]) {
+    assert_eq!(seen[1].4["name"], "Ada-team");
+    assert_eq!(seen[3].3, Some(owner.id));
+    assert_eq!(seen[3].4["name"], "robot");
+    for (event, key_event) in seen[4..].iter().zip(["created", "rotated", "revoked"]) {
         assert_eq!(event.3, Some(owner.id), "{key_event}");
         assert_eq!((event.1.as_str(), event.2), ("api_key", id));
         assert_eq!(event.4["user_id"], agent.id);
     }
-    assert_eq!(seen[2].4["scope"], "read");
-    assert_eq!(seen[3].4["previous_prefix"], created.info.prefix.as_str());
-    assert_eq!(seen[3].4["prefix"], rotated.info.prefix.as_str());
+    assert_eq!(seen[4].4["scope"], "read");
+    assert_eq!(seen[5].4["previous_prefix"], created.info.prefix.as_str());
+    assert_eq!(seen[5].4["prefix"], rotated.info.prefix.as_str());
 
     let payloads = serde_json::to_string(&seen).unwrap();
     for secret in [
@@ -822,7 +828,7 @@ async fn a_rolled_back_change_leaves_no_row_and_no_event() {
         })
         .await
         .unwrap();
-    assert_eq!((users, keys), (1, 0));
+    assert_eq!((users, keys), (2, 0));
 
     let dup = store
         .write(move |tx| auth::create_agent_user(tx, NOW, &actor, "ADA"))

@@ -85,7 +85,12 @@ pub(crate) fn problem(
     if finished {
         return Ok(Some("card completed".to_string()));
     }
-    if reason == "assigned" && assignee != Some(agent_user) {
+    // A card may be on a copy of the run's agent, made for the card's area.
+    let still_theirs = match assignee {
+        Some(user) => user == agent_user || crate::teams::stands_for(tx, user)? == Some(agent_user),
+        None => false,
+    };
+    if reason == "assigned" && !still_theirs {
         return Ok(Some("card no longer assigned to the agent".to_string()));
     }
     if let Some(id) = context_id {

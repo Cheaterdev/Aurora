@@ -218,7 +218,9 @@ pub fn context_for(
              FROM issue i
              JOIN issue_type t ON t.id = i.type_id
              JOIN \"column\" c ON c.id = i.column_id
-             LEFT JOIN user au ON au.id = i.assignee_id
+             LEFT JOIN user au ON au.id = COALESCE(
+                 (SELECT h.personal_of FROM human_team h WHERE h.user_id = i.assignee_id),
+                 i.assignee_id)
              LEFT JOIN issue par ON par.id = i.parent_id
              LEFT JOIN initiative n ON n.id = i.initiative_id
              WHERE i.project_id = ?1 AND i.number = ?2",

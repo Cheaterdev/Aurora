@@ -9,6 +9,13 @@
 //! A new team's name can be written as `@name` and is unique among users.
 //! Agents registered before keep the name they have.
 //!
+//! # Cards
+//!
+//! A card is given to a team. Every person has a team of their own, made with
+//! the account ([`create_personal`]); naming the person as assignee means that
+//! team ([`assignee_for`]). Giving a card to an agent team which owns an area
+//! of the project sets the card's area ([`area_for`]).
+//!
 //! # Events
 //!
 //! Entity kind `team`, the team's user id as entity id, no project:
@@ -204,6 +211,138 @@ pub fn get(conn: &Connection, user_id: i64) -> Result<Team, StoreError> {
         members,
         areas,
     })
+}
+
+/// Who a card given to `user` goes to: a person's own team, anyone else
+/// themselves.
+pub(crate) fn assignee_for(conn: &Connection, user: i64) -> Result<i64, StoreError> {
+    let own: Option<i64> = conn
+        .query_row(
+            "SELECT user_id FROM human_team WHERE personal_of = ?1",
+            [user],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(own.unwrap_or(user))
+}
+
+/// Whom `user` stands for in a stored condition: the person of a personal team,
+/// or the agent an agent team was copied from.
+pub(crate) fn stands_for(conn: &Connection, user: i64) -> Result<Option<i64>, StoreError> {
+    Ok(conn
+        .query_row(
+            "SELECT personal_of FROM human_team
+             WHERE user_id = ?1 AND personal_of IS NOT NULL
+             UNION ALL
+             SELECT s.user_id FROM agent c JOIN agent s ON s.id = c.shares_limits_of
+             WHERE c.user_id = ?1",
+            [user],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+/// The area a card of `project`, now in `current`, takes when it is given to
+/// `user`: `None` leaves it. Only an agent team sets one: the area it owns
+/// there, unless it owns several and no single one is meant.
+pub(crate) fn area_for(
+    conn: &Connection,
+    user: i64,
+    project: i64,
+    current: Option<i64>,
+) -> Result<Option<i64>, StoreError> {
+    let owned = conn
+        .prepare(
+            "SELECT c.id FROM project_context c JOIN agent a ON a.user_id = c.team_user_id
+             WHERE c.team_user_id = ?1 AND c.project_id = ?2 AND c.archived = 0",
+        )?
+        .query_map([user, project], |row| row.get::<_, i64>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(match owned.as_slice() {
+        [only] if current != Some(*only) => Some(*only),
+        _ => None,
+    })
+}
+
+/// A mentionable name from `wanted` and `suffix` which no user has yet.
+pub(crate) fn free_name(
+    conn: &Connection,
+    wanted: &str,
+    suffix: &str,
+) -> Result<String, StoreError> {
+    let base: String = wanted
+        .trim()
+        .chars()
+        .map(|c| if comments::is_name_char(c) { c } else { '-' })
+        .take(80)
+        .collect();
+    let mut name = format!("{base}{suffix}");
+    let mut number = 1;
+    while conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM user WHERE name = ?1 COLLATE NOCASE)",
+        [&name],
+        |row| row.get(0),
+    )? {
+        number += 1;
+        name = format!("{base}{suffix}-{number}");
+    }
+    Ok(name)
+}
+
+/// Whether the schema has personal teams; upgrade tests make accounts on older
+/// ones, and the upgrade gives those their teams.
+pub(crate) fn has_personal_teams(conn: &Connection) -> Result<bool, StoreError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pragma_table_info('human_team') WHERE name = 'personal_of')",
+        [],
+        |row| row.get(0),
+    )?)
+}
+
+/// The person's own team, `<name>-team`, with them as its only member. Returns
+/// the team's user.
+pub(crate) fn create_personal(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: Option<i64>,
+    person: i64,
+) -> Result<i64, StoreError> {
+    let (name, disabled): (String, bool) = tx.query_row(
+        "SELECT name, disabled FROM user WHERE id = ?1",
+        [person],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let name = free_name(tx, &name, "-team")?;
+    let team = auth::insert_user(tx, now, actor, &name, Role::Agent, None)?.id;
+    if disabled {
+        tx.execute("UPDATE user SET disabled = 1 WHERE id = ?1", [team])?;
+    }
+    tx.execute(
+        "INSERT INTO human_team (user_id, created, updated, personal_of)
+         VALUES (?1, ?2, ?2, ?3)",
+        params![team, now, person],
+    )?;
+    tx.execute(
+        "INSERT INTO human_team_member (team_user_id, user_id) VALUES (?1, ?2)",
+        params![team, person],
+    )?;
+    emit_as(
+        tx,
+        now,
+        actor,
+        None,
+        "team",
+        team,
+        "team.created",
+        &json!({
+            "name": name,
+            "sort": TeamSort::Human,
+            "duty": Duty::Owner,
+            "members": [person],
+            "areas": [],
+        }),
+    )?;
+    Ok(team)
 }
 
 /// All teams of both sorts, by name.

@@ -161,7 +161,8 @@ pub fn for_issue(conn: &Connection, key: &str, number: i64) -> Result<WhyBlocked
         None => None,
         Some(user_id) => conn
             .query_row(
-                "SELECT id, name FROM user WHERE id = ?1 AND kind = 'agent'",
+                "SELECT id, name FROM user WHERE id = ?1 AND kind = 'agent'
+                     AND id NOT IN (SELECT user_id FROM human_team)",
                 [user_id],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )

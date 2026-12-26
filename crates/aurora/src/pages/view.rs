@@ -840,9 +840,15 @@ fn board_summary(data: &BoardData) -> String {
     parts.join(" · ")
 }
 
+/// Whether the user is drawn and marked as an agent: not a person and not a
+/// team of people.
+fn is_agent(user: &User) -> bool {
+    !matches!(user.kind.as_str(), "human" | "team")
+}
+
 /// A user in a menu: the card's avatar, small, then the name.
 fn menu_user(user: &User) -> Markup {
-    let agent = user.kind != "human";
+    let agent = is_agent(user);
     html! {
         span.avatar.avatar-sm.avatar-agent[agent] aria-hidden="true" { (avatar_face(agent, &user.name)) }
         (user.name)
@@ -959,7 +965,8 @@ fn filter_menu(data: &BoardData) -> Markup {
                     }
                     div role="group" aria-labelledby="filter-assignee" {
                         div role="heading" #filter-assignee { "Assignee" }
-                        @for user in assignable(&data.users) {
+                        // No card is on a person: their team is in the list.
+                        @for user in assignable(&data.users).filter(|u| u.kind != "human") {
                             (check_item("assignee", &user.id.to_string(), menu_user(user)))
                         }
                         (check_item("assignee", "", menu_nobody("No one")))
@@ -1113,7 +1120,7 @@ pub(super) fn new_issue_dialog(data: &NewIssue<'_>) -> Markup {
                             select.select #ni-assignee name="assignee_id" {
                                 option value="" { "Unassigned" }
                                 @for user in assignable(data.users) {
-                                    option value=(user.id) data-agent[user.role == Role::Agent] { (user.name) }
+                                    option value=(user.id) data-agent[is_agent(user)] { (user.name) }
                                 }
                             }
                         }
@@ -1348,7 +1355,7 @@ fn initials(name: &str) -> String {
 
 /// A person's initials, or the agent mark for anything that is not a person.
 fn avatar(user: Option<&User>, name: &str) -> Markup {
-    let agent = user.is_some_and(|user| user.kind != "human");
+    let agent = user.is_some_and(is_agent);
     html! {
         span.avatar.avatar-agent[agent] title=(name) {
             (avatar_face(agent, name))
@@ -5800,7 +5807,7 @@ fn fields(data: &IssueData, compact: bool) -> Markup {
                 select.select #f-assignee data-field="assignee_id" {
                     option value="" selected[issue.assignee_id.is_none()] { "Unassigned" }
                     @for user in data.users.iter().filter(|u| !u.disabled || Some(u.id) == issue.assignee_id) {
-                        option value=(user.id) selected[Some(user.id) == issue.assignee_id] data-agent[user.role == Role::Agent] {
+                        option value=(user.id) selected[Some(user.id) == issue.assignee_id] data-agent[is_agent(user)] {
                             (user.name)
                         }
                     }

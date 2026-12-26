@@ -1035,6 +1035,16 @@ pub fn delete_agent(
             "the agent's team owns {areas} area(s); release them first"
         )));
     }
+    let copies: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM agent WHERE shares_limits_of = ?1",
+        [id],
+        |r| r.get(0),
+    )?;
+    if copies > 0 {
+        return Err(conflict(format!(
+            "{copies} agent(s) copied from this one share its limits; disable it instead of deleting it"
+        )));
+    }
     tx.execute(
         "DELETE FROM project_context_agent WHERE agent_id = ?1",
         [id],

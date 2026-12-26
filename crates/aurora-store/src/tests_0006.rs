@@ -64,7 +64,8 @@ async fn populated_version_five_database_gains_links_and_keeps_its_data() {
     let count = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
     assert_eq!(count("SELECT COUNT(*) FROM issue"), 2);
     assert_eq!(count("SELECT COUNT(*) FROM issue_link"), 1);
-    assert_eq!(count("SELECT COUNT(*) FROM event"), 2);
+    // The last two are the person's own team, made during the upgrade.
+    assert_eq!(count("SELECT COUNT(*) FROM event"), 4);
 
     let old = Connection::open(&backup).unwrap();
     let tables: i64 = old

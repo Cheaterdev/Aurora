@@ -103,7 +103,7 @@ pub struct NewComment {
 
 // ---- mention parsing ----
 
-fn is_name_char(c: char) -> bool {
+pub(crate) fn is_name_char(c: char) -> bool {
     c.is_alphanumeric() || matches!(c, '.' | '_' | '-')
 }
 

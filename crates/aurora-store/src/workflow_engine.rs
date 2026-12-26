@@ -818,7 +818,9 @@ fn report(
     )?;
     let assignee: Option<String> = tx
         .query_row(
-            "SELECT u.name FROM issue i JOIN user u ON u.id = i.assignee_id
+            "SELECT u.name FROM issue i JOIN user u ON u.id = COALESCE(
+                 (SELECT h.personal_of FROM human_team h WHERE h.user_id = i.assignee_id),
+                 i.assignee_id)
              WHERE i.id = ?1 AND u.kind = 'human'",
             [due.issue_id],
             |r| r.get(0),

@@ -48,7 +48,8 @@ async fn populated_version_ten_database_gets_an_empty_registry() {
         })
         .await
         .unwrap();
-    assert_eq!((users, registered), (3, 0), "existing users are untouched");
+    // The two extra users are the own teams of the two people.
+    assert_eq!((users, registered), (5, 0), "existing users are untouched");
     assert!(agents_listed.is_empty());
 
     // The old agent user is valid and can be registered; a human cannot.

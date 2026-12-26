@@ -355,7 +355,9 @@ const SIGNALS: &str = concat!(
                                    WHERE vc.run_id = r.id ORDER BY ci.number) t), ''),
             'the change is not validated until a later run of the definition passes',
             NULL, NULL, NULL,
-            (SELECT u.id FROM user u WHERE u.id = i.assignee_id AND u.kind = 'human')
+            (SELECT u.id FROM user u WHERE u.kind = 'human' AND u.id = COALESCE(
+                (SELECT h.personal_of FROM human_team h WHERE h.user_id = i.assignee_id),
+                i.assignee_id))
      FROM validation_run r
      JOIN change_revision v ON v.id = r.revision_id
      JOIN change ch ON ch.id = v.change_id

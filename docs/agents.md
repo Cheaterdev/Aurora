@@ -671,6 +671,45 @@ in that project use the issue tag and agent link to select a context. A context
 that only lists paths, with no instructions or linked agents, does not switch
 this on.
 
+## Teams and assignment
+
+Work is assigned to teams. Every agent is an **agent team** with the same name,
+user and settings. Every person has a **human team** of their own, `<name>-team`,
+with them as its only member; a new account gets one too. Assigning a card to a
+person puts it on that team, through pages, API, MCP, automations and workflows,
+and a filter by the person finds it.
+
+A project context (an area) has at most one owning team. Assigning a card to an
+agent team that owns exactly one area of the card's project also sets the card's
+context, unless the same change names one, or the change is made by an agent that
+may not change the context. A human team that owns no area leaves it as it is.
+
+### What the upgrade converted
+
+The upgrade to teams happens in one transaction: if it fails or is interrupted,
+the data stays as it was. It starts no run and sends no notice.
+
+| Before | After |
+|---|---|
+| A context with one linked agent that has no other context | The agent's team owns the area. |
+| One agent linked to several contexts | Each of those contexts where it is the only agent gets a copy, `<agent>-<context>`, which owns the area. The original stays, without these areas, and keeps its links. |
+| A context with several agents | No owner, because an area has one team. The agents stay linked. |
+| A context without agents, paths only, or archived | No owner. |
+| A card assigned to a person | On the person's own team; its context is unchanged. |
+| A card with a context, assigned to its agent | On the team that now owns the area. |
+| A person named as assignee in a workflow or a waiting workflow step | Their own team. |
+
+Automation conditions that name a person, or an agent that was copied, still
+match the team that stands for it.
+
+A copy has the engine, rights, instructions templates and workflow access of its
+original, works only in the context's project and starts with fresh sessions.
+It shares the original's limits: the two together run no more cards at once than
+before, wait in one queue and wait out one usage limit. The lower of their
+`max_concurrent` values applies, so raising only the copy's has no effect.
+Editing or disabling the original later does not change its copies. Runs already
+queued stay with the original. An agent with copies cannot be deleted.
+
 ## Legacy agent contexts
 
 A context keeps an agent program's own session (its working memory) from one

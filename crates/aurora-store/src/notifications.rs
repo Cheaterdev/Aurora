@@ -50,7 +50,8 @@ pub(crate) fn add_for_run(
          FROM run r JOIN issue i ON i.id = r.issue_id
          JOIN user u ON u.role IN ('owner', 'member') AND u.disabled = 0
          WHERE r.id = ?1
-         ORDER BY u.id IS i.assignee_id DESC, u.id",
+         ORDER BY u.id IS COALESCE((SELECT h.personal_of FROM human_team h
+                                    WHERE h.user_id = i.assignee_id), i.assignee_id) DESC, u.id",
         params![run_id, outcome, now],
     )?;
     Ok(())
@@ -69,7 +70,8 @@ pub(crate) fn add_for_firing(
          FROM workflow_firing f LEFT JOIN issue i ON i.id = f.issue_id
          JOIN user u ON u.role IN ('owner', 'member') AND u.disabled = 0
          WHERE f.id = ?1
-         ORDER BY u.id IS i.assignee_id DESC, u.id",
+         ORDER BY u.id IS COALESCE((SELECT h.personal_of FROM human_team h
+                                    WHERE h.user_id = i.assignee_id), i.assignee_id) DESC, u.id",
         params![firing_id, now, kind],
     )?;
     Ok(())

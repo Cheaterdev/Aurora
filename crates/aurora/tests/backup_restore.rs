@@ -50,7 +50,8 @@ async fn count(db: &Path, table: &'static str) -> i64 {
     n
 }
 
-/// A data folder with one owner and one transcript, the store closed.
+/// A data folder with one owner (and so two users: the owner and their team) and one transcript,
+/// the store closed.
 async fn seeded(dir: &Path, name: &str) -> PathBuf {
     let data = dir.join(name);
     std::fs::create_dir_all(data.join("transcripts")).unwrap();
@@ -95,7 +96,7 @@ async fn backup_beside_a_live_store_restores_on_a_clean_machine() {
     let target = dir.path().join("fresh").join("aurora.db");
     let out = aurora(&["restore", s(&folder), "--db", s(&target)]);
     assert!(out.status.success(), "{}", text(&out));
-    assert_eq!(count(&target, "user").await, 1);
+    assert_eq!(count(&target, "user").await, 2);
     assert_eq!(
         std::fs::read_to_string(dir.path().join("fresh/transcripts/7.log")).unwrap(),
         "line\n"
@@ -152,7 +153,7 @@ async fn a_process_killed_in_the_middle_of_a_backup_leaves_nothing_a_restore_acc
     assert!(!half.exists(), "the half backup was swept");
     let out = aurora(&["recover", "--db", s(&target), "--from", s(&backups)]);
     assert!(out.status.success(), "{}", text(&out));
-    assert_eq!(count(&target, "user").await, 1);
+    assert_eq!(count(&target, "user").await, 2);
 }
 
 #[tokio::test]
@@ -179,7 +180,7 @@ async fn a_process_killed_in_the_middle_of_a_restore_leaves_no_database_and_a_re
 
     let out = aurora(&["restore", s(&folder), "--db", s(&target)]);
     assert!(out.status.success(), "{}", text(&out));
-    assert_eq!(count(&target, "user").await, 1);
+    assert_eq!(count(&target, "user").await, 2);
     assert_eq!(
         std::fs::read_to_string(dir.path().join("fresh/transcripts/7.log")).unwrap(),
         "line\n"
@@ -213,7 +214,7 @@ async fn recover_restores_the_newest_backup_that_still_verifies_and_says_how_old
     assert!(said.contains(&made[0].display().to_string()), "{said}");
     assert!(said.contains("The restored state is from 20"), "{said}");
     assert!(said.contains(" ago"), "{said}");
-    assert_eq!(count(&target, "user").await, 1);
+    assert_eq!(count(&target, "user").await, 2);
 
     // Everything damaged: nothing is restored.
     std::fs::write(made[0].join("files/transcripts/7.log"), "rotten").unwrap();
@@ -255,7 +256,7 @@ async fn recover_refuses_an_existing_database_and_force_moves_it_aside_without_d
         std::fs::read_to_string(aside.join("transcripts/7.log")).unwrap(),
         "line\n"
     );
-    assert_eq!(count(&db, "user").await, 1);
+    assert_eq!(count(&db, "user").await, 2);
 }
 
 fn wait_until(what: &str, within: Duration, mut done: impl FnMut() -> bool) {

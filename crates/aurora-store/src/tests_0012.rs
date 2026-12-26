@@ -50,7 +50,7 @@ async fn populated_version_eleven_database_gets_an_empty_request_log() {
         })
         .await
         .unwrap();
-    assert_eq!((users, projects, log, index), (2, 1, 0, 1));
+    assert_eq!((users, projects, log, index), (3, 1, 0, 1));
 
     // The table works on the migrated database.
     let key = RequestKey::new(1, "request-0001", &[b"x"]).unwrap();

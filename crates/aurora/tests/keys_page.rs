@@ -321,7 +321,8 @@ async fn members_manage_their_own_keys_and_agents_have_no_page() {
         assert!(!resp.body.contains("fresh-key"), "{path}");
     }
     assert_eq!(server.number("SELECT COUNT(*) FROM api_key").await, 2);
-    assert_eq!(server.number("SELECT COUNT(*) FROM user").await, 3);
+    // Owner and their own team, member and agent (the last two inserted directly).
+    assert_eq!(server.number("SELECT COUNT(*) FROM user").await, 4);
 
     let own = server
         .post(

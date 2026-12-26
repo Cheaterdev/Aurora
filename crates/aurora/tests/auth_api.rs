@@ -681,7 +681,8 @@ async fn only_the_owner_manages_users_and_other_peoples_keys() {
         .api("GET", "/users", &[("Cookie", cookie.as_str())], None)
         .await;
     assert_eq!(users.status, 200);
-    assert_eq!(users.body.as_array().unwrap().len(), 2);
+    // The owner, the owner's own team and the agent.
+    assert_eq!(users.body.as_array().unwrap().len(), 3);
     assert!(!users.body.to_string().contains("password"));
 
     let agent_key = server

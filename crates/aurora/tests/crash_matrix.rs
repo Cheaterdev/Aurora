@@ -753,6 +753,129 @@ fn a_crash_mid_migration_of_a_database_with_data_is_finished_by_the_restart() {
     assert_checks_green(&db, "after the final kill");
 }
 
+/// The conversion to teams, killed with everything written and nothing
+/// committed, leaves the file as it was; the restart converts all of it, once.
+#[test]
+fn a_crash_during_the_conversion_to_teams_leaves_the_old_file_or_the_converted_one() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let db = dir.path().join("aurora.db");
+    // The last schema before the conversion.
+    const BEFORE: i64 = 113;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("runtime");
+    let key = runtime.block_on(async {
+        let store = aurora_store::Store::open_at_version(&db, BEFORE as usize).expect("old db");
+        let key = common::owner_key(&store).await;
+        store
+            .write(|tx| {
+                let owner = aurora_store::auth::Principal {
+                    user_id: 1,
+                    role: aurora_store::auth::Role::Owner,
+                    scope: aurora_store::auth::Scope::Write,
+                };
+                aurora_store::projects::create_project(tx, 1, &owner, "TRK", "Tracker", None)?;
+                aurora_store::projects::create_issue_type(tx, 1, &owner, "TRK", "Task")?;
+                let agent = aurora_store::agents::create_agent(
+                    tx,
+                    2,
+                    &owner,
+                    aurora_store::agents::NewAgent {
+                        name: Some("bot".into()),
+                        command: "claude".into(),
+                        projects: vec!["TRK".into()],
+                        ..Default::default()
+                    },
+                )?;
+                for name in ["ui", "store"] {
+                    let input = aurora_store::project_contexts::ContextInput {
+                        name: name.into(),
+                        instructions: "Care".into(),
+                        ..Default::default()
+                    };
+                    let context =
+                        aurora_store::project_contexts::save(tx, 2, &owner, "TRK", None, input)?;
+                    aurora_store::project_contexts::set_link(
+                        tx,
+                        2,
+                        &owner,
+                        "TRK",
+                        context.id,
+                        agent.id,
+                        Default::default(),
+                    )?;
+                }
+                for title in ["theirs", "a person's"] {
+                    let new = aurora_store::issues::NewIssue {
+                        title: title.into(),
+                        context_id: Some(1),
+                        ..Default::default()
+                    };
+                    aurora_store::issues::create_issue(tx, 3, &owner, "TRK", new)?;
+                }
+                // As the old release assigned them.
+                tx.execute_batch(&format!(
+                    "UPDATE issue SET assignee_id = {agent} WHERE number = 1;
+                     UPDATE issue SET assignee_id = 1 WHERE number = 2;
+                     INSERT INTO event (time, actor_id, project_id, entity_kind, entity_id,
+                                        kind, payload_json)
+                     SELECT 4, 1, project_id, 'issue', id, 'issue.updated',
+                            json_object('changes', json_object('assignee_id',
+                                json_object('from', NULL, 'to', assignee_id)))
+                     FROM issue;",
+                    agent = agent.user_id
+                ))?;
+                Ok(())
+            })
+            .await
+            .expect("seed");
+        store.close().await;
+        key
+    });
+    let state = [
+        "SELECT MAX(version) FROM schema_version",
+        "SELECT COUNT(*) FROM user",
+        "SELECT COUNT(*) FROM agent",
+        "SELECT COUNT(*) FROM human_team",
+        "SELECT COUNT(*) FROM project_context WHERE team_user_id IS NOT NULL",
+        "SELECT COUNT(*) FROM event",
+        "SELECT SUM(assignee_id) FROM issue",
+    ];
+    let read = || state.map(|sql| count(&db, sql));
+    let before = read();
+
+    let mut armed = Server::spawn(&db, Some("mid_migration"));
+    armed
+        .wait_ready(READY)
+        .expect_err("the server must die while migrating");
+    drop(armed);
+    assert_eq!(read(), before, "nothing of the conversion was committed");
+
+    let converted = || {
+        [
+            "SELECT COUNT(*) FROM agent",
+            "SELECT COUNT(*) FROM human_team",
+            "SELECT COUNT(*) FROM project_context WHERE team_user_id IS NOT NULL",
+            "SELECT COUNT(*) FROM issue i JOIN user u ON u.id = i.assignee_id
+             WHERE u.name IN ('bot-ui', 'owner-team')",
+            "SELECT COUNT(*) FROM run",
+            "SELECT COUNT(*) FROM notification",
+        ]
+        .map(|sql| count(&db, sql))
+    };
+    for _ in 0..2 {
+        let mut server = Server::spawn(&db, None);
+        server.wait_ready(READY).expect("restart converts");
+        let health = request(&server.addr, &key, "GET", "/health", None, None)
+            .expect("health")
+            .json();
+        assert_eq!(health["schema_version"], aurora_store::latest_version());
+        server.kill();
+        assert_eq!(converted(), [3, 1, 2, 2, 0, 0]);
+        assert_checks_green(&db, "after the conversion");
+    }
+}
+
 /// Rules with events waiting, upgraded by a server which is killed during the
 /// migration, then while it handles what waited: each event is handled once.
 #[test]

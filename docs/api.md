@@ -725,7 +725,9 @@ Replaces the secret of a live key in place; the old secret stops working.
 
 ### `GET /api/v1/users`
 
-Owner only (`403` otherwise). Array of users, by id.
+Owner only (`403` otherwise). Array of users, by id. A user of kind `team` is a
+human team (see "Teams and assignment" in [agents.md](agents.md)): cards are
+assigned to it, and nobody signs in as it.
 
 ### `POST /api/v1/users`
 

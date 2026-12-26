@@ -200,10 +200,10 @@ pub(super) async fn load(
     let users = if tab == "users" {
         let (users, keys) = store
             .read(|c| {
-                Ok((
-                    store_auth::list_users(c)?,
-                    store_auth::active_key_counts(c)?,
-                ))
+                // Nobody signs in as a team, so there is nothing to manage here.
+                let mut users = store_auth::list_users(c)?;
+                users.retain(|u| u.kind != "team");
+                Ok((users, store_auth::active_key_counts(c)?))
             })
             .await?;
         Some(UsersData {

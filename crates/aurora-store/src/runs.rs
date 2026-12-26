@@ -150,6 +150,19 @@ use crate::workflow_engine::{RunStep, step_columns, step_row};
 use crate::workflow_marks::ItemMark;
 use crate::workflow_plan::PlanVerdict;
 
+/// Whether the agent `a` is at its limit of runs at once. A copy counts with
+/// the agent it was copied from (`shares_limits_of`), under the lower limit.
+macro_rules! agent_full {
+    () => {
+        "((SELECT COUNT(*) FROM run x JOIN agent xa ON xa.id = x.agent_id
+           WHERE COALESCE(xa.shares_limits_of, xa.id) = COALESCE(a.shares_limits_of, a.id)
+             AND x.status IN ('starting', 'running'))
+          >= MIN(a.max_concurrent, COALESCE(
+                 (SELECT h.max_concurrent FROM agent h WHERE h.id = a.shares_limits_of),
+                 a.max_concurrent)))"
+    };
+}
+
 /// The name of the cursor of the consumer that starts the runs events ask for.
 pub const CONSUMER: &str = "runner";
 
@@ -1106,7 +1119,7 @@ pub fn create_run_choosing(
             None => false,
         };
         let full = match &new.limits {
-            Some(limits) => !has_capacity(tx, now, agent.id, agent.max_concurrent, limits)?,
+            Some(limits) => !has_capacity(tx, now, agent.id, limits)?,
             None => false,
         };
         // Like the limits, the gates only apply when the caller runs a queue.
@@ -1139,7 +1152,9 @@ pub fn create_run_choosing(
             {
                 let waiting: i64 = tx.query_row(
                     &format!(
-                        "SELECT COUNT(*) FROM run q WHERE q.agent_id = ?1
+                        "SELECT COUNT(*) FROM run q JOIN agent qa ON qa.id = q.agent_id
+                         WHERE COALESCE(qa.shares_limits_of, qa.id) =
+                               (SELECT COALESCE(shares_limits_of, id) FROM agent WHERE id = ?1)
                            AND q.status = 'queued' AND NOT {} AND NOT {}",
                         blocker_hold::WAITS,
                         cycles::WAITS
@@ -1363,18 +1378,17 @@ fn has_capacity(
     conn: &Connection,
     now: i64,
     agent_id: i64,
-    max_concurrent: i64,
     limits: &Limits,
 ) -> Result<bool, StoreError> {
     if local_running(conn)? >= limits.max_runs {
         return Ok(false);
     }
-    let mine: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM run WHERE agent_id = ?1 AND status IN ('starting', 'running')",
+    let full: bool = conn.query_row(
+        &format!("SELECT {} FROM agent a WHERE a.id = ?1", agent_full!()),
         [agent_id],
         |row| row.get(0),
     )?;
-    if mine >= max_concurrent {
+    if full {
         return Ok(false);
     }
     Ok(next_startable(conn, now)?.is_none())
@@ -1392,15 +1406,16 @@ fn local_running(conn: &Connection) -> Result<i64, StoreError> {
 
 /// A condition on a queued run `q` with its agent `a`: no paused workflow or
 /// workflow hold keeps it back, and its agent is below `max_concurrent`.
-pub(crate) const NOT_HELD_AND_AGENT_FREE: &str = "NOT EXISTS (SELECT 1 FROM workflow w
-                           WHERE w.id = q.workflow_id
-                             AND (w.paused_at IS NOT NULL
-                                  OR EXISTS (SELECT 1 FROM issue_label il
-                                             WHERE il.issue_id = q.issue_id
-                                               AND il.label_id = w.hold_label)))
-           AND (SELECT COUNT(*) FROM run x
-                WHERE x.agent_id = q.agent_id AND x.status IN ('starting', 'running'))
-               < a.max_concurrent";
+pub(crate) const NOT_HELD_AND_AGENT_FREE: &str = concat!(
+    "NOT EXISTS (SELECT 1 FROM workflow w
+                 WHERE w.id = q.workflow_id
+                   AND (w.paused_at IS NOT NULL
+                        OR EXISTS (SELECT 1 FROM issue_label il
+                                   WHERE il.issue_id = q.issue_id
+                                     AND il.label_id = w.hold_label)))
+     AND NOT ",
+    agent_full!()
+);
 
 /// A condition on a queued run `q` with its agent `a` at time `now`: the run
 /// is not waiting for a time (a restart waits for the usage limit to reset),
@@ -1410,8 +1425,9 @@ pub(crate) fn not_waiting(now: i64) -> String {
     format!(
         "(q.not_before IS NULL OR q.not_before <= {now})
            AND (q.restart_of IS NOT NULL OR a.auto_restart = 0 OR NOT EXISTS (
-                SELECT 1 FROM run l WHERE l.agent_id = q.agent_id AND l.limit_hit = 1
-                  AND l.limit_reset_at > {now}))"
+                SELECT 1 FROM run l JOIN agent la ON la.id = l.agent_id
+                WHERE COALESCE(la.shares_limits_of, la.id) = COALESCE(a.shares_limits_of, a.id)
+                  AND l.limit_hit = 1 AND l.limit_reset_at > {now}))"
     )
 }
 
@@ -1881,11 +1897,10 @@ pub fn queue_view(
         allowed.is_none_or(|keys| keys.iter().any(|key| key == project))
             && agent_id.is_none_or(|wanted| wanted == agent)
     };
-    let mut stmt = conn.prepare(
-        "SELECT r.id, r.agent_id, u.name, p.key, i.number, r.queued_at,
-                (SELECT COUNT(*) FROM run x
-                 WHERE x.agent_id = r.agent_id AND x.status IN ('starting', 'running'))
-                    >= a.max_concurrent,
+    let mut stmt = conn.prepare(concat!(
+        "SELECT r.id, r.agent_id, u.name, p.key, i.number, r.queued_at, ",
+        agent_full!(),
+        ",
                 r.context_id IS NOT NULL AND EXISTS (
                     SELECT 1 FROM run cx WHERE cx.context_id = r.context_id
                       AND cx.status IN ('starting', 'running')),
@@ -1895,8 +1910,8 @@ pub fn queue_view(
          JOIN user u ON u.id = a.user_id
          JOIN issue i ON i.id = r.issue_id
          JOIN project p ON p.id = r.project_id
-         WHERE r.status = 'queued' ORDER BY r.queued_at, r.id",
-    )?;
+         WHERE r.status = 'queued' ORDER BY r.queued_at, r.id"
+    ))?;
     let rows = stmt.query_map([], |row| {
         Ok((
             row.get::<_, i64>(0)?,

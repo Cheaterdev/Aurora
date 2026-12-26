@@ -88,8 +88,8 @@ async fn populated_version_seven_database_gains_initiatives_and_keeps_its_data()
     let count = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
     assert_eq!(count("SELECT COUNT(*) FROM issue"), 2);
     assert_eq!(count("SELECT COUNT(*) FROM comment"), 1);
-    // The old event, initiative.created and two issue.updated.
-    assert_eq!(count("SELECT COUNT(*) FROM event"), 4);
+    // The old event, two for the person's own team, initiative.created and two issue.updated.
+    assert_eq!(count("SELECT COUNT(*) FROM event"), 6);
 
     let old = Connection::open(&backup).unwrap();
     let tables: i64 = old

@@ -604,7 +604,10 @@ pub fn list_issues(
     }
     if let Some(assignee_id) = filter.assignee_id {
         conditions.push("i.assignee_id = ?".into());
-        values.push(SqlValue::Integer(assignee_id));
+        values.push(SqlValue::Integer(crate::teams::assignee_for(
+            conn,
+            assignee_id,
+        )?));
     }
     if let Some(context_id) = filter.context_id {
         conditions.push("i.context_id = ?".into());
@@ -690,12 +693,21 @@ pub fn create_issue(
     let routed = intake::route_new(tx, actor, project.id)?;
     let column_id = routed.unwrap_or(asked);
     crate::completion::guard_create(tx, actor, &project, column_id)?;
-    if let Some(id) = new.assignee_id {
-        check_assignee(tx, id)?;
-    }
-    if let Some(id) = new.context_id {
-        crate::project_contexts::check_tag(tx, project.id, id)?;
-    }
+    let assignee_id = match new.assignee_id {
+        Some(id) => {
+            check_assignee(tx, id)?;
+            Some(crate::teams::assignee_for(tx, id)?)
+        }
+        None => None,
+    };
+    let context_id = match (new.context_id, assignee_id) {
+        (Some(id), _) => {
+            crate::project_contexts::check_tag(tx, project.id, id)?;
+            Some(id)
+        }
+        (None, Some(team)) => crate::teams::area_for(tx, team, project.id, None)?,
+        (None, None) => None,
+    };
     let parent_id = new
         .parent
         .map(|number| check_parent(tx, &project, number, None))
@@ -712,7 +724,7 @@ pub fn create_issue(
             from_column: None,
             to_column: column_id,
             type_id,
-            assignee: new.assignee_id,
+            assignee: assignee_id,
             priority: new.priority.map(|p| p.as_str().to_string()),
             labels: labels.clone(),
             // A card being created is in no cycle yet.
@@ -753,13 +765,13 @@ pub fn create_issue(
             column_id,
             title,
             description,
-            new.assignee_id,
+            assignee_id,
             parent_id,
             new.priority,
             last + POSITION_STEP,
             now,
             new.initiative,
-            new.context_id
+            context_id
         ],
     )?;
     let id = tx.last_insert_rowid();
@@ -778,8 +790,8 @@ pub fn create_issue(
         "type_id": type_id,
         "column_id": column_id,
         "parent": new.parent,
-        "assignee_id": new.assignee_id,
-        "context_id": new.context_id,
+        "assignee_id": assignee_id,
+        "context_id": context_id,
         "initiative": new.initiative,
         "priority": new.priority,
         "labels": labels,
@@ -885,11 +897,14 @@ pub fn update_issue(
             );
         }
     }
-    if let Some(assignee) = patch.assignee_id {
+    let mut given_to = None;
+    if let Some(mut assignee) = patch.assignee_id {
         if let Some(id) = assignee {
             check_assignee(tx, id)?;
+            assignee = Some(crate::teams::assignee_for(tx, id)?);
         }
         if assignee != current.assignee_id {
+            given_to = assignee;
             next.assignee_id = assignee;
             changed(
                 &mut changes,
@@ -922,6 +937,24 @@ pub fn update_issue(
             json!(current.context_id),
             json!(context),
         );
+    }
+    // The team's area comes with it, unless the same change names one.
+    if let Some(team) = given_to
+        && patch.context_id.is_none()
+        && let Some(id) = crate::teams::area_for(tx, team, project.id, current.context_id)?
+    {
+        // An agent cannot leave an area which limits it this way either.
+        let held = crate::agents::agent_access(tx, actor.user_id)?.is_some()
+            && crate::write_limit::check_context_change(tx, actor, current.id).is_err();
+        if !held {
+            next.context_id = Some(id);
+            changed(
+                &mut changes,
+                "context_id",
+                json!(current.context_id),
+                json!(id),
+            );
+        }
     }
     if let Some(initiative) = patch.initiative {
         if let Some(id) = initiative {
