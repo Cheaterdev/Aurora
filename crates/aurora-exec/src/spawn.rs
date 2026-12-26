@@ -36,7 +36,8 @@ pub struct Spec<'a> {
     /// settings, hooks and permission rules from the folder it starts in.
     pub context_dir: Option<&'a Path>,
     /// The context's build folder (created here) and the variables that name
-    /// it. A variable the process environment already has is left as it is.
+    /// it. They replace what this process's environment has: an inherited one
+    /// would put every run, also those going at once, into the same folder.
     pub build: Option<(&'a Path, &'a [String])>,
     /// Added after the agent's own arguments (a resume reference).
     pub extra_args: &'a [String],
@@ -198,19 +199,13 @@ pub fn prepare(spec: &Spec<'_>) -> Result<Prepared, String> {
             command.env(name, value);
         }
     }
-    if let Some((folder, vars)) = spec.build {
-        let mut wanted: Vec<&String> = Vec::new();
+    if let Some((folder, vars)) = spec.build
+        && !vars.is_empty()
+    {
+        std::fs::create_dir_all(folder)
+            .map_err(|err| format!("could not create {}: {err}", folder.display()))?;
         for name in vars {
-            if std::env::var_os(name).is_none() {
-                wanted.push(name);
-            }
-        }
-        if !wanted.is_empty() {
-            std::fs::create_dir_all(folder)
-                .map_err(|err| format!("could not create {}: {err}", folder.display()))?;
-            for name in wanted {
-                command.env(name, folder);
-            }
+            command.env(name, folder);
         }
     }
     command
@@ -352,18 +347,18 @@ mod tests {
     }
 
     #[test]
-    fn a_value_the_environment_already_has_wins() {
-        let data = std::env::temp_dir().join(format!("aurora-spawn-wins-{}", std::process::id()));
-        let folder = crate::build::folder(&data, 3, "AA");
-        // PATH is set in every test environment.
-        let vars = vec!["PATH".to_string()];
-        let command = prepared_with(&data, Some((&folder, &vars)));
-        assert_ne!(
-            env_of(&command, "PATH"),
-            Some(Some(folder.into_os_string()))
+    fn the_build_folder_replaces_a_value_the_environment_already_has() {
+        let data = tempfile::tempdir().expect("temp folder");
+        let folder = crate::build::folder(data.path(), 3, "AA");
+        // Cargo sets this for every test run.
+        assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
+        let vars = vec!["CARGO_MANIFEST_DIR".to_string()];
+        let command = prepared_with(data.path(), Some((&folder, &vars)));
+        assert_eq!(
+            env_of(&command, "CARGO_MANIFEST_DIR"),
+            Some(Some(folder.clone().into_os_string()))
         );
-        assert!(!crate::build::folder(&data, 3, "AA").exists());
-        let _ = std::fs::remove_dir_all(&data);
+        assert!(folder.is_dir());
     }
 
     #[test]

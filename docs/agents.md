@@ -887,9 +887,11 @@ gets the folder in the environment variables named by `AURORA_BUILD_FOLDER_VARS`
 (names separated by commas or spaces; default `CARGO_TARGET_DIR`, so Rust
 builds into it). For another toolchain list its variable, for example
 `AURORA_BUILD_FOLDER_VARS=CARGO_TARGET_DIR,GOCACHE`; Aurora does not detect
-toolchains. A variable the server's own environment already sets keeps its
-value, and a run without a context is unchanged. A remote worker does the same
-under its own data folder and reads the setting from its own environment.
+toolchains. The build folder replaces a value of these variables that the
+server's own environment has, so that runs going at once never share one; to
+keep the server's value, leave the variable out of the list. A run without a
+context is unchanged. A remote worker does the same under its own data folder
+and reads the setting from its own environment.
 **The folder grows** with every build and nothing prunes it. Resetting or
 deleting the context removes it (on the server; a worker's folder stays until
 removed by hand).
