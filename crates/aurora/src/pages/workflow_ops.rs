@@ -10,7 +10,7 @@ use aurora_store::workflow_layout::BLOCK;
 use serde_json::{Value, json};
 
 use super::workflow_canvas::{is_block, items, text};
-use super::workflow_fields::Choices;
+use super::workflow_fields::{Choices, is_planner, is_planning};
 
 fn count(list: &[Value], key: &str) -> usize {
     list.iter().filter(|item| text(item, "key") == key).count()
@@ -220,14 +220,17 @@ fn add_block(def: &mut Value, kind: &str, choices: &Choices) -> bool {
 fn add_trigger(def: &mut Value, on: &str, sent: &HashMap<String, String>) -> bool {
     let wanted = sent.get("new.to").map_or("", String::as_str);
     let nodes = items(def, "nodes");
-    let to = if nodes.iter().any(|n| text(n, "key") == wanted) {
-        wanted.to_string()
-    } else {
-        match nodes.first() {
-            Some(node) => text(node, "key").to_string(),
-            None => return false,
-        }
+    // Only a planning step can wait for an approved idea.
+    let fits = |n: &&Value| !is_planning(on) || is_planner(n);
+    let Some(node) = nodes
+        .iter()
+        .filter(fits)
+        .find(|n| text(n, "key") == wanted)
+        .or_else(|| nodes.iter().find(fits))
+    else {
+        return false;
     };
+    let to = text(node, "key").to_string();
     let mut asked = sent.clone();
     asked.insert("new.from".into(), String::new());
     asked.insert("new.to".into(), to);

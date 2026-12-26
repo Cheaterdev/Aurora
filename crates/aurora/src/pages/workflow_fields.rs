@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 
 use aurora_store::automations::TRIGGERS;
+use aurora_store::idea_planner;
 use aurora_store::validation_policy::Trigger;
 use aurora_store::workflow_checks::EVENTS;
 use aurora_store::workflows::{Problem, RIGHTS};
@@ -219,7 +220,11 @@ pub fn link_group(i: usize, link: &Value, def: &Value, choices: &Choices) -> Gro
         ops: vec![(format!("delete-link:{i}"), "Delete link")],
         fields: vec![
             chosen(f("from", "When", Text), nodes.clone()),
-            labelled(f("on", "Event", Required), words(TRIGGERS, trigger_words)),
+            labelled(f("on", "Event", Required), {
+                let mut events = words(TRIGGERS, trigger_words);
+                events.extend(planning_event(link, def));
+                events
+            }),
             f("condition", "Only if", Json),
             labelled(f("action.kind", "Then", Required), actions),
             chosen(f("to", "Step", Text), nodes),
@@ -313,6 +318,38 @@ pub fn link_group(i: usize, link: &Value, def: &Value, choices: &Choices) -> Gro
         group.fields.retain(|field| !none.contains(&field.name));
     }
     group
+}
+
+pub fn is_planning(on: &str) -> bool {
+    on == idea_planner::TRIGGER || on == idea_planner::INITIATIVE_TRIGGER
+}
+
+pub fn is_planner(node: &Value) -> bool {
+    node["rights"]
+        .as_array()
+        .is_some_and(|rights| rights.iter().any(|r| r == idea_planner::RIGHT))
+}
+
+/// The one entry for an approved idea. A link saved under either name of the
+/// event keeps that name, so saving does not rewrite it.
+fn planning_event(link: &Value, def: &Value) -> Option<(String, String)> {
+    let on = text(link, "on");
+    let value = if is_planning(on) {
+        on
+    } else {
+        let starts = matches!(
+            link["action"]["kind"].as_str(),
+            None | Some("" | "start_node")
+        );
+        let to_planner = items(def, "nodes")
+            .iter()
+            .any(|n| text(n, "key") == text(link, "to") && is_planner(n));
+        if !(text(link, "from").is_empty() && starts && to_planner) {
+            return None;
+        }
+        idea_planner::INITIATIVE_TRIGGER
+    };
+    Some((value.to_string(), capital(trigger_words(value))))
 }
 
 /// The event and the action fields of a block that requires tests.

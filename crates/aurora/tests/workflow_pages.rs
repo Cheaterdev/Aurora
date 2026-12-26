@@ -337,6 +337,87 @@ async fn a_definition_is_checked_and_saved_from_its_text_and_its_fields() {
 }
 
 #[tokio::test]
+async fn both_planning_triggers_read_as_idea_approved_and_keep_their_name() {
+    let server = Server::start().await;
+    let definition = json!({
+        "name": "build",
+        "budget": { "max_runs_per_day": 5 },
+        "nodes": [
+            { "key": "a", "role": "Builder", "agent": "bot" },
+            { "key": "plan", "role": "Planner", "agent": "bot", "rights": ["read", "plan_ideas"] }
+        ],
+        "links": [
+            { "key": "older", "on": "idea.approved",
+              "action": { "kind": "start_node" }, "to": "plan" },
+            { "key": "newer", "on": "initiative.approved",
+              "action": { "kind": "start_node" }, "to": "plan" },
+            { "key": "build", "on": "issue.created",
+              "action": { "kind": "start_node" }, "to": "a" }
+        ]
+    });
+    let (status, body) = server
+        .api(
+            "POST",
+            "/projects/WEB/workflows",
+            json!({ "definition": definition }),
+        )
+        .await;
+    assert_eq!(status, 201, "{body}");
+
+    let editor = server.page("/p/WEB/workflows/build").await;
+    assert!(!editor.body.contains("(unknown)"), "{}", editor.body);
+    for part in [
+        // Each link keeps its own name behind the one entry it is offered.
+        "<option value=\"idea.approved\" selected>Idea approved</option>",
+        "<option value=\"initiative.approved\" selected>Idea approved</option>",
+        "data-wf-trigger=\"initiative.approved\">An idea approved</button>",
+    ] {
+        assert!(editor.body.contains(part), "{part}: {}", editor.body);
+    }
+    assert_eq!(editor.body.matches(">Idea approved</option>").count(), 2);
+    let list = server.page("/p/WEB/workflows").await;
+    for body in [&editor.body, &list.body] {
+        assert!(!body.contains("Idea.approved"), "{body}");
+        assert!(!body.contains("Initiative.approved"), "{body}");
+    }
+
+    let (text, _) = draft_of(&editor.body);
+    let fields = [
+        ("base", text.as_str()),
+        ("text", text.as_str()),
+        ("version", "1"),
+        ("links.0.on", "idea.approved"),
+        ("links.1.on", "initiative.approved"),
+        ("nodes.0.role", "Maker"),
+        ("op", "save"),
+    ];
+    let saved = server.post("/p/WEB/workflows/build", &fields).await;
+    assert_eq!(saved.status, 303, "{}", saved.body);
+    let (_, now) = server
+        .api("GET", "/projects/WEB/workflows/build", Value::Null)
+        .await;
+    assert_eq!(now["definition"]["links"][0]["on"], "idea.approved");
+    assert_eq!(now["definition"]["links"][1]["on"], "initiative.approved");
+
+    // With a step picked that does not plan, the trigger goes to one that does.
+    let added = server
+        .post(
+            "/p/WEB/workflows/build",
+            &[
+                ("base", &text),
+                ("text", &text),
+                ("new.to", "a"),
+                ("op", "add-trigger:initiative.approved"),
+            ],
+        )
+        .await;
+    let (_, draft) = draft_of(&added.body);
+    assert_eq!(draft["links"][3]["on"], "initiative.approved");
+    assert_eq!(draft["links"][3]["to"], "plan");
+    server.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_blank_workflow_becomes_a_saved_webhook_rule_with_nothing_to_delete() {
     let server = Server::start().await;
     let page = "/p/WEB/workflow-new";

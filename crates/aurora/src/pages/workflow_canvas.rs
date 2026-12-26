@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 
+use aurora_store::idea_planner;
 use aurora_store::workflow_layout::{BLOCK, Layout, START};
 use aurora_store::workflows::Problem;
 use maud::{Markup, html};
@@ -64,6 +65,7 @@ pub fn trigger_words(on: &str) -> &str {
         "issue.completed" => "task completed",
         "validation.requested" => "Run now",
         "issue.moving" => "card about to move",
+        idea_planner::TRIGGER | idea_planner::INITIATIVE_TRIGGER => "idea approved",
         other => other,
     }
 }
