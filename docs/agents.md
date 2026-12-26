@@ -250,6 +250,29 @@ A run starts only if the agent is enabled and the card's project is in its
 replayed from old events: the runner starts at the newest event the first time
 the server runs.
 
+### Asking a team why
+
+When a **person** mentions a team that has worked on the card, or replies to
+what it wrote there, the team is only asked a question. The reply needs no
+mention: it goes to the team that last wrote in the thread. A mention of a team
+that has not worked on the card starts an ordinary `mentioned` run, as does a
+mention written by an agent.
+
+The run that answers continues the team's thread on the card. It changes
+nothing:
+
+- its key only reads, it gets no working copy and never the agent's
+  `work_dir`, and Claude Code is started with `Edit`, `Write`, `NotebookEdit`,
+  `Bash` and `PowerShell` disallowed (another program gets no such arguments);
+- it is not the card's active run, and waits only for a free slot and for the
+  same team's other run on the card;
+- no hold, gate or workflow applies to it, and it is not restarted;
+- Aurora posts what the program said last as a reply in the question's thread.
+  Names in that reply mention nobody.
+
+So to have such a team **work** again, move or assign the card, or start a run;
+a mention no longer does it.
+
 ```bash
 curl -s -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
   -H "Idempotency-Key: demo-run-0001" \

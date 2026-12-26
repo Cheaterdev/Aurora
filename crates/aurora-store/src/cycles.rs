@@ -589,7 +589,7 @@ pub fn set_required(
 /// open cycle, or to meet the cycle's rules.
 pub(crate) fn waits() -> String {
     format!(
-        "(q.status = 'queued'
+        "(q.status = 'queued' AND q.question_id IS NULL
           AND ((EXISTS (SELECT 1 FROM project cp
                         WHERE cp.id = q.project_id AND cp.require_open_cycle <> 0)
                 AND NOT EXISTS (SELECT 1 FROM cycle_card cm JOIN cycle cc ON cc.id = cm.cycle_id

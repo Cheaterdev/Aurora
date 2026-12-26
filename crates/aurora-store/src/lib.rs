@@ -73,6 +73,7 @@ pub mod preferences;
 pub mod project_contexts;
 pub mod projects;
 pub mod prompt;
+pub mod questions;
 pub mod remote_base_builds;
 pub mod remote_runs;
 pub mod removal;

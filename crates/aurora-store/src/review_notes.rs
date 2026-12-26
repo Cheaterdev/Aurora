@@ -269,7 +269,8 @@ pub fn rework(
                AND r.state = 'changes_requested'
                AND a.enabled = 1 AND u.role = 'agent' AND u.disabled = 0
                AND NOT EXISTS (SELECT 1 FROM run WHERE issue_id = i.id
-                               AND status IN ('queued', 'starting', 'running'))",
+                               AND status IN ('queued', 'starting', 'running')
+                               AND question_id IS NULL)",
             params![key, number],
             |row| {
                 Ok(Rework {

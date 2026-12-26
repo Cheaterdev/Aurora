@@ -25,7 +25,7 @@ macro_rules! unintegrated {
                         WHERE ch.issue_id = b.id AND ch.state IN ('open', 'published'))
                 OR EXISTS (SELECT 1 FROM run br
                            WHERE br.issue_id = b.id AND br.status IN ('starting', 'running')
-                             AND br.branch IS NOT NULL)))"
+                             AND br.branch IS NOT NULL AND br.question_id IS NULL)))"
     };
 }
 

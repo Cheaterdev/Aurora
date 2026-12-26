@@ -104,7 +104,8 @@ pub(crate) fn problem(
         }
     }
     let newer: bool = tx.query_row(
-        "SELECT EXISTS (SELECT 1 FROM run WHERE issue_id = ?1 AND id > ?2 AND id <> ?3)",
+        "SELECT EXISTS (SELECT 1 FROM run WHERE issue_id = ?1 AND id > ?2 AND id <> ?3
+                        AND question_id IS NULL)",
         params![issue_id, restart_of, this.unwrap_or(0)],
         |row| row.get(0),
     )?;

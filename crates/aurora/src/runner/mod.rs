@@ -413,6 +413,20 @@ fn budget_text(stop: &BudgetStop) -> String {
     }
 }
 
+/// What a question's run answered: the text of the session's result line, or
+/// all it printed for a program whose output is not read.
+pub(crate) fn answer_of(
+    adapter: Option<&adapter::Adapter>,
+    last: usage::LastWords,
+    output: &str,
+) -> Option<String> {
+    if adapter.is_some_and(|adapter| adapter.reads_stream) {
+        last.text.filter(|_| !last.error)
+    } else {
+        Some(output.to_string())
+    }
+}
+
 fn describe(duration: Duration) -> String {
     let secs = duration.as_secs_f64();
     if secs.fract() == 0.0 {
@@ -450,6 +464,7 @@ impl aurora_store::workflow_engine::NodeStarter for Runner {
                 fresh: false,
             },
             Some(&request.mark),
+            false,
         )
     }
 }
@@ -630,19 +645,23 @@ impl Runner {
         now: i64,
         request: &StartRequest,
     ) -> Result<Created, StoreError> {
-        self.create_marked(tx, now, request, None)
+        self.create_marked(tx, now, request, None, false)
     }
 
+    /// `question`: the run only answers the comment `request.comment_id`.
     fn create_marked(
         &self,
         tx: &Transaction<'_>,
         now: i64,
         request: &StartRequest,
         mark: Option<&aurora_store::workflow_engine::Mark<'_>>,
+        question: bool,
     ) -> Result<Created, StoreError> {
         let edited = request.message.is_some();
         let create = if mark.is_some_and(|mark| mark.is_plan_check()) {
             runs::create_plan_check_run
+        } else if question {
+            runs::create_question_run
         } else {
             runs::create_run_choosing
         };
@@ -1284,6 +1303,7 @@ impl Runner {
             return Ok(());
         };
         let review = trigger.review;
+        let question = trigger.question.then_some(trigger.comment_id).flatten();
         let mut request = StartRequest {
             agent_id: trigger.agent_id,
             project,
@@ -1311,7 +1331,10 @@ impl Runner {
                 if let Some(review) = review {
                     request.message = Some(aurora_store::reviews::reviewer_prompt(tx, review)?);
                 }
-                runner.create_in_tx(tx, now_millis(), &request)
+                if let Some(comment) = question {
+                    request.message = Some(aurora_store::questions::message(tx, comment)?);
+                }
+                runner.create_marked(tx, now_millis(), &request, None, question.is_some())
             })
             .await;
         match outcome {
@@ -1789,7 +1812,7 @@ impl Runner {
         control: &Control,
     ) -> Option<(Outcome, Option<i64>)> {
         let fail = |text: String| Some((Outcome::new(RunStatus::Failed).error(text), None));
-        let (detail, agent, context, build_key, pending, base_folder, seen) = match self
+        let (detail, agent, context, build_key, pending, base_folder, seen, question) = match self
             .inner
             .store
             .read(move |c| {
@@ -1817,7 +1840,10 @@ impl Runner {
                     Some(id) => threads::seen_commit(c, id)?,
                     None => None,
                 };
-                Ok((detail, agent, context, build_key, pending, base_folder, seen))
+                let question = aurora_store::questions::is_question(c, run_id)?;
+                Ok((
+                    detail, agent, context, build_key, pending, base_folder, seen, question,
+                ))
             })
             .await
         {
@@ -1827,9 +1853,13 @@ impl Runner {
         if detail.run.status != RunStatus::Starting {
             return None;
         }
-        let Some(private) = agent.private.clone() else {
+        let Some(mut private) = agent.private.clone() else {
             return fail("the agent's command is not available".into());
         };
+        // A question is answered away from any folder the agent works in.
+        if question {
+            private.work_dir = None;
+        }
         // What a context needs from this agent program; none for a program
         // that has no provider (it runs without resuming).
         let adapter = adapter::for_agent(agent.tool.as_deref(), &private.command);
@@ -1940,12 +1970,19 @@ impl Runner {
             base_url,
             secret: key.to_string(),
         };
-        let session_args = |resume: &Option<String>, fork: &Option<threads::PendingFork>| match (
-            resume, fork, provider,
-        ) {
-            (Some(session), _, Some(provider)) => provider.resume_args(session),
-            (None, Some(fork), Some(provider)) => provider.fork_args(&fork.session),
-            _ => Vec::new(),
+        let session_args = |resume: &Option<String>, fork: &Option<threads::PendingFork>| {
+            let mut args: Vec<String> = adapter
+                .filter(|_| question)
+                .map(|a| a.read_only_args.iter().map(|s| s.to_string()).collect())
+                .unwrap_or_default();
+            match (resume, fork, provider) {
+                (Some(session), _, Some(provider)) => args.extend(provider.resume_args(session)),
+                (None, Some(fork), Some(provider)) => {
+                    args.extend(provider.fork_args(&fork.session));
+                }
+                _ => {}
+            }
+            args
         };
         let mut spawned = match self
             .spawn_agent(
@@ -2295,6 +2332,9 @@ impl Runner {
         outcome.refused = report.refused;
         outcome.plan_verdict = report.verdict;
         outcome.item_marks = report.items;
+        if question {
+            outcome.answer = answer_of(adapter, feed.last_words(), &output_tail);
+        }
         outcome.exit_code = code.map(i64::from);
         outcome.output_tail = output_tail;
         outcome.truncated = truncated;

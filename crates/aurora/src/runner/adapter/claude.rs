@@ -12,6 +12,14 @@ pub static ADAPTER: Adapter = Adapter {
     sessions: Some(&provider::CLAUDE),
     reads_stream: true,
     mcp_args,
+    read_only_args: &[
+        "--disallowedTools",
+        "Edit",
+        "Write",
+        "NotebookEdit",
+        "Bash",
+        "PowerShell",
+    ],
 };
 
 /// `--mcp-config <file>`, unless the agent's own arguments already point it at

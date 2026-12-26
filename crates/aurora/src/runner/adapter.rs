@@ -33,6 +33,9 @@ pub struct Adapter {
     /// The arguments, added after the agent's own, that point the program at
     /// the MCP config file; `{mcp_config}` stands for its path. Empty: none.
     pub mcp_args: fn(&[String]) -> Vec<String>,
+    /// The arguments, added for a run that only answers a question, that keep
+    /// the program from changing files or running commands. Empty: it has none.
+    pub read_only_args: &'static [&'static str],
 }
 
 impl Adapter {
@@ -125,6 +128,7 @@ mod tests {
         sessions: None,
         reads_stream: false,
         mcp_args: none,
+        read_only_args: &[],
     };
 
     #[test]

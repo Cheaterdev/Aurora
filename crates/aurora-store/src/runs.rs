@@ -1037,7 +1037,27 @@ pub fn create_run_choosing(
     new: NewRun,
     pick: &contexts::Pick,
 ) -> Result<Created, StoreError> {
-    create(tx, now, actor, new, pick, false)
+    create(tx, now, actor, new, pick, Kind::Work)
+}
+
+/// [`create_run_choosing`] for a run that answers the question of the comment
+/// `new.comment_id` (see [`crate::questions`]).
+pub fn create_question_run(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: Option<i64>,
+    new: NewRun,
+    pick: &contexts::Pick,
+) -> Result<Created, StoreError> {
+    create(tx, now, actor, new, pick, Kind::Question)
+}
+
+/// What a run is for, as far as creating it goes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Work,
+    PlanCheck,
+    Question,
 }
 
 /// [`create_run_choosing`] for the validator of a workflow's plan. It changes
@@ -1049,7 +1069,7 @@ pub fn create_plan_check_run(
     new: NewRun,
     pick: &contexts::Pick,
 ) -> Result<Created, StoreError> {
-    create(tx, now, actor, new, pick, true)
+    create(tx, now, actor, new, pick, Kind::PlanCheck)
 }
 
 fn create(
@@ -1058,8 +1078,10 @@ fn create(
     actor: Option<i64>,
     mut new: NewRun,
     pick: &contexts::Pick,
-    plan_check: bool,
+    kind: Kind,
 ) -> Result<Created, StoreError> {
+    let plan_check = kind == Kind::PlanCheck;
+    let question_id = new.comment_id.filter(|_| kind == Kind::Question);
     if let Some(event) = new.trigger_event_id {
         let existing: Option<i64> = tx
             .query_row(
@@ -1123,12 +1145,13 @@ fn create(
     }
     let active: Option<i64> = tx
         .query_row(
-            "SELECT id FROM run WHERE issue_id = ?1 AND status IN ('queued', 'starting', 'running')",
+            "SELECT id FROM run WHERE issue_id = ?1 AND status IN ('queued', 'starting', 'running')
+             AND question_id IS NULL",
             [issue_id],
             |row| row.get(0),
         )
         .optional()?;
-    if let Some(active) = active {
+    if let Some(active) = active.filter(|_| question_id.is_none()) {
         return Err(conflict(format!(
             "{identifier} already has an active run (run {active})"
         )));
@@ -1163,13 +1186,13 @@ fn create(
         let context_busy = match context_id {
             Some(id) => context_is_busy(tx, id)?,
             None => false,
-        };
+        } || crate::questions::team_busy(tx, issue_id, agent.id)?;
         let full = match &new.limits {
             Some(limits) => !has_capacity(tx, now, agent.id, limits)?,
             None => false,
         };
         // Like the limits, the gates only apply when the caller runs a queue.
-        if new.limits.is_some() {
+        if new.limits.is_some() && question_id.is_none() {
             let subject = gates::Subject::Issue {
                 project_id,
                 issue_id,
@@ -1237,9 +1260,10 @@ fn create(
                           boot_id, message, template_source, template_id, edited, error,
                           finished, created, created_by, queued_at, trigger_comment_id,
                           requested_base_branch, context_id, context_reason, project_context_id,
-                          project_context_name, project_context_revision, context_model, context_effort)
+                          project_context_name, project_context_revision, context_model, context_effort,
+                          question_id)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-                 ?19, ?20, ?21, ?22, ?23, ?24, ?25)",
+                 ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)",
         params![
             agent.id,
             issue_id,
@@ -1266,6 +1290,7 @@ fn create(
             selected.revision,
             selected.model,
             selected.effort,
+            question_id,
         ],
     )
     .map_err(|err| {
@@ -1291,7 +1316,8 @@ fn create(
     let elsewhere = new.limits.is_some()
         && area != tag
         && !areas::hold_for(tx, project_id, issue_id, Some((now, id)))?.is_empty();
-    if new.failed.is_none() && !queued && (elsewhere || held_back(tx, id)?) {
+    if new.failed.is_none() && !queued && question_id.is_none() && (elsewhere || held_back(tx, id)?)
+    {
         queued = true;
         tx.execute(
             "UPDATE run SET status = 'queued', queued_at = ?1, trigger_comment_id = ?2,
@@ -1340,6 +1366,7 @@ fn create(
             "queued": queued,
             "hold": hold,
             "context_id": selected.id.or(context_id),
+            "question_id": question_id,
         }),
     )?;
     if !gate_blocks.is_empty() {
@@ -1523,25 +1550,34 @@ fn next_startable(conn: &Connection, now: i64) -> Result<Option<i64>, StoreError
     Ok(None)
 }
 
-/// What the execution gates say about starting the run now.
+/// What the execution gates say about starting the run now. Nothing holds a
+/// question's run back: it changes nothing.
 pub(crate) fn start_gates(conn: &Connection, run_id: i64) -> Result<gates::Decision, StoreError> {
     let project_id: i64 = conn.query_row(
         "SELECT project_id FROM run WHERE id = ?1",
         [run_id],
         |row| row.get(0),
     )?;
-    gates::evaluate(
-        conn,
-        gates::Operation::StartRun,
-        gates::Subject::Run { project_id, run_id },
-    )
+    let subject = gates::Subject::Run { project_id, run_id };
+    if crate::questions::is_question(conn, run_id)? {
+        return Ok(gates::Decision {
+            operation: gates::Operation::StartRun,
+            subject,
+            blocks: Vec::new(),
+        });
+    }
+    gates::evaluate(conn, gates::Operation::StartRun, subject)
 }
 
 /// A condition on a queued run `q`: its context (if any) has no run starting or
-/// running. A run waiting only for its context does not hold the others back.
+/// running, and its team none on its card. A run waiting only for that does not
+/// hold the others back.
 pub(crate) const CONTEXT_FREE: &str = "(q.context_id IS NULL OR NOT EXISTS (
         SELECT 1 FROM run cx WHERE cx.context_id = q.context_id
-          AND cx.status IN ('starting', 'running')))";
+          AND cx.status IN ('starting', 'running')))
+    AND NOT EXISTS (
+        SELECT 1 FROM run tm WHERE tm.issue_id = q.issue_id AND tm.agent_id = q.agent_id
+          AND tm.status IN ('starting', 'running'))";
 
 /// Whether a run of this context is starting or running.
 fn context_is_busy(conn: &Connection, context_id: i64) -> Result<bool, StoreError> {
@@ -1583,6 +1619,9 @@ fn arm_run(
     source: Option<CopySource<'_>>,
     base_branch: Option<&str>,
 ) -> Result<Armed, StoreError> {
+    // A question's run reads: it gets no working copy and a key that writes
+    // nothing.
+    let question = crate::questions::is_question(tx, run_id)?;
     let principal = Principal {
         user_id: agent.user_id,
         role: Role::Agent,
@@ -1594,7 +1633,7 @@ fn arm_run(
         &principal,
         agent.user_id,
         &format!("run-{run_id}"),
-        Scope::Write,
+        if question { Scope::Read } else { Scope::Write },
     )?;
     tx.execute(
         "UPDATE run SET key_id = ?1 WHERE id = ?2",
@@ -1607,7 +1646,10 @@ fn arm_run(
         .is_none_or(|private| private.work_dir.is_some());
     let mut branch = None;
     let mut worktree_state = WorktreeState::None;
-    if !fixed_folder && let Some(source) = source {
+    if !fixed_folder
+        && !question
+        && let Some(source) = source
+    {
         let repo: Option<(Option<String>, Option<String>)> = tx
             .query_row(
                 "SELECT repo_path, base_branch FROM project WHERE id = ?1",
@@ -2389,6 +2431,8 @@ pub struct Outcome {
     pub plan_verdict: Option<PlanVerdict>,
     /// What the agent's last lines said about the items of a batch.
     pub item_marks: Vec<ItemMark>,
+    /// What the agent said at its end; kept only for a question's run.
+    pub answer: Option<String>,
 }
 
 /// The state of a finished transcript file.
@@ -2423,6 +2467,7 @@ impl Outcome {
             refused: Vec::new(),
             plan_verdict: None,
             item_marks: Vec::new(),
+            answer: None,
         }
     }
 
@@ -2472,6 +2517,7 @@ pub fn finish_run(
     if !status.is_active() {
         return Ok(false);
     }
+    let question = crate::questions::is_question(tx, run_id)?;
     let error = outcome.error.as_deref().map(|e| clip(e, MAX_ERROR_CHARS));
     let duration_ms = started.map(|at| (now - at).max(0));
     let usage = outcome.usage.map(Usage::sane).unwrap_or_default();
@@ -2561,9 +2607,10 @@ pub fn finish_run(
     let report = report_of(&outcome);
     // A limited run that is restarted is not yet a matter for a person; the
     // Inbox hears of it when the restarts end.
+    // A question is not asked again by itself: its answer says why it failed.
     let restart = match outcome.limit_hit {
-        Some(hit) => crate::run_restart::plan(tx, now, run_id, hit.reset_at)?,
-        None => None,
+        Some(hit) if !question => crate::run_restart::plan(tx, now, run_id, hit.reset_at)?,
+        _ => None,
     };
     if let Some(ending) = RunOutcome::classify(
         outcome.status,
@@ -2641,7 +2688,7 @@ pub fn finish_run(
                 }),
             );
         }
-        if ending.notifies() && restart.is_none() {
+        if ending.notifies() && restart.is_none() && !question {
             notifications::add_for_run(tx, now, run_id, ending)?;
         }
     }
@@ -2655,6 +2702,17 @@ pub fn finish_run(
         "run.finished",
         &payload,
     )?;
+    if question {
+        crate::questions::answer(
+            tx,
+            now,
+            run_id,
+            outcome.status,
+            outcome.limit_hit.is_some(),
+            outcome.answer.as_deref(),
+            error.as_deref(),
+        )?;
+    }
     if let Some(hit) = outcome.limit_hit {
         // Its own event, so a consumer that only wants to pause delegation
         // until `reset_at` does not have to read every run's end.
@@ -2813,7 +2871,7 @@ pub fn uninspected_copies(conn: &Connection) -> Result<Vec<i64>, StoreError> {
          WHERE p.status = 'interrupted' AND p.worker_id IS NULL AND p.worktree_state = 'kept'
            AND p.worktree_note IN (?1, ?2) AND p.base_commit IS NOT NULL
            AND NOT EXISTS (SELECT 1 FROM run l WHERE l.issue_id = p.issue_id
-                           AND l.id > p.id AND l.started IS NOT NULL)
+                           AND l.id > p.id AND l.started IS NOT NULL AND l.question_id IS NULL)
          ORDER BY p.id",
     )?;
     let rows = stmt.query_map([NOT_INSPECTED, STOPPED_BEFORE_INSPECTION], |row| row.get(0))?;
@@ -3023,7 +3081,8 @@ pub(crate) fn totals_at(row: &Row<'_>, at: usize) -> rusqlite::Result<UsageTotal
 /// ends `canceled`, so it is not one of them.
 pub fn failed_runs(conn: &Connection, issue_id: i64) -> Result<i64, StoreError> {
     Ok(conn.query_row(
-        "SELECT COUNT(*) FROM run WHERE issue_id = ?1 AND status = 'failed'",
+        "SELECT COUNT(*) FROM run WHERE issue_id = ?1 AND status = 'failed'
+         AND question_id IS NULL",
         [issue_id],
         |row| row.get(0),
     )?)

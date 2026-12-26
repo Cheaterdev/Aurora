@@ -278,7 +278,8 @@ pub fn plan_again(
     }
     let busy: bool = tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM run r JOIN idea_planner_card c ON c.issue_id = r.issue_id
-             WHERE c.idea_id = ?1 AND r.status IN ('queued', 'starting', 'running'))",
+             WHERE c.idea_id = ?1 AND r.status IN ('queued', 'starting', 'running')
+               AND r.question_id IS NULL)",
         [idea.id],
         |r| r.get(0),
     )?;

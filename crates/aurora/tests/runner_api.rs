@@ -501,7 +501,7 @@ async fn a_redelivered_event_makes_no_second_run_and_history_is_not_replayed_on_
 }
 
 #[tokio::test]
-async fn an_issue_with_an_active_run_drops_the_next_trigger() {
+async fn a_mention_of_the_team_at_work_is_a_question_that_waits_for_its_run() {
     let server = Server::start().await;
     server.project("AA").await;
     let (_, user, _) = server.agent(&fake_agent(), &["--sleep", "30"]).await;
@@ -515,21 +515,22 @@ async fn an_issue_with_an_active_run_drops_the_next_trigger() {
         )
         .await;
     settle().await;
-    assert_eq!(
-        server.runs().await.len(),
-        1,
-        "an issue never has two active runs"
-    );
     let id = run["id"].as_i64().unwrap();
-    let cancelled = server
-        .api(
-            "POST",
-            &format!("/runs/{id}/cancel"),
-            Some(&server.owner),
-            None,
-        )
-        .await;
-    assert_eq!(cancelled.status, 200, "{}", cancelled.body);
+    let runs = server.runs().await;
+    let asked: Vec<_> = runs.iter().filter(|r| r["id"] != id).collect();
+    assert_eq!(asked.len(), 1, "{runs:?}");
+    assert_eq!(asked[0]["status"], "queued", "{runs:?}");
+    for id in [asked[0]["id"].as_i64().unwrap(), id] {
+        let cancelled = server
+            .api(
+                "POST",
+                &format!("/runs/{id}/cancel"),
+                Some(&server.owner),
+                None,
+            )
+            .await;
+        assert_eq!(cancelled.status, 200, "{}", cancelled.body);
+    }
 }
 
 #[tokio::test]

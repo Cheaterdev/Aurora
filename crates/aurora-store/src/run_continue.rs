@@ -141,7 +141,8 @@ fn left_elsewhere(conn: &Connection, run_id: i64) -> Result<Option<String>, Stor
                AND p.worktree_state = 'kept' AND p.has_changes
                AND (r.worker_id IS NOT NULL OR p.worker_id IS NOT NULL)
                AND p.id = (SELECT MAX(id) FROM run
-                           WHERE issue_id = r.issue_id AND id < r.id AND started IS NOT NULL)",
+                           WHERE issue_id = r.issue_id AND id < r.id AND started IS NOT NULL
+                             AND question_id IS NULL)",
             [run_id],
             |row| {
                 Ok((
@@ -276,6 +277,7 @@ fn stopped_copy(
                     p.base_ref, p.base_commit, p.has_changes, p.ahead, p.changed_files,
                     p.worker_id IS NULL AND COALESCE(p.worktree_repo, '') = COALESCE(?3, '')
              FROM run p WHERE p.issue_id = ?1 AND p.id < ?2 AND p.started IS NOT NULL
+               AND p.question_id IS NULL
              ORDER BY p.id DESC LIMIT 1",
             params![issue_id, run_id, repo],
             |row| {

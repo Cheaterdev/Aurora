@@ -1331,3 +1331,146 @@ async fn every_team_on_a_card_keeps_a_thread_of_its_own() {
     );
     server.shutdown().await;
 }
+
+// ---- questions ----
+
+#[tokio::test]
+async fn a_team_that_worked_on_a_card_answers_a_question_from_its_thread() {
+    let mut server = Server::boot_as(options(), true).await;
+    let said =
+        |text: &str| json!({"type": "result", "subtype": "success", "result": text}).to_string();
+    let (bot, checker) = (said("the builder's reason"), said("the reviewer's reason"));
+    server.agent("bot", &["--say", &bot], json!({})).await;
+    server
+        .agent("checker", &["--say", &checker], json!({}))
+        .await;
+    let columns = server.owner("GET", "/projects/AA/columns", None).await;
+    let column = |state: &str| {
+        columns
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["state_type"] == state)
+            .map(id_of)
+            .unwrap()
+    };
+    let block = |key: &str, state: &str, agent: &str, message: &str| {
+        json!({"key": key, "on": "issue.moved", "settle_seconds": 0,
+               "condition": {"field": "to_state_type", "op": "eq", "value": state},
+               "action": {"kind": "start_agent", "agent": agent, "message": message}})
+    };
+    server
+        .owner(
+            "POST",
+            "/projects/AA/workflows",
+            Some(json!({"definition": {
+                "name": "loop",
+                "budget": {"max_runs_per_day": 10},
+                "links": [
+                    block("build", "unstarted", "bot", "Build it."),
+                    block("review", "started", "checker", "Review it."),
+                    {"key": "note", "on": "run.finished", "settle_seconds": 0,
+                     "action": {"kind": "comment", "text": "a run ended"}},
+                ],
+            }})),
+        )
+        .await;
+    server
+        .owner(
+            "POST",
+            "/projects/AA/issues/1/move",
+            Some(json!({"column_id": column("completed")})),
+        )
+        .await;
+    server
+        .owner("POST", "/projects/AA/workflows/loop/enable", None)
+        .await;
+    let wait = async |sql: &str, want: i64| {
+        let started = Instant::now();
+        while server.sql::<i64>(sql) < want {
+            assert!(
+                started.elapsed() < Duration::from_secs(30),
+                "never {want}: {sql}"
+            );
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    };
+    let succeeded = "SELECT COUNT(*) FROM run WHERE status = 'succeeded'";
+    let noted = "SELECT COUNT(*) FROM comment WHERE body = 'a run ended'";
+    for (n, state) in (1..).zip(["unstarted", "started"]) {
+        server
+            .owner(
+                "POST",
+                "/projects/AA/issues/1/move",
+                Some(json!({"column_id": column(state)})),
+            )
+            .await;
+        wait(succeeded, n).await;
+        wait(noted, n).await;
+    }
+    let build: i64 = server.sql("SELECT MIN(id) FROM run");
+    let review: i64 = server.sql("SELECT MAX(id) FROM run");
+    let card = server.owner("GET", "/projects/AA/issues/1", None).await;
+
+    let asked = server
+        .owner(
+            "POST",
+            "/projects/AA/issues/1/comments",
+            Some(json!({"body": "@bot @checker why is it so?"})),
+        )
+        .await;
+    wait(succeeded, 4).await;
+    let answer = |agent: &str| {
+        format!(
+            "SELECT c.body FROM comment c JOIN user u ON u.id = c.author_id
+             WHERE u.name = '{agent}' AND c.parent_id = {} ORDER BY c.id DESC",
+            id_of(&asked)
+        )
+    };
+    assert_eq!(server.sql::<String>(&answer("bot")), "the builder's reason");
+    assert_eq!(
+        server.sql::<String>(&answer("checker")),
+        "the reviewer's reason"
+    );
+    for (name, first) in [("bot", build), ("checker", review)] {
+        let id: i64 = server.sql(&format!(
+            "SELECT r.id FROM run r JOIN agent a ON a.id = r.agent_id
+             JOIN user u ON u.id = a.user_id
+             WHERE u.name = '{name}' AND r.question_id IS NOT NULL"
+        ));
+        let run = server.run(id).await;
+        assert_eq!(run["thread_first_run"], first, "{run}");
+        let tail = text(&run, "output_tail");
+        assert!(
+            tail.contains(&format!("--resume|{}", session_of(first))),
+            "{tail}"
+        );
+        assert!(tail.contains("--disallowedTools|Edit|Write"), "{tail}");
+        assert!(
+            text(&run, "message").contains("why is it so?"),
+            "{}",
+            run["message"]
+        );
+    }
+
+    // A reply to what a team wrote asks that team, without a mention.
+    server
+        .owner(
+            "POST",
+            "/projects/AA/issues/1/comments",
+            Some(json!({"body": "and why is that?", "parent": id_of(&asked)})),
+        )
+        .await;
+    wait(succeeded, 5).await;
+
+    // Nothing but the answers: no action of the workflow, no card change.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(server.sql::<i64>("SELECT COUNT(*) FROM run"), 5);
+    assert_eq!(server.sql::<i64>(noted), 2);
+    let after = server.owner("GET", "/projects/AA/issues/1", None).await;
+    for field in ["column_id", "assignee_id", "title", "description"] {
+        assert_eq!(after[field], card[field], "{field}");
+    }
+    assert_eq!(server.sql::<i64>("SELECT COUNT(*) FROM change_revision"), 0);
+    server.shutdown().await;
+}

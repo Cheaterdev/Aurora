@@ -677,6 +677,20 @@ pub fn record_use(
     if newer_run_owns(&current, run_id) {
         return Ok(current);
     }
+    // A question continues a saved session and never starts the one that is
+    // saved. Nor is it the run that owns the context: a run that does work may
+    // have been queued before it.
+    if crate::questions::is_question(tx, run_id)? {
+        tx.execute(
+            "UPDATE agent_context
+             SET last_used = ?1,
+                 session_ref = CASE WHEN session_ref IS NULL THEN NULL
+                               ELSE COALESCE(?2, session_ref) END
+             WHERE id = ?3",
+            params![now, session_ref, id],
+        )?;
+        return context_config(tx, id);
+    }
     // What a review leaves behind is not kept: the saved session stays the
     // one that did the work, for when the card is sent back.
     let session_ref = match session_ref {

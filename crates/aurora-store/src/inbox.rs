@@ -246,10 +246,11 @@ const SIGNALS: &str = concat!(
      JOIN project p ON p.id = i.project_id
      JOIN agent a ON a.id = r.agent_id
      JOIN user u ON u.id = a.user_id
-     WHERE r.outcome = 'needs_person' AND ",
+     WHERE r.outcome = 'needs_person' AND r.question_id IS NULL AND ",
     open_card!(),
     "
-       AND NOT EXISTS (SELECT 1 FROM run n WHERE n.issue_id = r.issue_id AND n.id > r.id)
+       AND NOT EXISTS (SELECT 1 FROM run n WHERE n.issue_id = r.issue_id AND n.id > r.id
+                       AND n.question_id IS NULL)
        AND NOT EXISTS (SELECT 1 FROM comment m JOIN user h ON h.id = m.author_id
                        WHERE m.issue_id = r.issue_id AND m.deleted IS NULL
                          AND h.kind = 'human' AND m.created >= COALESCE(r.finished, r.created))
@@ -270,7 +271,8 @@ const SIGNALS: &str = concat!(
      WHERE r.outcome = 'success'
        AND json_extract(r.repo_evidence, '$.uncommitted_count') > 0
        AND i.archived = 0 AND c.state_type <> 'canceled'
-       AND NOT EXISTS (SELECT 1 FROM run n WHERE n.issue_id = r.issue_id AND n.id > r.id)
+       AND NOT EXISTS (SELECT 1 FROM run n WHERE n.issue_id = r.issue_id AND n.id > r.id
+                       AND n.question_id IS NULL)
        AND NOT EXISTS (SELECT 1 FROM comment m JOIN user h ON h.id = m.author_id
                        WHERE m.issue_id = r.issue_id AND m.deleted IS NULL
                          AND h.kind = 'human' AND m.created >= COALESCE(r.finished, r.created))
@@ -292,10 +294,11 @@ const SIGNALS: &str = concat!(
      JOIN agent a ON a.id = r.agent_id
      JOIN user u ON u.id = a.user_id
      WHERE r.outcome IN ('failed', 'interrupted', 'stopped_by_budget')
-       AND r.dismissed IS NULL AND ",
+       AND r.dismissed IS NULL AND r.question_id IS NULL AND ",
     open_card!(),
     "
-       AND NOT EXISTS (SELECT 1 FROM run n WHERE n.issue_id = r.issue_id AND n.id > r.id)
+       AND NOT EXISTS (SELECT 1 FROM run n WHERE n.issue_id = r.issue_id AND n.id > r.id
+                       AND n.question_id IS NULL)
        AND NOT EXISTS (SELECT 1 FROM event e JOIN user h ON h.id = e.actor_id
                        WHERE e.entity_kind = 'issue' AND e.entity_id = r.issue_id
                          AND e.kind = 'issue.moved' AND h.kind = 'human'

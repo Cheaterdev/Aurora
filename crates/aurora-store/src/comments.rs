@@ -593,6 +593,50 @@ pub(crate) struct ReviewPlace {
     pub anchor: Option<(String, &'static str, i64)>,
 }
 
+/// The answer of a question's run (see [`crate::questions`]). Names in it
+/// mention nobody, so an answer never starts a run, and the event says it is
+/// an answer, so no workflow reacts to it.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn add_answer(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project_key: &str,
+    issue_id: i64,
+    parent: i64,
+    body: &str,
+    run_id: i64,
+) -> Result<(), StoreError> {
+    let body = clean_body(body)?;
+    let project = get_project(tx, project_key)?;
+    tx.execute(
+        "INSERT INTO comment (issue_id, parent_id, author_id, body, created)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![issue_id, parent, actor.user_id, body, now],
+    )?;
+    let comment = load_comment(tx, &project, tx.last_insert_rowid())?;
+    emit(
+        tx,
+        now,
+        actor,
+        project.id,
+        "issue",
+        issue_id,
+        "comment.created",
+        &json!({
+            "comment_id": comment.id,
+            "parent": parent,
+            "author": {
+                "id": comment.author.id,
+                "name": comment.author.name,
+                "kind": comment.author.kind,
+            },
+            "mentions": [],
+            "answer": run_id,
+        }),
+    )
+}
+
 /// Writes a checked comment (`body` already cleaned, `parent` already
 /// checked), its mentions and its events.
 #[allow(clippy::too_many_arguments)]

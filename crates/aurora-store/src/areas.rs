@@ -573,7 +573,7 @@ fn claims(
          JOIN project p ON p.id = q.project_id
          JOIN issue i ON i.id = q.issue_id
          WHERE q.status IN ('queued', 'starting', 'running') AND q.issue_id <> ?1
-           AND NOT {} AND NOT {cycle_waits}
+           AND q.question_id IS NULL AND NOT {} AND NOT {cycle_waits}
            AND p.repo_path IS NOT NULL
            AND p.repo_path = (SELECT repo_path FROM project WHERE id = ?2)
          ORDER BY q.id",
@@ -957,7 +957,8 @@ pub fn parallel_plan(conn: &Connection, project_key: &str) -> Result<ParallelPla
     let mut stmt = conn.prepare(
         "SELECT i.id, i.number, i.title,
                 EXISTS (SELECT 1 FROM run r WHERE r.issue_id = i.id
-                        AND r.status IN ('queued', 'starting', 'running'))
+                        AND r.status IN ('queued', 'starting', 'running')
+                        AND r.question_id IS NULL)
          FROM issue i JOIN \"column\" c ON c.id = i.column_id
          WHERE i.project_id = ?1 AND i.archived = 0 AND c.state_type IN ('unstarted', 'started')
          ORDER BY c.position, i.position, i.id",

@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 use aurora_store::agents;
 use aurora_store::contexts;
 use aurora_store::outcome::RepoEvidence;
+use aurora_store::questions;
 use aurora_store::remote_base_builds;
 use aurora_store::remote_runs::{self, Beat, Held, MadeCopy};
 use aurora_store::request_log::{self, Reply};
@@ -43,6 +44,7 @@ use crate::idem;
 use crate::routes::{ApiError, ApiJson, ApiResult};
 use crate::runner::{self, adapter, render_first_message, settle_context, spawn};
 use crate::shield::Guard;
+use crate::transcript;
 use crate::worker_builds::{self, BuildSpec, HeldBuild};
 use crate::worker_output::Outputs;
 
@@ -289,6 +291,65 @@ fn session_start(
     Ok(start)
 }
 
+/// Keeps the program of a question's run from changing anything.
+fn read_only(session: &mut SessionStart, adapter: Option<&'static adapter::Adapter>) {
+    let args = adapter.map_or(&[][..], |a| a.read_only_args);
+    session
+        .extra_args
+        .splice(0..0, args.iter().map(|arg| arg.to_string()));
+}
+
+/// What a finished question's run answered, read back from its output as the
+/// worker streamed it.
+async fn answered(store: &Store, run_id: i64) -> ApiResult<Option<String>> {
+    let found = store
+        .read(move |c| {
+            if !questions::is_question(c, run_id)? {
+                return Ok(None);
+            }
+            let agent = agents::agent_config(c, runs::get_run(c, run_id)?.run.agent_id)?;
+            Ok(Some(agent))
+        })
+        .await?;
+    let Some(agent) = found else {
+        return Ok(None);
+    };
+    let adapter = adapter::for_agent(
+        agent.tool.as_deref(),
+        agent.private.as_ref().map_or("", |p| p.command.as_str()),
+    );
+    let path = runs::transcript_path(&transcript::data_dir(store), run_id);
+    let read = tokio::task::spawn_blocking(move || -> std::io::Result<Option<String>> {
+        let feed = runner::usage::Feed::new(adapter);
+        let mut printed = String::new();
+        let mut at = 0;
+        while let Some(page) = transcript::read_page(&path, at, transcript::MAX_PAGE_BYTES)? {
+            for entry in page.entries.iter().filter(|entry| entry.s == "o") {
+                feed.push(entry.d.as_bytes());
+                printed.push_str(&entry.d);
+            }
+            if page.at_end || page.next == at {
+                break;
+            }
+            at = page.next;
+        }
+        feed.finish();
+        Ok(runner::answer_of(adapter, feed.last_words(), &printed))
+    })
+    .await;
+    match read {
+        Ok(Ok(answer)) => Ok(answer),
+        Ok(Err(err)) => {
+            tracing::warn!(run = run_id, error = %err, "could not read what a run answered");
+            Ok(None)
+        }
+        Err(err) => {
+            tracing::warn!(run = run_id, error = %err, "could not read what a run answered");
+            Ok(None)
+        }
+    }
+}
+
 /// The most of a worker's account of the code's changes that is kept.
 const MAX_CHANGES_CHARS: usize = 8000;
 
@@ -319,9 +380,13 @@ fn restart(tx: &Transaction<'_>, run_id: i64, server_url: &str) -> Result<Value,
     let agent = agents::agent_config(tx, run.agent_id)?;
     let command = agent.private.as_ref().map_or("", |p| p.command.as_str());
     let adapter = adapter::for_agent(agent.tool.as_deref(), command);
+    let question = questions::is_question(tx, run_id)?;
     let folder_needed = run.worktree_state == WorktreeState::None
-        && agent.private.as_ref().is_none_or(|p| p.work_dir.is_none());
-    let session = session_start(tx, run_id, Some(context), false, folder_needed, adapter)?;
+        && (question || agent.private.as_ref().is_none_or(|p| p.work_dir.is_none()));
+    let mut session = session_start(tx, run_id, Some(context), false, folder_needed, adapter)?;
+    if question {
+        read_only(&mut session, adapter);
+    }
     Ok(json!({
         "message": next.message,
         "extra_args": session.extra_args,
@@ -341,9 +406,14 @@ fn spec_of(
     let detail = runs::get_run(tx, claimed.promotion.created.run.id)?;
     let run = detail.run;
     let agent = agents::agent_config(tx, run.agent_id)?;
-    let private = agent
+    let mut private = agent
         .private
         .ok_or_else(|| StoreError::from(Rejection::Invalid("the agent has no command".into())))?;
+    let question = questions::is_question(tx, run.id)?;
+    // A question is answered away from any folder the agent works in.
+    if question {
+        private.work_dir = None;
+    }
     let args = spawn::context_args(
         &private.command,
         private.args,
@@ -363,7 +433,7 @@ fn spec_of(
         )?;
     let has_copy = clone_url.is_some();
     let folder_needed = !has_copy && private.work_dir.is_none();
-    let session = session_start(
+    let mut session = session_start(
         tx,
         run.id,
         run.context_id,
@@ -371,6 +441,9 @@ fn spec_of(
         folder_needed,
         adapter,
     )?;
+    if question {
+        read_only(&mut session, adapter);
+    }
     // For a run with a working copy, `base_ref` already holds the run's own
     // request or the project's setting.
     let base_branch = if has_copy { base_ref } else { requested_base };
@@ -830,6 +903,7 @@ pub(crate) async fn finish(
     outcome.transcript = outputs
         .close(&store, worker_id, run_id, &body.lease_id)
         .await?;
+    outcome.answer = answered(&store, run_id).await?;
     idem::json(&store, StatusCode::OK, move |tx| {
         let now = now_millis();
         if let Some(changes) = &body.changes

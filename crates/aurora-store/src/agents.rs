@@ -1100,6 +1100,8 @@ pub struct Trigger {
     pub actor: Option<i64>,
     /// For `Review`: the review the agent was asked to do.
     pub review: Option<i64>,
+    /// The comment only asks: see [`crate::questions`].
+    pub question: bool,
 }
 
 /// The runs one event asks for, judged by the registry as it is when called:
@@ -1109,6 +1111,11 @@ pub struct Trigger {
 ///   assignee only (the previous assignee and a cleared assignee wake nobody);
 /// * `mention.created` with `user_kind` `agent` is `Mentioned`, unless the
 ///   mentioned user wrote the comment;
+/// * `comment.created` of a person's reply that mentions no agent is
+///   `Mentioned` for the agent that last wrote in the thread;
+/// * a `Mentioned` trigger is a question when a person asks a team that has
+///   worked on the card (see [`crate::questions`]); a reply without a mention
+///   asks nothing of a team that has not;
 /// * `review.reviewer_requested`, and `review.opened` for the reviewers it
 ///   carries over, are `Review` for each registered agent among them. These
 ///   need no trigger flag: being asked to review is the request.
@@ -1155,6 +1162,18 @@ pub fn triggers_for_event(conn: &Connection, event: &Event) -> Result<Vec<Trigge
                 payload["comment_id"].as_i64(),
             )
         }
+        "comment.created"
+            if payload["parent"].is_i64()
+                && payload["author"]["kind"].as_str() == Some("human")
+                && payload["review_id"].is_null() =>
+        {
+            let comment_id = payload["comment_id"].as_i64();
+            let asked = match comment_id {
+                Some(id) => crate::questions::replied_to(conn, id)?,
+                None => None,
+            };
+            (asked, TriggerReason::Mentioned, comment_id)
+        }
         _ => return Ok(Vec::new()),
     };
     let Some(user_id) = user_id else {
@@ -1181,6 +1200,21 @@ pub fn triggers_for_event(conn: &Connection, event: &Event) -> Result<Vec<Trigge
     let Some(agent_id) = agent_id else {
         return Ok(Vec::new());
     };
+    let asker = match event.kind.as_str() {
+        "mention.created" => payload["author_id"].as_i64(),
+        "comment.created" => payload["author"]["id"].as_i64(),
+        _ => None,
+    };
+    let question = match asker {
+        Some(asker) => {
+            crate::workflow_engine::is_person(conn, asker)?
+                && crate::questions::worked_on(conn, event.entity_id, agent_id)?
+        }
+        None => false,
+    };
+    if event.kind == "comment.created" && !question {
+        return Ok(Vec::new());
+    }
     let issue = match event.kind.as_str() {
         "issue.created" => payload["identifier"].as_str().map(str::to_string),
         "mention.created" => payload["issue"]["identifier"].as_str().map(str::to_string),
@@ -1206,6 +1240,7 @@ pub fn triggers_for_event(conn: &Connection, event: &Event) -> Result<Vec<Trigge
         comment_id,
         actor: event.actor,
         review: None,
+        question,
     }])
 }
 
@@ -1253,6 +1288,7 @@ fn review_triggers(
                 comment_id: None,
                 actor: event.actor,
                 review: Some(event.entity_id),
+                question: false,
             });
         }
     }

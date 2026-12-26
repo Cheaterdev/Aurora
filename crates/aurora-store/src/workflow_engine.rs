@@ -1264,6 +1264,12 @@ fn match_event(
     if ignored(tx, project_id, event)? {
         return Ok(());
     }
+    // A question only answers: neither its run nor its answer sets anything off.
+    if (event.entity_kind == "run" && crate::questions::is_question(tx, event.entity_id)?)
+        || (event.kind == "comment.created" && event.payload["answer"].is_i64())
+    {
+        return Ok(());
+    }
     let key: String = tx.query_row("SELECT key FROM project WHERE id = ?1", [project_id], |r| {
         r.get(0)
     })?;
@@ -1771,7 +1777,8 @@ fn next_due(
                            WHERE j.value IN ('triage', 'removal_review', 'plan_ideas'))
                        ELSE 0 END
                        AND EXISTS (SELECT 1 FROM run r WHERE r.issue_id = f.issue_id
-                           AND r.status IN ('queued', 'starting', 'running')))
+                           AND r.status IN ('queued', 'starting', 'running')
+                           AND r.question_id IS NULL))
                  ORDER BY f.due, f.id"
         ))?;
         let mut rows = stmt.query(params![now, agent_steps, rules_only])?;
@@ -2390,7 +2397,7 @@ fn act(
     if let Some(run) = ended {
         let newer: bool = tx.query_row(
             "SELECT EXISTS (SELECT 1 FROM run WHERE issue_id = ?1 AND id > ?2
-                            AND workflow_link IS NOT '')",
+                            AND workflow_link IS NOT '' AND question_id IS NULL)",
             params![due.issue_id, run],
             |r| r.get(0),
         )?;

@@ -207,7 +207,8 @@ fn start(
     for due in &items {
         let busy: bool = tx.query_row(
             "SELECT EXISTS (SELECT 1 FROM run WHERE issue_id = ?1
-                            AND status IN ('queued', 'starting', 'running'))",
+                            AND status IN ('queued', 'starting', 'running')
+                            AND question_id IS NULL)",
             [due.issue_id],
             |r| r.get(0),
         )?;
