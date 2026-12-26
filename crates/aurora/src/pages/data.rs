@@ -21,6 +21,8 @@ use aurora_store::search::{self, Kind, SearchQuery, SearchResults};
 use aurora_store::{Rejection, StoreError, now_millis};
 use axum::http::StatusCode;
 
+use super::team_picker::Teams;
+
 /// How many log entries the issue page shows.
 const ACTIVITY_LIMIT: i64 = 100;
 
@@ -32,7 +34,7 @@ pub struct HomeData {
 }
 
 pub struct BoardData {
-    pub contexts: Vec<aurora_store::project_contexts::ProjectContext>,
+    pub teams: Teams,
     pub user: User,
     pub project: Project,
     pub columns: Vec<Column>,
@@ -61,6 +63,10 @@ pub struct BoardData {
 }
 
 pub struct IssueData {
+    pub teams: Teams,
+    /// What a member's own agent is told, when a human team holds the card.
+    pub brief: Option<String>,
+    /// To name the area a card of a human team kept.
     pub contexts: Vec<aurora_store::project_contexts::ProjectContext>,
     pub user: User,
     pub project: Project,
@@ -155,6 +161,11 @@ pub struct RunPageData {
     pub integrates_here: bool,
     /// What the run's revision changes outside its context's paths.
     pub outside_paths: Option<aurora_store::write_limit::Outside>,
+    pub teams: Teams,
+    /// The program of the run's team and the model it has now; a run records
+    /// only the model its context set.
+    pub engine: Option<String>,
+    pub team_model: Option<String>,
 }
 
 /// The project allows integration and the task has a change to integrate
@@ -174,7 +185,7 @@ fn integrates_here(
 /// A run is shown under its own project only.
 pub fn load_run(
     conn: &Connection,
-    user_id: i64,
+    principal: &Principal,
     key: &str,
     id: i64,
 ) -> Result<RunPageData, StoreError> {
@@ -215,10 +226,20 @@ pub fn load_run(
         Some(revision) => aurora_store::write_limit::of_revision(conn, revision)?,
         None => None,
     };
+    // Without the registry entry the page only says less.
+    let agent = agents::get_agent(conn, principal, detail.run.agent_id).ok();
+    let engine = agent.as_ref().and_then(|a| {
+        let command = a.private.as_ref().map(|p| p.command.clone());
+        command.or_else(|| a.tool.clone())
+    });
+    let team_model = agent.and_then(|a| a.private.and_then(|p| p.model));
     Ok(RunPageData {
+        teams: Teams::load(conn, key)?,
+        engine,
+        team_model,
         outside_paths,
         integrates_here,
-        user: auth::get_user(conn, user_id)?,
+        user: auth::get_user(conn, principal.user_id)?,
         project,
         detail,
         last_event,
@@ -306,8 +327,7 @@ pub struct InitiativeData {
     pub issues: Vec<Issue>,
     pub types: Vec<IssueType>,
     pub labels: Vec<Label>,
-    pub users: Vec<User>,
-    pub contexts: Vec<aurora_store::project_contexts::ProjectContext>,
+    pub teams: Teams,
     /// In tree order.
     pub documents: Vec<(usize, DocumentSummary)>,
     pub last_event: i64,
@@ -562,7 +582,7 @@ pub(super) fn all_issues(conn: &Connection, key: &str) -> Result<Vec<Issue>, Sto
 pub fn load_board(conn: &Connection, user_id: i64, key: &str) -> Result<BoardData, StoreError> {
     let last_event = events::latest_event_id(conn)?;
     Ok(BoardData {
-        contexts: aurora_store::project_contexts::list(conn, key)?,
+        teams: Teams::load(conn, key)?,
         user: auth::get_user(conn, user_id)?,
         project: projects::get_project(conn, key)?,
         columns: projects::list_columns(conn, key)?,
@@ -635,8 +655,7 @@ pub fn load_initiative(
         issues: all_issues(conn, key)?,
         types: projects::list_issue_types(conn, key)?,
         labels: projects::list_labels(conn, key)?,
-        users: auth::list_users(conn)?,
-        contexts: aurora_store::project_contexts::list(conn, key)?,
+        teams: Teams::load(conn, key)?,
         documents: documents::in_tree_order(documents::list_documents(conn, key, false)?),
         last_event,
     })
@@ -938,6 +957,8 @@ pub fn load_issue(
         integrates_here,
         cycles: cycles::list_cycles(conn, key, None)?,
         earlier_cycles,
+        teams: Teams::load(conn, key)?,
+        brief: None,
         contexts: aurora_store::project_contexts::list(conn, key)?,
         user: auth::get_user(conn, user_id)?,
         project: projects::get_project(conn, key)?,
@@ -1050,6 +1071,7 @@ pub fn load_revision(
 pub struct CommentsData {
     pub viewer: User,
     pub comments: Vec<Comment>,
+    pub teams: Teams,
 }
 
 pub fn load_comments(
@@ -1061,6 +1083,7 @@ pub fn load_comments(
     Ok(CommentsData {
         viewer: auth::get_user(conn, user_id)?,
         comments: comments::list_comments(conn, key, number)?,
+        teams: Teams::load(conn, key)?,
     })
 }
 
@@ -1073,6 +1096,9 @@ pub struct ActivityData {
     pub initiatives: Vec<Initiative>,
     pub cycles: Vec<Cycle>,
     pub activity: Vec<Event>,
+    pub teams: Teams,
+    /// Who holds the card.
+    pub assignee: Option<i64>,
 }
 
 pub fn load_activity(
@@ -1089,5 +1115,7 @@ pub fn load_activity(
         initiatives: project_initiatives(conn, key)?,
         cycles: cycles::list_cycles(conn, key, None)?,
         activity: events::issue_activity(conn, detail.issue.id, ACTIVITY_LIMIT)?,
+        teams: Teams::load(conn, key)?,
+        assignee: detail.issue.assignee_id,
     })
 }

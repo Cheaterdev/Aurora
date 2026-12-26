@@ -743,9 +743,67 @@
   document.addEventListener('click', function (event) {
     var item = event.target.closest && event.target.closest('.picker [role="menuitemradio"]');
     if (!item) { return; }
-    setPicker(item.closest('.picker'), item.dataset.value);
+    var picker = item.closest('.picker');
+    setPicker(picker, item.dataset.value);
+    // A card field saves on change, which setting a hidden input does not send.
+    var held = $('input[type="hidden"][data-field]', picker);
+    if (held) { held.dispatchEvent(new Event('change', { bubbles: true })); }
     var form = item.closest('form[data-autosubmit]');
     if (form) { form.requestSubmit(); }
+  });
+
+  // ---- team picker search ----
+
+  function findTeams(picker) {
+    var words = $('.team-find', picker).value.trim().toLowerCase();
+    var found = 0;
+    $$('[role="menuitemradio"]', picker).forEach(function (item) {
+      var shown = !words || (item.dataset.find || '').toLowerCase().indexOf(words) !== -1;
+      item.hidden = !shown;
+      item.classList.remove('active');
+      // The library skips disabled items when the arrows move.
+      if (shown) { item.removeAttribute('aria-disabled'); } else { item.setAttribute('aria-disabled', 'true'); }
+      found += shown ? 1 : 0;
+    });
+    $$('[role="group"]', picker).forEach(function (group) {
+      group.hidden = !$('[role="menuitemradio"]:not([hidden])', group);
+    });
+    $('.team-none', picker).hidden = found > 0;
+    if (picker.refresh) { picker.refresh(); }
+  }
+
+  document.addEventListener('input', function (event) {
+    if (event.target.classList.contains('team-find')) { findTeams(event.target.closest('.picker')); }
+  });
+
+  // The library takes typed letters for its own type-ahead; in the search box
+  // they are text, so only the keys that move through the list reach it.
+  document.addEventListener('keydown', function (event) {
+    var box = event.target;
+    if (!box.classList || !box.classList.contains('team-find')) { return; }
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      event.stopPropagation();
+      var picker = box.closest('.picker');
+      var item = $('[role="menuitemradio"].active:not([hidden])', picker) ||
+        $('[role="menuitemradio"]:not([hidden])', picker);
+      if (item) { item.click(); }
+      return;
+    }
+    if (['Escape', 'ArrowDown', 'ArrowUp', 'Tab'].indexOf(event.key) === -1) { event.stopPropagation(); }
+  }, true);
+
+  // Sent by the library as a menu opens.
+  document.addEventListener('basecoat:popover', function (event) {
+    var picker = event.detail && event.detail.source;
+    if (!picker || !picker.classList.contains('team-picker')) { return; }
+    var box = $('.team-find', picker);
+    box.value = '';
+    // After the library has shown the list and focused it.
+    setTimeout(function () {
+      findTeams(picker);
+      box.focus({ preventScroll: true });
+    }, 60);
   });
 
   // Status starts at the column whose "+" was pressed.
@@ -759,7 +817,6 @@
     // A hidden input keeps what was set in it through a reset.
     $$('.picker', form).forEach(function (picker) { setPicker(picker, picker.dataset.default); });
     setPicker($('#ni-column'), String(columnId));
-    groupContextAssignees($('#ni-context'));
     $$('#ni-labels-menu [aria-checked]').forEach(function (item) { item.setAttribute('aria-checked', 'false'); });
     showChosenLabels();
     message($('.field-msg', form), '');
@@ -786,13 +843,14 @@
     ticked.forEach(function (item) {
       (rules[item.dataset.rule] = rules[item.dataset.rule] || []).push(item.dataset.value);
     });
-    var field = { label: 'labels', assignee: 'assignee', initiative: 'initiative', context: 'context', cycle: 'cycle' };
+    var field = { label: 'labels', team: 'team', initiative: 'initiative', cycle: 'cycle' };
     $$('.card', board).forEach(function (card) {
       var shown = !words || (card.dataset.text || '').indexOf(words) !== -1;
       Object.keys(rules).forEach(function (rule) {
         var have = (card.dataset[field[rule]] || '').split(' ').filter(Boolean);
         shown = shown && rules[rule].some(function (value) {
-          return value === '' ? have.length === 0 : have.indexOf(value) !== -1;
+          // "My teams" holds several ids.
+          return value === '' ? have.length === 0 : value.split(' ').some(function (one) { return have.indexOf(one) !== -1; });
         });
       });
       card.hidden = !shown;
@@ -2367,7 +2425,6 @@
       if (el.description.value.trim()) { payload.description = el.description.value; }
       if (el.priority.value) { payload.priority = el.priority.value; }
       if (el.assignee_id.value) { payload.assignee_id = Number(el.assignee_id.value); }
-      if (el.context_id.value) { payload.context_id = Number(el.context_id.value); }
       if (el.initiative.value) { payload.initiative = Number(el.initiative.value); }
       if (el.parent.value) { payload.parent = Number(el.parent.value); }
       var labels = $$('#ni-labels-menu [aria-checked="true"]').map(function (item) { return Number(item.dataset.value); });
@@ -2571,43 +2628,6 @@
 
   function nullableNumber(value) { return value === '' ? null : Number(value); }
 
-  function groupContextAssignees(picker) {
-    var assignee = picker.id === 'ni-context' ? $('#ni-assignee') : $('#f-assignee');
-    if (!assignee) { return; }
-    var selected = picker.options[picker.selectedIndex];
-    var chosen = assignee.value;
-    var options = Array.from(assignee.options);
-    assignee.replaceChildren();
-    if (!selected || !selected.value) {
-      options.sort(function (a, b) {
-        return a.value && b.value ? a.text.localeCompare(b.text) : Number(Boolean(a.value)) - Number(Boolean(b.value));
-      });
-      options.forEach(function (option) { assignee.append(option); });
-    } else {
-      var linked = (selected.dataset.linked || '').split(' ');
-      var using = document.createElement('optgroup');
-      using.label = 'Uses ' + selected.dataset.contextName + ' context';
-      var other = document.createElement('optgroup');
-      other.label = 'Runs without context';
-      options.forEach(function (option) {
-        if (option.value && option.hasAttribute('data-agent')) {
-          var group = !selected.hasAttribute('data-archived') && linked.includes(option.value) ? using : other;
-          group.append(option);
-        } else {
-          assignee.append(option);
-        }
-      });
-      if (using.children.length) { assignee.append(using); }
-      if (other.children.length) { assignee.append(other); }
-    }
-    assignee.value = chosen;
-  }
-
-  $$('[data-context-picker]').forEach(groupContextAssignees);
-  document.addEventListener('change', function (event) {
-    if (event.target.hasAttribute('data-context-picker')) { groupContextAssignees(event.target); }
-  });
-
   function currentValue(holder) {
     if (holder.dataset.field === 'labels') {
       return JSON.stringify($$('input[type="checkbox"]:checked', holder).map(function (c) { return Number(c.value); }));
@@ -2623,6 +2643,8 @@
       $$('input[type="checkbox"]', holder).forEach(function (c) { c.checked = saved.indexOf(Number(c.value)) !== -1; });
     } else {
       holder.value = holder.dataset.saved;
+      var picker = holder.closest('.picker');
+      if (picker) { setPicker(picker, holder.dataset.saved); }
     }
   }
 
@@ -2693,7 +2715,7 @@
       payload.type_id = Number(value);
     } else if (field === 'priority') {
       payload.priority = value === '' ? null : value;
-    } else if (field === 'assignee_id' || field === 'context_id' || field === 'parent' || field === 'initiative') {
+    } else if (field === 'assignee_id' || field === 'parent' || field === 'initiative') {
       payload[field] = nullableNumber(value);
     } else if (field === 'labels') {
       payload.labels = JSON.parse(currentValue(holder));
@@ -2743,8 +2765,6 @@
     if (!holder || currentValue(holder) === holder.dataset.saved) { return; }
     var out = fieldMessage(holder);
     message(out, 'Saving…');
-    var assignee = holder.dataset.field === 'context_id' ? $('#f-assignee') : null;
-    if (assignee) { assignee.disabled = true; holder.disabled = true; }
     request(holder).then(function () {
       remember(holder);
       message(out, 'Saved', 'saved');
@@ -2752,12 +2772,9 @@
       setTimeout(function () { if (out && out.classList.contains('saved')) { message(out, ''); } }, 2500);
     }, function (err) {
       revert(holder);
-      if (assignee) { groupContextAssignees(holder); }
       message(out, err.message, 'error');
       // The panel or the form may have been closed while the field was being saved.
       if (!document.contains(holder) || holder.closest('[hidden], dialog:not([open])')) { toast(err.message, 'error'); }
-    }).finally(function () {
-      if (assignee) { assignee.disabled = false; holder.disabled = false; }
     });
   }
 

@@ -282,8 +282,8 @@ fn upsert(
     )?)
 }
 
-/// Gives the item about this card or idea to a person, or to nobody
-/// (`None`). Returns whether anything changed.
+/// Gives the item about this card or idea to a person or a human team, or to
+/// nobody (`None`). Returns whether anything changed.
 pub fn assign(
     tx: &Transaction<'_>,
     now: i64,
@@ -299,9 +299,9 @@ pub fn assign(
     let to = match assignee {
         Some(id) => {
             let user = auth::get_user(tx, id)?;
-            if user.kind != "human" || user.disabled {
+            if user.disabled || (user.kind != "human" && !crate::teams::is_human_team(tx, id)?) {
                 return Err(invalid(
-                    "an inbox item can be given only to a person whose account is enabled",
+                    "an inbox item can be given only to people: an enabled account or human team",
                 ));
             }
             Some(user)

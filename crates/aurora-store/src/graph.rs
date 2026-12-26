@@ -89,11 +89,10 @@ pub fn dependency_graph(
     let project = get_project(conn, project_key)?;
     let mut stmt = conn.prepare(
         "SELECT i.id, i.number, i.title, c.state_type, i.archived, i.initiative_id,
-                c.name, u.name, u.kind
+                c.name, u.name,
+                u.kind = 'agent' AND u.id NOT IN (SELECT user_id FROM human_team)
          FROM issue i JOIN \"column\" c ON c.id = i.column_id
-         LEFT JOIN user u ON u.id = COALESCE(
-             (SELECT h.personal_of FROM human_team h WHERE h.user_id = i.assignee_id),
-             i.assignee_id)
+         LEFT JOIN user u ON u.id = i.assignee_id
          WHERE i.project_id = ?1 ORDER BY i.number",
     )?;
     let mut by_id: HashMap<i64, Row> = HashMap::new();
@@ -103,7 +102,7 @@ pub fn dependency_graph(
             .map(|name| -> rusqlite::Result<GraphAssignee> {
                 Ok(GraphAssignee {
                     name,
-                    agent: row.get::<_, Option<String>>(8)?.as_deref() == Some("agent"),
+                    agent: row.get::<_, Option<bool>>(8)? == Some(true),
                 })
             })
             .transpose()?;

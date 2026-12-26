@@ -32,7 +32,7 @@ pub const FIELDS: [(&str, &str); 17] = [
     ("labels", "Labels"),
     ("type_id", "Type"),
     ("priority", "Priority"),
-    ("assignee_id", "Assignee"),
+    ("assignee_id", "Team"),
     ("actor_id", "Who caused it"),
     ("title", "Title"),
     ("in_open_cycle", "In the open cycle"),
@@ -200,7 +200,7 @@ pub fn values(field: &str, choices: &Choices) -> Vec<(String, String)> {
         "type_id" => by_id(&choices.types),
         "assignee_id" => {
             let mut all = vec![("null".to_string(), "Nobody".to_string())];
-            all.extend(by_id(&choices.users));
+            all.extend(by_id(&choices.teams));
             all
         }
         "actor_id" => by_id(&choices.users),

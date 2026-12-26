@@ -128,12 +128,12 @@ fn figures(d: &Dashboard) -> Markup {
                 strong { (d.active.len()) }
                 p.dash-sub {
                     @if busy.is_empty() {
-                        "no agent busy"
+                        "no team busy"
                     } @else {
                         span.dash-faces {
                             @for (_, name) in busy.iter().take(4) { (agent_avatar(name)) }
                         }
-                        (plural(i64::try_from(busy.len()).unwrap_or(0), "agent busy", "agents busy"))
+                        (plural(i64::try_from(busy.len()).unwrap_or(0), "team busy", "teams busy"))
                     }
                 }
             }
@@ -497,7 +497,7 @@ fn agents(d: &Dashboard) -> Markup {
         .unwrap_or(0);
     html! {
         section.card.dash-card aria-labelledby="dash-agents-h" {
-            (card_head("dash-agents-h", "Agents today", None, html! {}))
+            (card_head("dash-agents-h", "Teams today", None, html! {}))
             section {
                 @if d.agents.is_empty() {
                     (quiet(listing::ICON_BOT, html! { "No agent has finished a run in the last 7 days." }))

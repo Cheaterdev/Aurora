@@ -83,12 +83,12 @@ fn filters(data: &RunListData) -> Markup {
             .map(|(key, name)| (key.clone(), html! { span.ident { (key) } " " (name) })),
     );
     html! {
-        (listing::filter("Filter runs", "Filter the runs shown by card, title or agent"))
+        (listing::filter("Filter runs", "Filter the runs shown by card, title or team"))
         // A choice reloads the list at once (the script sends the form).
         form.run-filters method="get" action="/runs" data-autosubmit {
             (filter_picker("runs-status", "status", "Status",
                 &statuses, filter.status.map_or("", |s| s.as_str())))
-            (filter_picker("runs-agent", "agent", "Agent",
+            (filter_picker("runs-agent", "agent", "Team",
                 &agents, &filter.agent_id.map(|a| a.to_string()).unwrap_or_default()))
             (filter_picker("runs-project", "project", "Project",
                 &projects, filter.project.as_deref().unwrap_or("")))

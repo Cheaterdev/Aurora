@@ -54,6 +54,8 @@ pub struct Choices {
     pub labels: Vec<(i64, String)>,
     pub types: Vec<(i64, String)>,
     pub users: Vec<(i64, String)>,
+    /// Who a card can be given to.
+    pub teams: Vec<(i64, String)>,
     pub webhooks: Vec<String>,
     /// The names of the project's test definitions.
     pub tests: Vec<String>,
@@ -157,7 +159,7 @@ pub fn node_group(i: usize, node: &Value, choices: &Choices) -> Group {
         ],
         fields: vec![
             f("key", "Name", Required),
-            chosen(f("agent", "Agent", Required), choices.agents.clone()),
+            chosen(f("agent", "Team", Required), choices.agents.clone()),
             f("role", "Role", Required),
             f("message", "What to tell the agent", Long),
             f("rights", "Allowed to", Words),
@@ -213,7 +215,7 @@ pub fn link_group(i: usize, link: &Value, def: &Value, choices: &Choices) -> Gro
         by_id(&choices.columns),
     );
     let mut people = vec![("null".to_string(), "Nobody (unassign)".to_string())];
-    people.extend(by_id(&choices.users));
+    people.extend(by_id(&choices.teams));
     let mut group = Group {
         id: format!("wf-link-{i}"),
         title: format!("Link {}", text(link, "key")),
@@ -263,7 +265,7 @@ pub fn link_group(i: usize, link: &Value, def: &Value, choices: &Choices) -> Gro
             ),
             labelled(f("action.assignee_id", "Assign to", Kind::Assignee), people),
             labelled(f("action.label_id", "Label", Int), by_id(&choices.labels)),
-            chosen(f("action.agent", "Agent", Required), choices.agents.clone()),
+            chosen(f("action.agent", "Team", Required), choices.agents.clone()),
             f("action.context", "Context", Text),
             f("action.message", "What to tell the agent", Long),
             chosen(

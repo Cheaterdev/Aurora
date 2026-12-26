@@ -58,6 +58,7 @@ mod settings_view;
 mod shell;
 mod stream;
 mod team_areas;
+mod team_picker;
 mod teams;
 mod teams_view;
 mod theme;
@@ -1137,14 +1138,34 @@ async fn issue_page(
     Query(query): Query<IssueQuery>,
 ) -> PageResult {
     let window = project_settings::scripted(&headers);
+    let url = store.public_url();
     let (mut issue, agents) = store
         .read(move |c| {
-            let issue = data::load_issue(c, principal.user_id, &key, number)?;
+            let mut issue = data::load_issue(c, principal.user_id, &key, number)?;
+            let people = issue.teams.people(issue.detail.issue.assignee_id).is_some();
+            if people {
+                issue.brief = Some(aurora_store::prompt::brief::brief(
+                    c,
+                    aurora_store::now_millis(),
+                    &key,
+                    number,
+                    url.as_deref(),
+                )?);
+            }
             // Who a run can be started with, from the window.
             let mut agents = Vec::new();
             if window {
                 agents = aurora_store::agents::list_agents(c, &principal)?;
                 agents.retain(|agent| agent.enabled && agent.projects.contains(&key));
+                // On a card a human team holds, only a role team may act.
+                if people {
+                    agents.retain(|agent| {
+                        issue
+                            .teams
+                            .get(agent.user_id)
+                            .is_some_and(|team| team.duty == aurora_store::teams::Duty::Role)
+                    });
+                }
             }
             Ok((issue, agents))
         })
@@ -2310,7 +2331,7 @@ async fn load_run(
     id: i64,
 ) -> Result<data::RunPageData, PageError> {
     Ok(store
-        .read(move |c| data::load_run(c, principal.user_id, &key, id))
+        .read(move |c| data::load_run(c, &principal, &key, id))
         .await?)
 }
 

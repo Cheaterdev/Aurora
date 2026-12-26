@@ -159,6 +159,11 @@ fn choices(c: &Conn, principal: &Principal, key: &str) -> Result<Choices, StoreE
             .filter(|user| !user.disabled)
             .map(|user| (user.id, user.name))
             .collect(),
+        teams: aurora_store::teams::list(c)?
+            .into_iter()
+            .filter(|team| team.enabled)
+            .map(|team| (team.user_id, team.name))
+            .collect(),
         webhooks: webhook_names(c, principal, key)?,
         tests: test_definitions::list(c, key)?
             .into_iter()

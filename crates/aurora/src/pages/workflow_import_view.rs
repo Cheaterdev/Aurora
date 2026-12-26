@@ -388,7 +388,7 @@ fn cast(data: &ImportData, template: &Template, roles: &[String], optional: bool
                             strong { (role) }
                             span.meta { (role_about(template, role)) }
                         }
-                        select.select name={ "role." (role) } aria-label={ "Agent for " (role) }
+                        select.select name={ "role." (role) } aria-label={ "Team for " (role) }
                             required[!optional] {
                             option value="" { (if optional { "As it is now" } else { "Choose an agent" }) }
                             @for agent in &data.agents {

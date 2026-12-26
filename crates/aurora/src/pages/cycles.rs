@@ -7,7 +7,6 @@ use aurora_store::cycle_check;
 use aurora_store::cycles::{self, Cycle, CycleCard, CycleState};
 use aurora_store::initiatives::{Initiative, InitiativeStatus, Progress};
 use aurora_store::issues::Issue;
-use aurora_store::project_contexts::{self, ProjectContext};
 use aurora_store::projects::{self, Column, IssueType, Label, Project, StateType};
 use aurora_store::rusqlite::Connection;
 use aurora_store::validation_gate::{self, Status};
@@ -18,6 +17,7 @@ use maud::{Markup, html};
 use super::initiative_content::{Next, bar, legend, open_dialog, pick_dialog};
 use super::runs_view::ICON_CHECK;
 use super::settings_parts::{card, quiet};
+use super::team_picker::Teams;
 use super::time::when_tag;
 use super::view::{Frame, NewIssue, layout, new_issue_dialog, state_icon, status_icon};
 use super::workflow_editor_view::ICON_BACK;
@@ -69,8 +69,7 @@ struct Offers {
     columns: Vec<Column>,
     types: Vec<IssueType>,
     labels: Vec<Label>,
-    users: Vec<User>,
-    contexts: Vec<ProjectContext>,
+    teams: Teams,
 }
 
 impl Entry {
@@ -147,8 +146,7 @@ fn load_cycle(
             columns: projects::list_columns(conn, key)?,
             types: projects::list_issue_types(conn, key)?,
             labels: projects::list_labels(conn, key)?,
-            users: auth::list_users(conn)?,
-            contexts: project_contexts::list(conn, key)?,
+            teams: Teams::load(conn, key)?,
         })
     } else {
         None
@@ -928,8 +926,7 @@ fn one(data: &CycleData) -> Markup {
                                 columns: &offers.columns,
                                 types: &offers.types,
                                 labels: &offers.labels,
-                                users: &offers.users,
-                                contexts: &offers.contexts,
+                                teams: &offers.teams,
                                 initiatives: &data.initiatives,
                                 initiative: cycle.initiative_id,
                             }))

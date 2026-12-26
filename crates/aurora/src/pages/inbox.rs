@@ -22,6 +22,7 @@ use serde::Deserialize;
 
 use super::contexts::fresh_request_id;
 use super::forms::{empty_box, flash};
+use super::team_picker::{self, Pick, Teams};
 use super::time::{utc_iso, when_tag};
 use super::view::{Frame, layout};
 use super::{html_response, listing, no_store};
@@ -178,8 +179,8 @@ struct Data {
     items: Vec<Triaged>,
     /// The items the filter keeps that are put aside, in the inbox's order.
     deferred: Vec<Triaged>,
-    /// The people an item can be given to: id and name.
-    people: Vec<(i64, String)>,
+    /// The human teams an item can be given to.
+    teams: Teams,
     /// By project key and idea number.
     ideas: HashMap<(String, i64), IdeaParts>,
     history: Vec<Entry>,
@@ -419,18 +420,21 @@ fn triage_panel(data: &Data, triaged: &Triaged) -> Markup {
     let item = &triaged.ranked.item;
     let filter = &data.filter;
     let base = dom_id(item);
-    let chosen = triaged.assignee.as_ref().map(|p| p.id);
+    let id = format!("{base}-assignee");
     html! {
         details.inbox-more.inbox-triage {
             summary { "Assign or put aside" span.sr-only { " " (item.label) } }
             form.inline-form method="post" action="/inbox/assign" data-busy="Saving\u{2026}" {
                 (item_fields(item, filter))
-                label.label for={ (base) "-assignee" } { "Assigned to" }
-                select.select #{ (base) "-assignee" } name="assignee" {
-                    option value="" selected[chosen.is_none()] { "Nobody" }
-                    @for (id, name) in &data.people {
-                        option value=(id) selected[chosen == Some(*id)] { (name) }
-                    }
+                div.field {
+                    label id={ (id) "-label" } { "Team" }
+                    (team_picker::picker(&data.teams, &Pick {
+                        id: &id,
+                        name: "assignee",
+                        field: None,
+                        current: triaged.assignee.as_ref().map(|p| (p.id, p.name.as_str())),
+                        none: "No team",
+                    }))
                 }
                 div.row {
                     button.btn data-variant="outline" data-size="sm" type="submit" { "Save" }
@@ -774,11 +778,7 @@ pub(super) async fn render(
                     },
                 );
             }
-            let people = store_auth::list_users(c)?
-                .into_iter()
-                .filter(|u| u.kind == "human" && !u.disabled)
-                .map(|u| (u.id, u.name))
-                .collect();
+            let teams = Teams::of_people(c)?;
             Ok(Data {
                 user: store_auth::get_user(c, id)?,
                 projects,
@@ -787,7 +787,7 @@ pub(super) async fn render(
                 filter,
                 items,
                 deferred,
-                people,
+                teams,
                 ideas: idea_parts,
                 history: inbox_triage::history(c, HISTORY_SHOWN)?,
                 notice: done,

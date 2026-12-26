@@ -13031,6 +13031,108 @@ form[data-form="mcp-key"] > .btn {
   }
 }
 
+/* ---- teams on cards, and the picker that gives a card to one ---- */
+
+.team-mark {
+  display: inline-flex;
+  flex: none;
+}
+
+.team-mark .project-tile {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+}
+
+.team-mark .project-tile .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.team-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.team-chip-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.team-picker,
+.team-picker > .btn {
+  width: 100%;
+  min-width: 0;
+}
+
+.team-picker > .btn {
+  justify-content: space-between;
+  padding-inline: 8px;
+  font-weight: 400;
+}
+
+.team-picker .chosen {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.team-picker .chosen small {
+  display: none;
+}
+
+.team-picker > [data-popover] {
+  width: min(340px, calc(100vw - 32px));
+  min-width: 0;
+  max-height: 380px;
+  overflow-y: auto;
+}
+
+.team-find {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  margin-bottom: 4px;
+  background: var(--popover);
+}
+
+.team-words {
+  display: grid;
+  min-width: 0;
+  text-align: start;
+}
+
+.team-words > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.team-words small {
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
+}
+
+.team-picker :is([role="menuitemradio"], [role="group"])[hidden] {
+  display: none;
+}
+
+.team-none {
+  padding: 8px;
+}
+
+.people-brief {
+  max-height: 60vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 } /* @layer app-overrides */
 
 /* ---- a task's artifacts ---- */

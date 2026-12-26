@@ -505,6 +505,14 @@ async fn a_team_of_people_is_switched_off_suggested_and_removed() {
             let number = issues::create_issue(tx, 3, &owner(), "AA", card.clone())?
                 .issue
                 .number;
+            // The member (2) finds the card of their team as their own.
+            for (who, found) in [(2, 1), (team, 1), (1, 0)] {
+                let of = issues::IssueFilter {
+                    assignee_id: Some(who),
+                    ..issues::IssueFilter::default()
+                };
+                assert_eq!(issues::list_issues(tx, "AA", &of)?.issues.len(), found);
+            }
 
             let off = TeamPatch {
                 enabled: Some(false),

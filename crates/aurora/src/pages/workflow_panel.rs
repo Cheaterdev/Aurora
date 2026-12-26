@@ -302,14 +302,17 @@ pub fn node_panel(data: &EditorData, i: usize, node: &Value) -> Markup {
                     }
                 }
             }))
-            (line("context", "Context", if context.is_empty() { "None" } else { &context },
-                !context.is_empty(), &html! {
+            // A card's team decides where it works, so a context is offered only
+            // to a step that already names one, to be cleared.
+            @if !context.is_empty() {
+                (line("context", "Context", &context, true, &html! {
                     @if let Some(field) = of("context") { (alone(data, field, "")) }
                     @if let Some(field) = of("create_context") {
                         label.label.wf-switch-line { (input(data, field)) (field.label) }
                         (field_error(data, field))
                     }
                 }))
+            }
             @if let Some(field) = of("validator") { (flag(data, field, field.label)) }
         }
     };
@@ -531,10 +534,9 @@ fn link_lines(data: &EditorData, group: &Group, kind: &str) -> Markup {
             (line("type", field.label, if now.is_empty() { "None" } else { words }, !now.is_empty(),
                 &alone(data, field, "")))
         }
-        @if let Some(field) = of("action.context").filter(|_| kind == "start_agent") {
+        @if let Some(field) = of("action.context").filter(|field| kind == "start_agent" && !value(field).is_empty()) {
             @let now = value(field);
-            (line("context", field.label, if now.is_empty() { "None" } else { &now }, !now.is_empty(),
-                &alone(data, field, "")))
+            (line("context", field.label, &now, true, &alone(data, field, "")))
         }
         @if let Some(field) = of("action.postpone_to") {
             @let now = value(field);

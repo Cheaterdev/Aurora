@@ -10,14 +10,15 @@ use maud::{Markup, html};
 
 use super::super::data::{IssueData, RunPageData};
 use super::super::project_settings_view::{ICON_BACK, head_text};
+use super::super::team_picker::Teams;
 use super::super::time::when_tag;
 use super::super::window::{self, Entry};
 use super::super::{blocks, listing, shell};
 use super::{
-    ICON_ARCHIVE, ICON_BOARD, ICON_LINK, ICON_PENCIL, Lookup, activity_list, avatar_face,
+    ICON_ARCHIVE, ICON_BOARD, ICON_LINK, ICON_PENCIL, Lookup, activity_list, author_mark,
     body_pieces, card_editor, card_words, comment_count, comments_list, elapsed, fields, folded,
-    original_section, output_panel, relations, run_fragment, run_mark, runs_list, started_by,
-    state_icon, triage_chip, workflow_confirmations, workflow_limits,
+    original_section, output_panel, people_notice, relations, run_fragment, run_mark, runs_list,
+    started_by, state_icon, triage_chip, workflow_confirmations, workflow_limits,
 };
 
 const TASK: &str = "task";
@@ -107,18 +108,21 @@ pub fn issue_window(data: &IssueData, agents: &[Agent]) -> Markup {
                     (part(TASK, "Details", &issue.identifier, task(data)))
                     (part("comments", "Comments", &issue.identifier, html! {
                         (head_text("Comments", html! {}, html! {}))
-                        (comments_list(&data.comments, &data.user))
+                        (comments_list(&data.comments, &data.user, &data.teams))
                     }))
                     (part("activity", "Activity", &issue.identifier, html! {
                         (head_text("Activity", html! { "Everything that happened to this card." }, html! {}))
-                        (activity_list(&data.activity, &lookup))
+                        (activity_list(&data.activity, &lookup, &data.teams, issue.assignee_id))
                     }))
                     (window::fetched("changes", "Changes", &issue.identifier, &format!("{base}/changes"), TASK))
                     (window::fetched("artifacts", "Artifacts", &issue.identifier, &format!("{base}/artifacts"), TASK))
                     (part("runs", "Runs", &issue.identifier, html! {
                         div.window-section data-list {
-                            (head_text("Runs", html! { "What agents did on this card." }, start_run(data, agents)))
+                            (head_text("Runs", html! { "What agent teams did on this card." }, start_run(data, agents)))
                             (runs_list(&data.project.key, &data.runs, &data.usage))
+                            @if let Some(team) = data.teams.people(issue.assignee_id) {
+                                p.meta { (team.name) " has no runs: its members work outside Aurora." }
+                            }
                         }
                         div data-part hidden {}
                     }))
@@ -172,11 +176,12 @@ fn task(data: &IssueData) -> Markup {
                 (workflow_confirmations(data))
                 (workflow_limits(data))
                 (blocks::section(&data.blocks, &data.project.key))
+                (people_notice(data))
                 div #card-read { (card_words(issue)) }
                 (card_editor(issue))
                 (original_section(data))
                 (now(&data.project.key, &data.runs))
-                (latest(&data.comments))
+                (latest(&data.comments, &data.teams))
             }
             (fields(data, true))
         }
@@ -211,7 +216,7 @@ fn now(key: &str, runs: &[Run]) -> Markup {
     }
 }
 
-fn latest(comments: &[Comment]) -> Markup {
+fn latest(comments: &[Comment], teams: &Teams) -> Markup {
     let last = comments
         .iter()
         .flat_map(|comment| std::iter::once(comment).chain(&comment.replies))
@@ -221,13 +226,10 @@ fn latest(comments: &[Comment]) -> Markup {
     html! {
         div #card-latest {
             @if let Some(comment) = last {
-                @let agent = comment.author.kind != "human";
                 section.window-block {
                     h3 { "Latest comment" }
                     div.card-comment {
-                        span.avatar.avatar-agent[agent] aria-hidden="true" {
-                            (avatar_face(agent, &comment.author.name))
-                        }
+                        (author_mark(teams, &comment.author))
                         div {
                             strong { (comment.author.name) } " " (when_tag(comment.created))
                             p {
@@ -257,7 +259,7 @@ fn start_run(data: &IssueData, agents: &[Agent]) -> Markup {
     let form = html! {
         form.surface-list data-form="card-run" {
             div.field {
-                label.label for="card-run-agent" { "Agent" }
+                label.label for="card-run-agent" { "Team" }
                 select.select #card-run-agent name="agent" {
                     @for agent in agents {
                         option value=(agent.id) selected[Some(agent.user_id) == issue.assignee_id] { (agent.name) }

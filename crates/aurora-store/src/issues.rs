@@ -621,11 +621,17 @@ pub fn list_issues(
         values.push(SqlValue::Integer(label_id));
     }
     if let Some(assignee_id) = filter.assignee_id {
-        conditions.push("i.assignee_id = ?".into());
+        // A person's cards are those of the teams of people they are in.
+        conditions.push(
+            "(i.assignee_id = ? OR i.assignee_id IN
+                 (SELECT m.team_user_id FROM human_team_member m WHERE m.user_id = ?))"
+                .into(),
+        );
         values.push(SqlValue::Integer(crate::teams::assignee_for(
             conn,
             assignee_id,
         )?));
+        values.push(SqlValue::Integer(assignee_id));
     }
     if let Some(context_id) = filter.context_id {
         conditions.push("i.context_id = ?".into());

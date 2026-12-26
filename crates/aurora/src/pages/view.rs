@@ -11,7 +11,7 @@ mod card_window;
 use std::collections::HashMap;
 
 use aurora_store::auth::{Role, User};
-use aurora_store::comments::{Comment, mention_ranges};
+use aurora_store::comments::{Comment, CommentAuthor, mention_ranges};
 use aurora_store::cycles::{Cycle, CycleState};
 use aurora_store::documents::{Document, DocumentDetail, DocumentSummary, LinkedDocument};
 use aurora_store::events::Event;
@@ -25,6 +25,7 @@ use aurora_store::outcome::RunOutcome;
 use aurora_store::projects::{Column, IssueType, Label, Project, ProjectOverview, StateType};
 use aurora_store::runs::{INSPECTED_CLEAN, Run, RunStatus, UsageTotals, WorktreeState};
 use aurora_store::search::{Hit, Kind, Segment};
+use aurora_store::teams::Team;
 use maud::{DOCTYPE, Markup, html};
 use serde_json::Value;
 
@@ -40,6 +41,7 @@ use super::ideas_view::stage_badge;
 use super::initiative_content;
 use super::listing;
 use super::shell;
+use super::team_picker::{self, Pick, Teams};
 use super::theme;
 use super::time::{utc_text, when_tag};
 use crate::markdown;
@@ -800,14 +802,6 @@ impl<'a> Lookup<'a> {
 
 // ---- board ----
 
-/// The users an issue can be given to: people and agents, not extensions or
-/// disabled accounts.
-fn assignable(users: &[User]) -> impl Iterator<Item = &User> {
-    users
-        .iter()
-        .filter(|user| !user.disabled && user.kind != "extension")
-}
-
 /// "6 issues · 1 in progress · claude is working", under the board's title.
 fn board_summary(data: &BoardData) -> String {
     let started: Vec<i64> = data
@@ -832,7 +826,7 @@ fn board_summary(data: &BoardData) -> String {
     match agents.as_slice() {
         [] => {}
         [one] => parts.push(format!("{one} is working")),
-        many => parts.push(format!("{} agents working", many.len())),
+        many => parts.push(format!("{} teams working", many.len())),
     }
     parts.join(" · ")
 }
@@ -841,16 +835,6 @@ fn board_summary(data: &BoardData) -> String {
 /// team of people.
 fn is_agent(user: &User) -> bool {
     !matches!(user.kind.as_str(), "human" | "team")
-}
-
-/// A user in a menu: the card's avatar, small, then the name.
-fn menu_user(user: &User) -> Markup {
-    let agent = is_agent(user);
-    html! {
-        span.avatar.avatar-sm.avatar-agent[agent] aria-hidden="true" { (avatar_face(agent, &user.name)) }
-        (user.name)
-        @if agent { span.sr-only { " (agent)" } }
-    }
 }
 
 /// "No one": an empty dashed avatar.
@@ -936,9 +920,11 @@ fn unclosed(cycle: &Cycle) -> bool {
     cycle.state != CycleState::Closed
 }
 
-/// Labels, assignee, initiative and cycle. Ticks in one group widen the match,
+/// Labels, team, initiative and cycle. Ticks in one group widen the match,
 /// ticks in different groups narrow it; the script does the matching.
 fn filter_menu(data: &BoardData) -> Markup {
+    let holding = data.issues.iter().filter_map(|i| i.assignee_id).collect();
+    let mine = data.teams.of_member(data.user.id);
     html! {
         div.dropdown-menu.board-filter {
             button.btn data-variant="outline" type="button" #board-filter-trigger aria-haspopup="menu"
@@ -960,25 +946,21 @@ fn filter_menu(data: &BoardData) -> Markup {
                         }
                         hr role="separator";
                     }
-                    div role="group" aria-labelledby="filter-assignee" {
-                        div role="heading" #filter-assignee { "Assignee" }
-                        // No card is on a person: their team is in the list.
-                        @for user in assignable(&data.users).filter(|u| u.kind != "human") {
-                            (check_item("assignee", &user.id.to_string(), menu_user(user)))
+                    div role="group" aria-labelledby="filter-team" {
+                        div role="heading" #filter-team { "Team" }
+                        @if !mine.is_empty() {
+                            (check_item("team",
+                                &mine.iter().map(i64::to_string).collect::<Vec<_>>().join(" "),
+                                html! { (shell::icon(listing::ICON_PEOPLE)) "My teams" }))
                         }
-                        (check_item("assignee", "", menu_nobody("No one")))
+                        @for team in data.teams.listed(&holding) {
+                            (check_item("team", &team.user_id.to_string(), html! {
+                                (team_picker::tile(team)) (team.name)
+                            }))
+                        }
+                        (check_item("team", "", menu_nobody("No team")))
                     }
                     hr role="separator";
-                    @if !data.contexts.is_empty() {
-                        div role="group" aria-labelledby="filter-context" {
-                            div role="heading" #filter-context { "Context" }
-                            @for context in &data.contexts {
-                                (check_item("context", &context.id.to_string(), html! { (context.name) }))
-                            }
-                            (check_item("context", "", html! { "No context" }))
-                        }
-                        hr role="separator";
-                    }
                     div role="group" aria-labelledby="filter-initiative" {
                         div role="heading" #filter-initiative { "Initiative" }
                         @for initiative in &data.initiatives {
@@ -1008,37 +990,19 @@ fn filter_menu(data: &BoardData) -> Markup {
     }
 }
 
-/// The library's dialog behind every column's "+": each field an issue can be
-/// created with. Status starts at the column whose "+" opened it.
-fn context_options(
-    contexts: &[aurora_store::project_contexts::ProjectContext],
-    selected: Option<i64>,
-) -> Markup {
-    html! {
-        option value="" selected[selected.is_none()] { "No context" }
-        @for context in contexts.iter().filter(|context| !context.archived || Some(context.id) == selected) {
-            option value=(context.id) selected[Some(context.id) == selected]
-                data-context-name=(context.name)
-                data-linked=(context.agents.iter().filter(|agent| agent.available).map(|agent| agent.user_id.to_string()).collect::<Vec<_>>().join(" "))
-                data-archived[context.archived] {
-                (context.name) @if context.archived { " (archived)" }
-            }
-        }
-    }
-}
-
 /// What the new-issue dialog offers, and the initiative it starts on.
 pub(super) struct NewIssue<'a> {
     pub project: &'a Project,
     pub columns: &'a [Column],
     pub types: &'a [IssueType],
     pub labels: &'a [Label],
-    pub users: &'a [User],
-    pub contexts: &'a [aurora_store::project_contexts::ProjectContext],
+    pub teams: &'a Teams,
     pub initiatives: &'a [Initiative],
     pub initiative: Option<i64>,
 }
 
+/// The library's dialog behind every column's "+": each field an issue can be
+/// created with. Status starts at the column whose "+" opened it.
 pub(super) fn new_issue_dialog(data: &NewIssue<'_>) -> Markup {
     let project = data.project;
     let status: Vec<(String, Markup)> = data
@@ -1109,17 +1073,14 @@ pub(super) fn new_issue_dialog(data: &NewIssue<'_>) -> Markup {
                         (picker_field("ni-type", "type_id", "Type", &types))
                         (picker_field("ni-priority", "priority", "Priority", &priorities))
                         div.field {
-                            label for="ni-context" { "Context" }
-                            select.select #ni-context name="context_id" data-context-picker { (context_options(data.contexts, None)) }
-                        }
-                        div.field {
-                            label for="ni-assignee" { "Assignee" }
-                            select.select #ni-assignee name="assignee_id" {
-                                option value="" { "Unassigned" }
-                                @for user in assignable(data.users) {
-                                    option value=(user.id) data-agent[is_agent(user)] { (user.name) }
-                                }
-                            }
+                            label id="ni-team-label" { "Team" }
+                            (team_picker::picker(data.teams, &Pick {
+                                id: "ni-team",
+                                name: "assignee_id",
+                                field: None,
+                                current: None,
+                                none: "No team",
+                            }))
                         }
                         div.field {
                             label #ni-labels-label { "Labels" }
@@ -1406,8 +1367,7 @@ fn card(issue: &Issue, key: &str, data: &BoardData, lookup: &Lookup<'_>) -> Mark
             // What the board's filter matches on.
             data-text=(format!("{} {}", issue.identifier, issue.title).to_lowercase())
             data-labels=(issue.labels.iter().map(i64::to_string).collect::<Vec<_>>().join(" "))
-            data-assignee=(issue.assignee_id.map(|id| id.to_string()).unwrap_or_default())
-            data-context=(issue.context_id.map(|id| id.to_string()).unwrap_or_default())
+            data-team=(issue.assignee_id.map(|id| id.to_string()).unwrap_or_default())
             data-initiative=(issue.initiative_id.map(|id| id.to_string()).unwrap_or_default())
             data-cycle=(issue.cycle_id.map(|id| id.to_string()).unwrap_or_default()) {
             a.card-link href={ "/p/" (key) "/" (issue.number) } draggable="false" {
@@ -1438,9 +1398,6 @@ fn card(issue: &Issue, key: &str, data: &BoardData, lookup: &Lookup<'_>) -> Mark
                         span.chip.chip-label data-color=(label.color) { (label.name) }
                     }
                 }
-                @if let Some(context) = data.contexts.iter().find(|context| Some(context.id) == issue.context_id) {
-                    span.chip.chip-type title="Card context" { (context.name) }
-                }
                 @if let Some(initiative) = issue.initiative_id {
                     span.chip.chip-initiative {
                         span.sr-only { "Initiative: " }
@@ -1457,10 +1414,17 @@ fn card(issue: &Issue, key: &str, data: &BoardData, lookup: &Lookup<'_>) -> Mark
             // Cards move by dragging, or from the Column field of the card's panel.
             @if let Some(assignee) = issue.assignee_id {
                 div.card-foot {
-                    (avatar(
-                        data.users.iter().find(|user| user.id == assignee),
-                        &lookup.user(assignee),
-                    ))
+                    @if let Some(team) = data.teams.get(assignee) {
+                        (team_picker::chip(team))
+                        @if data.teams.people(Some(assignee)).is_some() && running.is_empty() {
+                            span.meta { "Aurora runs nothing" }
+                        }
+                    } @else {
+                        (avatar(
+                            data.users.iter().find(|user| user.id == assignee),
+                            &lookup.user(assignee),
+                        ))
+                    }
                 }
             }
         }
@@ -1629,8 +1593,7 @@ fn board(data: &BoardData, settings: Option<Markup>) -> Markup {
                         columns: &data.columns,
                         types: &data.types,
                         labels: &data.labels,
-                        users: &data.users,
-                        contexts: &data.contexts,
+                        teams: &data.teams,
                         initiatives: &data.initiatives,
                         initiative: None,
                     }))
@@ -2728,7 +2691,7 @@ fn json_label(field: &str, value: &Value, lookup: &Lookup<'_>) -> String {
 fn field_name(field: &str) -> &str {
     match field {
         "type_id" => "type",
-        "assignee_id" => "assignee",
+        "assignee_id" => "team",
         other => other,
     }
 }
@@ -2879,8 +2842,38 @@ fn shown_events(events: &[Event]) -> Vec<&Event> {
         .collect()
 }
 
-fn activity_list(events: &[Event], lookup: &Lookup<'_>) -> Markup {
+/// Who an entry is by. A member who moves their human team's card, after it
+/// was given to the team, moves it for the team.
+fn actor_name(event: &Event, lookup: &Lookup<'_>, team: Option<&Team>, given: i64) -> String {
+    let Some(actor) = event.actor else {
+        return "someone".to_string();
+    };
+    match team {
+        Some(team)
+            if event.kind == "issue.moved"
+                && event.id > given
+                && team.members.iter().any(|m| m.user_id == actor) =>
+        {
+            format!("{} ({})", team.name, lookup.user(actor))
+        }
+        _ => lookup.user(actor),
+    }
+}
+
+fn activity_list(
+    events: &[Event],
+    lookup: &Lookup<'_>,
+    teams: &Teams,
+    holder: Option<i64>,
+) -> Markup {
     let shown = shown_events(events);
+    let team = teams.people(holder);
+    let given = events
+        .iter()
+        .filter(|e| e.payload["changes"]["assignee_id"]["to"].as_i64() == holder)
+        .map(|e| e.id)
+        .max()
+        .unwrap_or(0);
     html! {
         section #activity.activity aria-labelledby="activity-heading" data-count=(shown.len()) {
             h2.sr-only #activity-heading { "Activity" }
@@ -2892,9 +2885,12 @@ fn activity_list(events: &[Event], lookup: &Lookup<'_>) -> Markup {
                         @let (headline, lines) = describe(event, lookup);
                         li data-kind=(event.kind) {
                             p {
-                                strong { (event.actor.map_or_else(|| "someone".to_string(), |id| lookup.user(id))) }
+                                strong { (actor_name(event, lookup, team, given)) }
                                 " "
-                                @if event.actor.is_some_and(|id| lookup.agents.contains(&id)) {
+                                @if let Some(by) = event.actor.and_then(|id| teams.get(id)) {
+                                    span.badge data-variant="outline" { (team_picker::sort_word(by)) }
+                                    " "
+                                } @else if event.actor.is_some_and(|id| lookup.agents.contains(&id)) {
                                     span.badge data-variant="outline" { "agent" }
                                     " "
                                 }
@@ -3304,19 +3300,34 @@ fn comment_form(
     }
 }
 
-fn comment_item(comment: &Comment, viewer: &User) -> Markup {
+/// A comment author's tile: the team's, else the person's or agent's avatar.
+fn author_mark(teams: &Teams, author: &CommentAuthor) -> Markup {
+    let agent = author.kind != "human";
+    html! {
+        @if let Some(team) = teams.get(author.id) {
+            (team_picker::tile(team))
+        } @else {
+            span.avatar.avatar-agent[agent] aria-hidden="true" {
+                (avatar_face(agent, &author.name))
+            }
+        }
+    }
+}
+
+fn comment_item(comment: &Comment, viewer: &User, teams: &Teams) -> Markup {
     let may_change = comment.author.id == viewer.id || viewer.role == Role::Owner;
     let top_level = comment.parent.is_none();
     let deleted = comment.deleted.is_some();
-    let agent = comment.author.kind != "human";
     html! {
         li.comment.reply[!top_level] id={ "comment-" (comment.id) } data-comment-id=(comment.id) {
             div.comment-head {
-                span.avatar.avatar-agent[agent] aria-hidden="true" {
-                    (avatar_face(agent, &comment.author.name))
-                }
+                (author_mark(teams, &comment.author))
                 strong { (comment.author.name) }
-                @if agent { span.badge data-variant="outline" { "agent" } }
+                @if let Some(team) = teams.get(comment.author.id) {
+                    span.badge data-variant="outline" { (team_picker::sort_word(team)) }
+                } @else if comment.author.kind != "human" {
+                    span.badge data-variant="outline" { "agent" }
+                }
                 (when_tag(comment.created))
                 @if let (Some(edited), false) = (comment.edited, deleted) {
                     span.comment-edited title=(utc_text(edited)) { "edited" }
@@ -3355,7 +3366,7 @@ fn comment_item(comment: &Comment, viewer: &User) -> Markup {
             @if top_level {
                 @if !comment.replies.is_empty() {
                     ol.reply-list {
-                        @for reply in &comment.replies { (comment_item(reply, viewer)) }
+                        @for reply in &comment.replies { (comment_item(reply, viewer, teams)) }
                     }
                 }
                 @if !deleted {
@@ -3366,7 +3377,7 @@ fn comment_item(comment: &Comment, viewer: &User) -> Markup {
     }
 }
 
-fn comments_list(comments: &[Comment], viewer: &User) -> Markup {
+fn comments_list(comments: &[Comment], viewer: &User, teams: &Teams) -> Markup {
     html! {
         section #comments.comments aria-labelledby="comments-heading"
             data-count=(comment_count(comments)) {
@@ -3376,7 +3387,7 @@ fn comments_list(comments: &[Comment], viewer: &User) -> Markup {
                 p.empty { "No comments yet." }
             } @else {
                 ol.comment-list {
-                    @for comment in comments { (comment_item(comment, viewer)) }
+                    @for comment in comments { (comment_item(comment, viewer, teams)) }
                 }
             }
             (comment_form("add-comment", "Add a comment", "", None, None, "Comment"))
@@ -3409,17 +3420,17 @@ fn conversation(data: &IssueData, lookup: &Lookup<'_>) -> Markup {
                 (tab("activity", "Activity", shown_events(&data.activity).len(), false))
             }
             div role="tabpanel" #panel-comments aria-labelledby="tab-comments" tabindex="-1" {
-                (comments_list(&data.comments, &data.user))
+                (comments_list(&data.comments, &data.user, &data.teams))
             }
             div role="tabpanel" #panel-activity aria-labelledby="tab-activity" tabindex="-1" hidden {
-                (activity_list(&data.activity, lookup))
+                (activity_list(&data.activity, lookup, &data.teams, data.detail.issue.assignee_id))
             }
         }
     }
 }
 
 pub fn comments_fragment(data: &CommentsData) -> Markup {
-    comments_list(&data.comments, &data.viewer)
+    comments_list(&data.comments, &data.viewer, &data.teams)
 }
 
 pub fn activity_fragment(data: &ActivityData) -> Markup {
@@ -3431,7 +3442,7 @@ pub fn activity_fragment(data: &ActivityData) -> Markup {
         &data.initiatives,
         &data.cycles,
     );
-    activity_list(&data.activity, &lookup)
+    activity_list(&data.activity, &lookup, &data.teams, data.assignee)
 }
 
 // ---- runs ----
@@ -4014,7 +4025,19 @@ fn run_side(data: &RunPageData) -> Markup {
         aside.card.run-side aria-label="About this run" {
             section {
                 dl.facts {
-                    (side_fact("Agent", html! { a href={ "/agents/" (run.agent_id) } { (run.agent) } }))
+                    (side_fact("Team", html! {
+                        a href={ "/agents/" (run.agent_id) } {
+                            @if let Some(team) = data.teams.of_agent(run.agent_id) { (team_picker::chip(team)) }
+                            @else { (run.agent) }
+                        }
+                    }))
+                    @if let Some(engine) = &data.engine { (side_fact("Engine", html! { code { (engine) } })) }
+                    @if let Some(model) = &run.context_model {
+                        (side_fact("Model", html! { (model) }))
+                    } @else if let Some(model) = &data.team_model {
+                        (side_fact("Model", html! { (model) span.meta { " (the team's setting now)" } }))
+                    }
+                    @if let Some(effort) = &run.context_effort { (side_fact("Effort", html! { (effort) })) }
                     (side_fact("Card",html! { a href={ "/p/" (key) "/" (run.issue_number) } { (run.issue) } }))
                     (side_fact("Started because", html! {
                         (run.reason.as_str())
@@ -4024,7 +4047,7 @@ fn run_side(data: &RunPageData) -> Markup {
                         (side_fact("Message from", html! { (source.replace('_', " ")) }))
                     }
                     @if run.context_reason.is_some() || run.context_name.is_some() {
-                        (side_fact("Context", html! {
+                        (side_fact("Area", html! {
                             @if let Some(name) = &run.context_name {
                                 strong { (name) }
                                 @if let Some(revision) = run.project_context_revision { " · Revision " (revision) }
@@ -4056,8 +4079,6 @@ fn run_side(data: &RunPageData) -> Markup {
                     } @else if let Some(note) = &run.continue_note {
                         (side_fact("Earlier work", html! { (note) }))
                     }
-                    @if let Some(model) = &run.context_model { (side_fact("Context model", html! { (model) })) }
-                    @if let Some(effort) = &run.context_effort { (side_fact("Context effort", html! { (effort) })) }
                 }
             }
             (plan_part(run))
@@ -4736,6 +4757,7 @@ pub fn card_page(data: &IssueData, tab: CardTab, panel: Markup) -> Markup {
                         (workflow_confirmations(data))
                         (workflow_limits(data))
                         (super::blocks::section(&data.blocks, key))
+                        (people_notice(data))
                         div.issue-grid {
                             div.issue-main {
                                 (card_text(issue))
@@ -4826,10 +4848,64 @@ fn cycle_field(data: &IssueData) -> Markup {
     }
 }
 
+/// What a card held by a human team says, on its page and in its window: a
+/// member does it, and this is what their own agent is told.
+fn people_notice(data: &IssueData) -> Markup {
+    let Some(team) = data.teams.people(data.detail.issue.assignee_id) else {
+        return html! {};
+    };
+    html! {
+        div.alert.people-notice role="note" {
+            (shell::icon(listing::ICON_PEOPLE))
+            h2 { "Aurora runs nothing for this card" }
+            section {
+                p {
+                    "It belongs to the human team " (team.name) ". A member does it with their own "
+                    "AI agent, which moves the card and leaves a handoff comment. Review and checks "
+                    "run as on any card."
+                }
+                div.row {
+                    @if data.brief.is_some() {
+                        button.btn data-variant="outline" data-size="sm" type="button"
+                            data-action="open-dialog" data-dialog="card-brief" aria-controls="card-brief" {
+                            "Show the brief"
+                        }
+                    }
+                    a.btn data-variant="outline" data-size="sm" href="/mcp-setup" { "Connect an assistant" }
+                }
+            }
+        }
+        @if let Some(brief) = &data.brief {
+            dialog.dialog #card-brief aria-labelledby="card-brief-title" {
+                div {
+                    header {
+                        h2 #card-brief-title { "Brief for " (data.detail.issue.identifier) }
+                        p { "What a member's agent reads over MCP. An agent team would get the same." }
+                    }
+                    section { pre.people-brief tabindex="0" { (brief) } }
+                    footer {
+                        button.btn data-variant="primary" type="button" data-action="close-dialog" { "Close" }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The card's properties, each saved as it is changed. In the window
 /// (`compact`) only the labels the card has are shown until one is added.
 fn fields(data: &IssueData, compact: bool) -> Markup {
     let issue = &data.detail.issue;
+    let holder = issue
+        .assignee_id
+        .and_then(|id| data.users.iter().find(|u| u.id == id))
+        .map(|u| u.name.clone())
+        .unwrap_or_default();
+    let kept = data.teams.people(issue.assignee_id).and_then(|_| {
+        data.contexts
+            .iter()
+            .find(|c| Some(c.id) == issue.context_id)
+    });
     html! {
         aside.issue-side.surface-card aria-label="Fields" {
             (validation_field(&data.validation))
@@ -4870,23 +4946,22 @@ fn fields(data: &IssueData, compact: bool) -> Markup {
                 p.field-msg role="alert" {}
             }
             div.field {
-                label for="f-context" { "Context" }
-                select.select #f-context data-field="context_id" data-context-picker {
-                    (context_options(&data.contexts, issue.context_id))
-                }
+                label id="f-team-label" { "Team" }
+                (team_picker::picker(&data.teams, &Pick {
+                    id: "f-team",
+                    name: "assignee_id",
+                    field: Some("assignee_id"),
+                    current: issue.assignee_id.map(|id| (id, holder.as_str())),
+                    none: "No team",
+                }))
                 p.field-msg role="alert" {}
             }
-            div.field {
-                label for="f-assignee" { "Assignee" }
-                select.select #f-assignee data-field="assignee_id" {
-                    option value="" selected[issue.assignee_id.is_none()] { "Unassigned" }
-                    @for user in data.users.iter().filter(|u| !u.disabled || Some(u.id) == issue.assignee_id) {
-                        option value=(user.id) selected[Some(user.id) == issue.assignee_id] data-agent[is_agent(user)] {
-                            (user.name)
-                        }
-                    }
+            // A card moved to a human team keeps the rules of the area it had.
+            @if let Some(area) = kept {
+                div.field {
+                    span.label { "Area rules" }
+                    p { (area.name) }
                 }
-                p.field-msg role="alert" {}
             }
             div.field {
                 label for="f-initiative" { "Initiative" }

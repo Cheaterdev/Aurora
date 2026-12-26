@@ -439,15 +439,15 @@ async fn a_board_card_with_a_running_run_shows_who_works_on_it_until_the_run_end
         "bot is working".to_string(),
         format!("href=\"/p/AA/runs/{run}\""),
         "class=\"elapsed\" data-since=".to_string(),
-        "class=\"avatar avatar-agent\"".to_string(),
-        "Assignee: bot (agent)".to_string(),
+        "class=\"team-chip\"".to_string(),
+        "title=\"bot (agent team)\"".to_string(),
     ] {
         assert!(busy.contains(&text), "missing {text:?}: {busy}");
     }
     let idle = board_card(&board, "AA-2");
     assert!(!idle.starts_with(" running"), "{idle}");
     assert!(!idle.contains("is working"), "{idle}");
-    assert!(!idle.contains("class=\"avatar"), "{idle}");
+    assert!(!idle.contains("class=\"team-chip\""), "{idle}");
     assert!(
         idle.contains("class=\"prio\" data-priority=\"urgent\"")
             && idle.contains("Priority: urgent"),

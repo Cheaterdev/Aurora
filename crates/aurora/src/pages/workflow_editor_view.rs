@@ -381,7 +381,13 @@ pub(super) fn input(data: &EditorData, field: &Field) -> Markup {
                 }
                 // Kept as it is until the person chooses another.
                 @if !value.is_empty() && !field.choices.iter().any(|c| c.0 == value) {
-                    option value=(value) selected { (value) " (unknown)" }
+                    // A person named by an older rule means their own team.
+                    @let person = field.choices.first().filter(|c| c.0 == "null")
+                        .and_then(|_| data.choices.users.iter().find(|u| u.0.to_string() == value));
+                    option value=(value) selected {
+                        @if let Some((_, name)) = person { (name) "\u{2019}s own team" }
+                        @else { (value) " (unknown)" }
+                    }
                 }
             }
         // A one-line input would drop the line breaks of a value.

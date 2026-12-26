@@ -1451,14 +1451,14 @@ async fn board_panel_and_two_column_card_page() {
     let comments = get(server.addr, "/p/WEB/1/comments", Some(&cookie))
         .await
         .body;
-    assert!(comments.contains(r#"<span class="avatar avatar-agent" aria-hidden="true">"#));
-    assert!(comments.contains(r#"<span class="badge" data-variant="outline">agent</span>"#));
+    assert!(comments.contains(r#"<span class="team-mark">"#));
+    assert!(comments.contains(r#"<span class="badge" data-variant="outline">agent team</span>"#));
     let activity = get(server.addr, "/p/WEB/1/activity", Some(&cookie))
         .await
         .body;
     assert_eq!(
         activity
-            .matches(r#"<span class="badge" data-variant="outline">agent</span>"#)
+            .matches(r#"<span class="badge" data-variant="outline">agent team</span>"#)
             .count(),
         1,
         "{activity}"
@@ -1510,14 +1510,14 @@ async fn a_card_created_from_the_board_can_be_shown_in_the_panel() {
             "the dialog lacks {name}"
         );
     }
-    // The filter matches on assignee and initiative, and labels once there are any.
-    for rule in ["assignee", "initiative"] {
+    // The filter matches on team and initiative, and labels once there are any.
+    for rule in ["team", "initiative"] {
         assert!(
             board.contains(&format!(r#"data-rule="{rule}""#)),
             "the filter lacks {rule}"
         );
     }
-    assert!(board.contains("data-initiative=") && board.contains("data-assignee="));
+    assert!(board.contains("data-initiative=") && board.contains("data-team="));
 
     // What the dialog sends; the answer's number is what the panel opens.
     let (status, made) = server
@@ -1541,6 +1541,34 @@ async fn a_card_created_from_the_board_can_be_shown_in_the_panel() {
         .body;
     assert!(page.contains(&format!(r#"data-issue-number="{number}""#)));
     assert!(page.contains("fresh card"));
+
+    // Only teams are offered: the owner is reached through their own team, and
+    // there is no context field.
+    assert!(board.contains(r#"id="ni-team""#) && !board.contains(r#"name="context_id""#));
+    assert!(!board.contains(r#"data-value="1" data-find="#), "{board}");
+    let team: i64 = board
+        .split(r#"" data-find=""#)
+        .next()
+        .and_then(|before| before.rsplit(r#"data-value=""#).next())
+        .and_then(|id| id.parse().ok())
+        .expect("the picker offers the owner's team");
+    let (status, given) = server
+        .api(
+            &cookie,
+            "PATCH",
+            &format!("/projects/WEB/issues/{number}"),
+            json!({"assignee_id": team}),
+        )
+        .await;
+    assert_eq!(status, 200, "{given}");
+    let page = get(server.addr, &format!("/p/WEB/{number}"), Some(&cookie))
+        .await
+        .body;
+    assert!(page.contains("Aurora runs nothing for this card"), "{page}");
+    assert!(page.contains("people-brief") && page.contains(r#"id="f-team""#));
+    let board = get(server.addr, "/p/WEB", Some(&cookie)).await.body;
+    assert!(board.contains(&format!(r#"data-team="{team}""#)));
+    assert!(board.contains(r#"class="team-chip""#) && board.contains("Aurora runs nothing"));
 
     let js = get(server.addr, "/assets/app.js", None).await.body;
     for needle in [

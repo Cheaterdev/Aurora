@@ -302,7 +302,7 @@ pub(super) async fn assign(
         text => match text.parse::<i64>() {
             Ok(id) => Some(id),
             Err(_) => {
-                let result = Err(bad("choose a person from the list"));
+                let result = Err(bad("choose a team from the list"));
                 return answer(store, principal, back, result, "").await;
             }
         },
