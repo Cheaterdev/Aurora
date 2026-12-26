@@ -81,6 +81,7 @@ fn groups(shell: &Shell) -> Vec<(&'static str, Vec<Entry>)> {
             "Project",
             vec![
                 entry("general", "General", ICON_SLIDERS, None),
+                entry("teams", "Teams", listing::ICON_PEOPLE, Some(shell.teams)),
                 entry("columns", "Columns", ICON_COLUMNS, Some(shell.columns)),
                 entry("types", "Card types", ICON_TYPE, Some(shell.types)),
                 entry("labels", "Labels", ICON_TAG, Some(shell.labels)),

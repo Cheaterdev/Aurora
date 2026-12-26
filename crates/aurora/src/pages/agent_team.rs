@@ -12,18 +12,23 @@ use maud::{Markup, html};
 
 use super::data::{AgentData, PromptData};
 use super::forms::flash;
+use super::team_areas::{self, Projects};
 use super::teams::{
-    ENGINE, INSTRUCTIONS, KEYS, OVERVIEW, PROJECTS, QUEUE, RIGHTS, SESSION, window_id,
+    ENGINE, INSTRUCTIONS, KEYS, OVERVIEW, PROJECTS, PageData, QUEUE, RIGHTS, SESSION, window_id,
 };
 use super::view::{cost_text, run_variant};
 use super::window::{self, Entry, Section, Window};
 use super::{claude_form, listing, settings_parts};
+use aurora_store::teams::Team;
 
 const FORM: &str = "agent-team-form";
 const TEMPLATES: &str = "team-templates";
 
 /// What the window shows besides the agent.
 pub(super) struct Shown<'a> {
+    pub page: &'a PageData,
+    pub team: &'a Team,
+    pub projects: &'a Projects,
     pub data: &'a AgentData,
     pub duty: Duty,
     pub hue: usize,
@@ -351,44 +356,23 @@ fn templates_dialog(data: &AgentData, prompt: &PromptData) -> Markup {
     )
 }
 
-fn projects(data: &AgentData) -> Markup {
-    let agent = &data.agent;
-    html! {
-        p.meta { "A team with no project ticked can access no project at all." }
-        @if data.projects.is_empty() {
-            p.meta { "There are no projects yet." }
-        }
-        div.chips {
-            @for project in &data.projects {
-                label {
-                    input type="checkbox" name="project" value=(project.key)
-                        checked[agent.projects.contains(&project.key)];
-                    span.key { (project.key) }
-                    (project.name)
-                }
-            }
-        }
-        @if !data.linked_contexts.is_empty() {
-            section.window-block {
-                h3 { "Project contexts" }
-                div.window-buttons {
-                    @for (project, id, name) in &data.linked_contexts {
-                        a.badge data-variant="secondary" href=(super::project_contexts::address(project, *id)) {
-                            (project) " \u{b7} " (name)
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
 fn rights(agent: &Agent) -> Markup {
     html! {
         section.window-block {
+            h3 { "Projects" }
+            p.meta { "A project not added under Projects is closed to the team." }
+            @if agent.projects.is_empty() {
+                p.meta { "None." }
+            } @else {
+                div.window-badges {
+                    @for key in &agent.projects { span.badge.mono data-variant="outline" { (key) } }
+                }
+            }
+        }
+        section.window-block {
             h3 { "In the tracker" }
             p.meta { "What the team's own key may manage in its projects." }
-            (switch("manage_contexts", agent.manage_contexts, "Create and edit its contexts"))
+            (switch("manage_contexts", agent.manage_contexts, "Change its own instructions and folders (a person approves instructions)"))
             (switch("manage_automations", agent.manage_automations, "Manage automations"))
             (switch("manage_workflows", agent.manage_workflows, "Manage workflows"))
         }
@@ -689,7 +673,7 @@ pub(super) fn window(shown: &Shown<'_>) -> Markup {
                 Entry::new(INSTRUCTIONS, "Instructions", listing::ICON_DOC),
             ], open))
             (window::group("Work", &[
-                Entry::new(PROJECTS, "Projects", listing::ICON_FOLDERS).counting(agent.projects.len()),
+                Entry::new(PROJECTS, "Projects", listing::ICON_FOLDERS).counting(shown.projects.rows.len()),
                 Entry::new(RIGHTS, "Rights", listing::ICON_HAND),
                 Entry::new(QUEUE, "Queue and start", listing::ICON_PLAY).counting(data.queue.queued.len()),
             ], open))
@@ -722,11 +706,11 @@ pub(super) fn window(shown: &Shown<'_>) -> Markup {
                 data-workdir=(claude_form::adds_workdir(agent)) {
                 (section(OVERVIEW, "Overview", "Who it is and what it is for.", open, overview(shown)))
                 (section(INSTRUCTIONS, "Instructions", "Told to every run of the team, in every project.", open, instructions(data)))
-                (section(PROJECTS, "Projects", "Where it may work.", open, projects(data)))
                 (section(RIGHTS, "Rights", "What it may do.", open, rights(agent)))
                 (section(SESSION, "Base session", "What a card's runs start from.", open, session(data)))
                 (section(ENGINE, "Engine", "Which program does the work.", open, engine(agent)))
             }
+            (team_areas::sections(shown.page, shown.team, shown.projects, open, None))
             (section(QUEUE, "Queue and start", "What runs and waits now.", open, html! {
                 (queue(data))
                 (run_now(agent))
@@ -754,6 +738,7 @@ pub(super) fn window(shown: &Shown<'_>) -> Markup {
                 form: owner.then_some(FORM),
             }))
             @if let Some(prompt) = &data.prompt { (templates_dialog(data, prompt)) }
+            (team_areas::dialogs(shown.page, shown.team, shown.projects))
         }
     }
 }

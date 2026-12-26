@@ -1489,8 +1489,7 @@
       max_concurrent: Number(e.max_concurrent.value),
       timeout_seconds: Number(e.timeout_seconds.value),
       on_assign: e.on_assign.checked,
-      on_mention: e.on_mention.checked,
-      projects: $$('input[name="project"]:checked', form).map(function (box) { return box.value; })
+      on_mention: e.on_mention.checked
     };
     var seconds = e.max_run_seconds.value.trim();
     payload.max_run_seconds = seconds === '' ? null : Number(seconds);
@@ -3849,8 +3848,10 @@
     var section = name && $('[data-section="' + name + '"]', dialog);
     if (section) {
       $$('[data-section]', dialog).forEach(function (other) { other.hidden = other !== section; });
+      // One project of a team, and its versions, belong to the line of the projects.
+      var under = /^(area|project|versions)-/.test(name) ? 'projects' : name;
       $$('.window-nav [data-show]', dialog).forEach(function (line) {
-        if (line.dataset.show === name) { line.setAttribute('aria-current', 'page'); }
+        if (line.dataset.show === under) { line.setAttribute('aria-current', 'page'); }
         else { line.removeAttribute('aria-current'); }
       });
       dialog.setAttribute('data-picked', '');
@@ -3908,10 +3909,37 @@
     $('.window-body', dialog).focus({ preventScroll: true });
   }
 
+  // A window may hold several kept forms; its one bar sends the one typed in.
+  function resetKept(dialog) {
+    $$('form[data-keep]', dialog).forEach(function (form) { form.reset(); });
+    var said = $('.window-bar .field-msg', dialog);
+    if (said) { said.textContent = ''; }
+  }
+
+  function unsaved(form) {
+    return form.hasAttribute('data-unsaved') || typedFields(form).some(fieldChanged);
+  }
+
+  function aimBar(dialog, form) {
+    var save = $('.window-bar [type="submit"]', dialog);
+    if (save && form.id) { save.setAttribute('form', form.id); }
+  }
+
+  // Whether showing `name` would lead to typing in a second form while one is
+  // not saved yet.
+  function heldBack(dialog, name) {
+    var target = $('[data-section="' + name + '"]', dialog);
+    var next = target && (target.closest('form[data-keep]') || $('form[data-keep]', target));
+    var pending = next && dialog.hasAttribute('data-dirty') &&
+        $$('form[data-keep]', dialog).filter(unsaved)[0];
+    if (!pending || pending === next) { return false; }
+    $('.window-bar .field-msg', dialog).textContent = 'Save or discard these changes first.';
+    return true;
+  }
+
   function leaveWindow(dialog) {
     dialog.removeAttribute('data-dirty');
-    var form = $('form[data-keep]', dialog);
-    if (form) { form.reset(); }
+    resetKept(dialog);
     dialog.close();
   }
 
@@ -3929,7 +3957,10 @@
     var dialog = windowOf(event.target);
     if (!dialog) { return; }
     var line = event.target.closest('[data-show]');
-    if (line) { showPart(dialog, line.dataset.show); return; }
+    if (line) {
+      if (!heldBack(dialog, line.dataset.show)) { showPart(dialog, line.dataset.show); }
+      return;
+    }
     var button = event.target.closest('[data-action]');
     var action = button && button.dataset.action;
     if (action === 'window-list') {
@@ -3940,7 +3971,7 @@
       button.closest('dialog').close();
       leaveWindow(dialog);
     } else if (action === 'window-discard') {
-      $('form[data-keep]', dialog).reset();
+      resetKept(dialog);
       dialog.removeAttribute('data-dirty');
     }
   });
@@ -3948,7 +3979,9 @@
   function noteWindowTyping(event) {
     var dialog = windowOf(event.target);
     var form = dialog && event.target.closest('form[data-keep]');
-    if (form) { dialog.toggleAttribute('data-dirty', typedFields(form).some(fieldChanged)); }
+    if (!form) { return; }
+    aimBar(dialog, form);
+    dialog.toggleAttribute('data-dirty', $$('form[data-keep]', dialog).some(unsaved));
   }
 
   document.addEventListener('input', noteWindowTyping);
@@ -4006,6 +4039,12 @@
     $$('.window[data-sections][data-open-on-load]').forEach(function (dialog) {
       // After a reload the address may name a later section than the server drew.
       openWindow(dialog, named && named[1] === dialog.id && named[2] || shownPart(dialog));
+      // Text the server refused is still to be saved.
+      var refused = $('form[data-unsaved]', dialog);
+      if (refused) {
+        aimBar(dialog, refused);
+        dialog.setAttribute('data-dirty', '');
+      }
     });
     var dialog = named && document.getElementById(named[1]);
     if (dialog && !dialog.open && dialog.matches('.window[data-sections]')) { openWindow(dialog, named[2]); }

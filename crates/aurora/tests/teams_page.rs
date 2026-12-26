@@ -246,3 +246,216 @@ async fn a_team_of_people_is_made_filled_edited_switched_off_and_deleted() {
     let page = server.get("/settings/teams", &server.owner).await;
     assert!(page.body.contains("No human team yet."));
 }
+
+async fn project(server: &Server, key: &str, name: &str) {
+    let (key, name) = (key.to_string(), name.to_string());
+    server
+        .store
+        .write(move |tx| {
+            let owner = aurora_store::auth::Principal {
+                user_id: 1,
+                role: auth::Role::Owner,
+                scope: auth::Scope::Write,
+            };
+            aurora_store::projects::create_project(tx, now_millis(), &owner, &key, &name, None)
+                .map(drop)
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn an_agent_team_is_given_a_project_and_its_waiting_instructions_are_approved() {
+    let server = Server::start().await;
+    project(&server, "TRK", "Aurora").await;
+    let new = "request_id=form-area-0001&name=ui&description=Pages&sort=agent";
+    assert_eq!(server.post("/settings/teams/new", new).await.status, 303);
+    let team = server.number("SELECT user_id FROM agent").await;
+    let window = format!("/settings/teams?team={team}&section=projects");
+
+    let page = server.get(&window, &server.owner).await;
+    assert!(page.body.contains("No project yet"), "{}", page.body);
+    assert!(!page.body.contains("name=\"project\" value=\"TRK\""));
+
+    let added = server
+        .post(
+            &format!("/settings/teams/{team}/projects"),
+            "request_id=form-area-0002&project=TRK",
+        )
+        .await;
+    assert_eq!(added.status, 303, "{}", added.body);
+    let allowed = "SELECT COUNT(*) FROM agent_project";
+    assert_eq!(server.number(allowed).await, 1);
+    let area = server
+        .number("SELECT id FROM project_context WHERE team_user_id IS NOT NULL")
+        .await;
+
+    let saved = server
+        .post(
+            &format!("/settings/teams/{team}/areas"),
+            &format!(
+                "request_id=form-area-0003&project=TRK&area={area}\
+                 &instructions=Mockup+first&paths=pages%2F%0D%0Aassets%2F&limit=on"
+            ),
+        )
+        .await;
+    assert_eq!(saved.status, 303, "{}", saved.body);
+    let stored = "SELECT COUNT(*) FROM project_context WHERE instructions = 'Mockup first'
+         AND limit_paths = 1 AND json_array_length(paths) = 2";
+    assert_eq!(server.number(stored).await, 1);
+
+    // A refused folder keeps what was typed.
+    let refused = server
+        .post(
+            &format!("/settings/teams/{team}/areas"),
+            &format!(
+                "request_id=form-area-0004&project=TRK&area={area}&instructions=Kept+text&paths=%40ui"
+            ),
+        )
+        .await;
+    assert!(refused.status >= 400, "{}", refused.body);
+    assert!(refused.body.contains("Kept text"));
+    assert!(refused.body.contains("data-unsaved"));
+
+    // The team writes a new text; it waits.
+    server
+        .store
+        .write(move |tx| {
+            tx.execute(
+                "INSERT INTO project_context_version
+                     (context_id, version, instructions, author_id, created)
+                 SELECT ?1, MAX(version) + 1, 'Ship at once', ?2, 1
+                 FROM project_context_version WHERE context_id = ?1",
+                [area, team],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let waiting = server.get(&window, &server.owner).await;
+    for part in [
+        "Waiting for approval",
+        "Approve these instructions",
+        "Versions of the instructions",
+        "Ship at once",
+        "Remove from this project",
+    ] {
+        assert!(waiting.body.contains(part), "{part}");
+    }
+    let version = server
+        .number("SELECT MAX(version) FROM project_context_version")
+        .await;
+    let approved = server
+        .post(
+            &format!("/settings/teams/{team}/areas/approve"),
+            &format!("request_id=form-area-0005&project=TRK&area={area}&version={version}"),
+        )
+        .await;
+    assert_eq!(approved.status, 303, "{}", approved.body);
+    let in_force = "SELECT COUNT(*) FROM project_context WHERE instructions = 'Ship at once'";
+    assert_eq!(server.number(in_force).await, 1);
+
+    let removed = server
+        .post(
+            &format!("/settings/teams/{team}/areas/remove"),
+            &format!("request_id=form-area-0006&project=TRK&area={area}"),
+        )
+        .await;
+    assert_eq!(removed.status, 303, "{}", removed.body);
+    assert_eq!(server.number(allowed).await, 0);
+
+    // It is left without a team, and the project's settings give it away again.
+    let settings = server.get("/p/TRK/settings/teams", &server.owner).await;
+    assert_eq!(settings.status, 200, "{}", settings.body);
+    assert!(settings.body.contains("Areas without a team"));
+    assert!(settings.body.contains("Give to a team"));
+    assert!(settings.body.contains("data-form=\"shared-paths\""));
+    let given = server
+        .post(
+            "/p/TRK/settings/teams/give",
+            &format!("request_id=form-area-0007&area={area}&team={team}"),
+        )
+        .await;
+    assert_eq!(given.status, 303, "{}", given.body);
+    assert_eq!(server.number(allowed).await, 1);
+    let held = server.get("/p/TRK/settings/teams", &server.owner).await;
+    assert!(!held.body.contains("Areas without a team"));
+    assert!(held.body.contains(&format!("section=area-{area}")));
+}
+
+#[tokio::test]
+async fn a_team_of_people_gets_a_project_and_an_area_without_a_team_is_archived() {
+    let server = Server::start().await;
+    project(&server, "TRK", "Aurora").await;
+    let member = server.member().await;
+    let new = "request_id=form-infra-001&name=infra";
+    assert_eq!(server.post("/settings/teams/new", new).await.status, 303);
+    let team = server.number(TEAM).await;
+
+    let added = server
+        .post(
+            &format!("/settings/teams/{team}/projects"),
+            "request_id=form-infra-002&project=TRK",
+        )
+        .await;
+    assert_eq!(added.status, 303, "{}", added.body);
+    // Aurora cannot limit a person's own agent.
+    let area = server
+        .number("SELECT id FROM project_context WHERE limit_paths = 0")
+        .await;
+    let saved = server
+        .post(
+            &format!("/settings/teams/{team}/areas"),
+            &format!(
+                "request_id=form-infra-003&project=TRK&area={area}&instructions=&paths=deploy%2F"
+            ),
+        )
+        .await;
+    assert_eq!(saved.status, 303, "{}", saved.body);
+
+    let page = server.get("/settings/teams", &server.owner).await;
+    for part in [
+        "Folders are hints for the member",
+        "Members' agents",
+        "Connect an assistant",
+        "History",
+        "Changed projects",
+    ] {
+        let part = part.replace('\'', "&#39;");
+        let plain = part.replace("&#39;", "'");
+        assert!(
+            page.body.contains(&part) || page.body.contains(&plain),
+            "{plain}"
+        );
+    }
+
+    let read = server.get("/settings/teams", &member).await;
+    assert!(read.body.contains("deploy"), "{}", read.body);
+    assert!(!read.body.contains("action=\"/settings/teams/"));
+    let refused = send(
+        server.addr,
+        "POST",
+        &format!("/settings/teams/{team}/areas/remove"),
+        &member,
+        &format!("request_id=form-infra-004&project=TRK&area={area}"),
+    )
+    .await;
+    assert_eq!(refused.status, 403, "{}", refused.body);
+
+    let removed = server
+        .post(
+            &format!("/settings/teams/{team}/areas/remove"),
+            &format!("request_id=form-infra-005&project=TRK&area={area}"),
+        )
+        .await;
+    assert_eq!(removed.status, 303, "{}", removed.body);
+    let archived = server
+        .post(
+            "/p/TRK/settings/teams/archive",
+            &format!("request_id=form-infra-006&area={area}"),
+        )
+        .await;
+    assert_eq!(archived.status, 303, "{}", archived.body);
+    let gone = "SELECT COUNT(*) FROM project_context WHERE archived = 1";
+    assert_eq!(server.number(gone).await, 1);
+}

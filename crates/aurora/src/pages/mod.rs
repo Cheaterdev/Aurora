@@ -50,6 +50,7 @@ mod notifications;
 mod project_contexts;
 mod project_settings;
 mod project_settings_view;
+mod project_teams;
 mod review_threads;
 mod review_view;
 mod runs_view;
@@ -58,6 +59,7 @@ mod settings_parts;
 mod settings_view;
 mod shell;
 mod stream;
+mod team_areas;
 mod teams;
 mod teams_view;
 mod theme;
@@ -179,6 +181,7 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
             "/p/{key}/settings/approvers",
             get(project_settings::approvers),
         )
+        .route("/p/{key}/settings/teams", get(project_teams::page))
         .route("/p/{key}/settings/contexts", get(project_contexts::page))
         .route("/p/{key}/settings/contexts/new", get(project_contexts::new))
         .route(
@@ -263,6 +266,16 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
             post(teams::remove_member),
         )
         .route("/settings/teams/{id}/delete", post(teams::delete))
+        .route("/settings/teams/{id}/projects", post(team_areas::add))
+        .route("/settings/teams/{id}/areas", post(team_areas::save))
+        .route(
+            "/settings/teams/{id}/areas/remove",
+            post(team_areas::remove),
+        )
+        .route(
+            "/settings/teams/{id}/areas/approve",
+            post(team_areas::approve),
+        )
         .route(
             "/p/{key}/{number}/changes/integrate",
             post(integrate_submit),
@@ -286,6 +299,11 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
         .route(
             "/p/{key}/settings/approvers",
             post(project_settings::save_approver),
+        )
+        .route("/p/{key}/settings/teams/give", post(project_teams::give))
+        .route(
+            "/p/{key}/settings/teams/archive",
+            post(project_teams::archive),
         )
         .route("/p/{key}/ideas/{number}/save", post(ideas::save))
         .route("/p/{key}/ideas/{number}/decide", post(ideas::decide))

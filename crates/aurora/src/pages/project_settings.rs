@@ -35,6 +35,8 @@ pub(super) struct Shell {
     pub types: usize,
     pub labels: usize,
     pub contexts: usize,
+    /// The teams that hold an area here.
+    pub teams: usize,
     pub approvers: usize,
     /// `None` when this person may not see them.
     pub webhooks: Option<usize>,
@@ -100,12 +102,14 @@ fn shell(conn: &Connection, actor: &Principal, key: &str) -> Result<Shell, Store
     } else {
         Some(webhooks::list(conn, actor, key)?.len())
     };
+    let areas = project_contexts::list(conn, key)?;
     Ok(Shell {
         owner: actor.is_owner(),
         columns: projects::list_columns(conn, key)?.len(),
         types: projects::list_issue_types(conn, key)?.len(),
         labels: projects::list_labels(conn, key)?.len(),
-        contexts: project_contexts::list(conn, key)?.len(),
+        contexts: areas.len(),
+        teams: super::project_teams::count(&areas),
         approvers: ideas::list_approvers(conn, key)?.len(),
         webhooks,
         project,

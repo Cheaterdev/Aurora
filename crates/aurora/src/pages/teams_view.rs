@@ -7,7 +7,8 @@ use maud::{Markup, html};
 use super::agent_team;
 use super::forms::{field_error, flash};
 use super::settings_parts::{self, avatar, card, open_button, quiet};
-use super::teams::{MEMBERS, OVERVIEW, PageData, Row, window_id};
+use super::team_areas;
+use super::teams::{CONNECT, HISTORY, MEMBERS, OVERVIEW, PROJECTS, PageData, Row, window_id};
 use super::window::{self, Entry, Section, Window};
 use super::{listing, settings_view, shell};
 
@@ -391,27 +392,51 @@ fn add_dialog(data: &PageData, row: &Row) -> Markup {
     )
 }
 
+fn history(row: &Row) -> Markup {
+    html! {
+        @if row.history.is_empty() {
+            p.meta { "Nothing was changed yet." }
+        } @else {
+            ul.window-rows.rows-team {
+                @for line in &row.history {
+                    li {
+                        (listing::tile(6, listing::ICON_LOG))
+                        div {
+                            span.row-name { (line.what) }
+                            @if let Some(by) = &line.by { span.meta { "by " (by) } }
+                        }
+                        span.meta { (super::time::when_tag(line.at)) }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The window of one team of people, and the dialogs opened from it.
 fn team_window(data: &PageData, row: &Row) -> Markup {
     let team = &row.team;
     let id = window_id(team.user_id);
     let form = format!("{id}-form");
-    let open = data.open.filter(|(open, _)| *open == team.user_id);
-    let shown = open.map_or(OVERVIEW, |(_, section)| section);
+    let open = data.open.as_ref().filter(|(open, _)| *open == team.user_id);
+    let shown = open.map_or(OVERVIEW, |(_, section)| section.as_str());
     let error = data
         .typed
         .is_none()
         .then_some(data.error.as_deref())
         .flatten();
     let message = open.map(|_| flash(data.notice, error));
-    let list = window::group(
-        "Team",
-        &[
+    let list = html! {
+        (window::group("Team", &[
             Entry::new(OVERVIEW, "Overview", listing::ICON_INFO),
             Entry::new(MEMBERS, "Members", listing::ICON_PEOPLE).counting(team.members.len()),
-        ],
-        shown,
-    );
+            Entry::new(HISTORY, "History", listing::ICON_LOG),
+        ], shown))
+        (window::group("Work", &[
+            Entry::new(PROJECTS, "Projects", listing::ICON_FOLDERS).counting(row.projects.rows.len()),
+            Entry::new(CONNECT, "Members' agents", listing::ICON_PLAY),
+        ], shown))
+    };
     let sections = html! {
         (section(OVERVIEW, "Overview", "Who it is and what it is for.", shown, html! {
             @if shown == OVERVIEW { @if let Some(message) = &message { (message) } }
@@ -420,6 +445,18 @@ fn team_window(data: &PageData, row: &Row) -> Markup {
         (section(MEMBERS, "Members", "People only. Each acts with their own rights.", shown, html! {
             @if shown == MEMBERS { @if let Some(message) = &message { (message) } }
             (members(data, row))
+        }))
+        (section(HISTORY, "History", "The newest first.", shown, history(row)))
+        (team_areas::sections(data, team, &row.projects, shown, message.as_ref()))
+        (section(CONNECT, "Members' agents", "How a member's own AI agent does this team's cards.", shown, html! {
+            p {
+                "Aurora starts no run for this team. A member connects their AI agent to Aurora over "
+                "MCP with their own account and asks it to do a card. It reads the brief, moves the "
+                "card, and leaves a handoff comment in their name."
+            }
+            div {
+                a.btn data-variant="outline" data-size="sm" href="/settings/mcp" { "Connect an assistant" }
+            }
         }))
     };
     html! {
@@ -437,6 +474,7 @@ fn team_window(data: &PageData, row: &Row) -> Markup {
             sections,
             form: data.owner.then_some(form.as_str()),
         }))
+        (team_areas::dialogs(data, team, &row.projects))
         @if data.owner {
             @if !team.personal {
                 (delete_dialog(data, row))
@@ -448,16 +486,19 @@ fn team_window(data: &PageData, row: &Row) -> Markup {
 
 /// The window of the agent team the address names.
 fn agent_window(data: &PageData) -> Markup {
-    let Some((open, section)) = data.open else {
+    let Some((open, section)) = &data.open else {
         return html! {};
     };
     let (Some(agent), Some(row)) = (
         &data.agent,
-        data.rows.iter().find(|row| row.team.user_id == open),
+        data.rows.iter().find(|row| row.team.user_id == *open),
     ) else {
         return html! {};
     };
     agent_team::window(&agent_team::Shown {
+        page: data,
+        team: &row.team,
+        projects: &row.projects,
         data: agent,
         duty: row.team.duty,
         hue: hue(row),

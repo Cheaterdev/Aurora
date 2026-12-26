@@ -1097,11 +1097,11 @@ async fn the_agent_team_window_lists_edits_and_escapes() {
     assert!(edit.body.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
     assert!(edit.body.contains("--flag=&quot;quoted&quot;"));
     assert!(
-        edit.body.contains("value=\"BB\" checked"),
-        "BB is ticked: {}",
+        edit.body.contains("data-section=\"project-BB\""),
+        "BB is a project of the team: {}",
         edit.body
     );
-    assert!(!edit.body.contains("value=\"AA\" checked"));
+    assert!(!edit.body.contains("data-section=\"project-AA\""));
     assert!(edit.body.contains("data-action=\"revoke-key\""));
     assert!(edit.body.contains(&secret[..8]), "the key prefix is listed");
     assert!(

@@ -475,7 +475,6 @@ pub fn load_home(conn: &Connection, user_id: i64) -> Result<HomeData, StoreError
 }
 
 pub struct AgentData {
-    pub linked_contexts: Vec<(String, i64, String)>,
     pub owner: bool,
     pub agent: Agent,
     pub projects: Vec<Project>,
@@ -531,7 +530,6 @@ pub fn load_agent(conn: &Connection, reader: &Principal, id: i64) -> Result<Agen
         None
     };
     Ok(AgentData {
-        linked_contexts: aurora_store::project_contexts::linked_to_agent(conn, id)?,
         default_context,
         owner: reader.is_owner(),
         agent,

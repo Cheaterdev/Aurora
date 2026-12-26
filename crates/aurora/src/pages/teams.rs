@@ -9,8 +9,9 @@ use aurora_store::agents::{self, Agent, NewAgent};
 use aurora_store::auth::{self as store_auth, Principal, User};
 use aurora_store::runs;
 use aurora_store::rusqlite::{Connection, Transaction};
+use aurora_store::team_areas::{self, HistoryLine};
 use aurora_store::teams::{self, Duty, Named, NewHumanTeam, Team, TeamPatch, TeamSort};
-use aurora_store::{Store, StoreError, now_millis};
+use aurora_store::{Store, StoreError, area_versions, now_millis, projects};
 use axum::extract::{Path, Query, State};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::{Extension, Form};
@@ -18,6 +19,7 @@ use serde::Deserialize;
 
 use super::contexts::{apply, fresh_request_id};
 use super::data::{self, AgentData};
+use super::team_areas::{Projects, TypedArea, is_section};
 use super::{PageResult, html_response, no_store, ok};
 use crate::claude_args::{self, Settings};
 use crate::routes::ApiError;
@@ -29,6 +31,8 @@ pub(super) const OVERVIEW: &str = "overview";
 pub(super) const MEMBERS: &str = "members";
 pub(super) const INSTRUCTIONS: &str = "instructions";
 pub(super) const PROJECTS: &str = "projects";
+pub(super) const CONNECT: &str = "connect";
+pub(super) const HISTORY: &str = "history";
 pub(super) const RIGHTS: &str = "rights";
 pub(super) const QUEUE: &str = "queue";
 pub(super) const SESSION: &str = "session";
@@ -59,6 +63,10 @@ pub(super) struct Row {
     pub agent: Option<AgentFacts>,
     /// Cards not finished or canceled; a team with any cannot be deleted.
     pub open_cards: i64,
+    /// Filled for the teams whose window is in the page.
+    pub projects: Projects,
+    /// The changes of a team of people, the newest first.
+    pub history: Vec<HistoryLine>,
 }
 
 pub(super) struct PageData {
@@ -69,7 +77,11 @@ pub(super) struct PageData {
     pub people: Vec<User>,
     pub notice: Option<&'static str>,
     /// The team whose window is drawn open, and the section shown in it.
-    pub open: Option<(i64, &'static str)>,
+    pub open: Option<(i64, String)>,
+    /// Key and name of every project.
+    pub all_projects: Vec<(String, String)>,
+    /// An area's text that was refused.
+    pub typed_area: Option<TypedArea>,
     /// Why the last change was refused.
     pub error: Option<String>,
     /// The new team that was refused, to show its dialog again.
@@ -99,9 +111,14 @@ fn notice_text(code: Option<&str>) -> Option<&'static str> {
     })
 }
 
-fn section_name(name: Option<&str>) -> &'static str {
+fn section_name(name: Option<&str>) -> String {
+    if let Some(name) = name.filter(|name| is_section(name)) {
+        return name.to_string();
+    }
     [
         MEMBERS,
+        CONNECT,
+        HISTORY,
         INSTRUCTIONS,
         PROJECTS,
         RIGHTS,
@@ -113,6 +130,27 @@ fn section_name(name: Option<&str>) -> &'static str {
     .into_iter()
     .find(|known| Some(*known) == name)
     .unwrap_or(OVERVIEW)
+    .to_string()
+}
+
+/// What the window of `team` shows about its projects.
+fn load_projects(
+    conn: &Connection,
+    reader: &Principal,
+    team: &Team,
+    allowed: &[String],
+) -> Result<Projects, StoreError> {
+    let rows = team_areas::projects_of(conn, team, allowed)?;
+    let mut versions = Vec::new();
+    if reader.is_owner() {
+        for row in &rows {
+            if let Some(area) = &row.area {
+                let list = area_versions::list(conn, reader, &row.key, area.id)?;
+                versions.push((area.id, list));
+            }
+        }
+    }
+    Ok(Projects { rows, versions })
 }
 
 fn load(conn: &Connection, reader: &Principal) -> Result<PageData, StoreError> {
@@ -134,10 +172,20 @@ fn load(conn: &Connection, reader: &Principal) -> Result<PageData, StoreError> {
             None => None,
         };
         let open_cards = teams::open_cards(conn, team.user_id)?;
+        let (projects, history) = match team.sort {
+            TeamSort::Human => (
+                load_projects(conn, reader, &team, &[])?,
+                team_areas::history(conn, team.user_id)?,
+            ),
+            // Only the open one has a window; see `page_data`.
+            TeamSort::Agent => (Projects::default(), Vec::new()),
+        };
         rows.push(Row {
             team,
             agent,
             open_cards,
+            projects,
+            history,
         });
     }
     let people = store_auth::list_users(conn)?
@@ -151,6 +199,11 @@ fn load(conn: &Connection, reader: &Principal) -> Result<PageData, StoreError> {
         people,
         notice: None,
         open: None,
+        all_projects: projects::list_projects(conn)?
+            .into_iter()
+            .map(|p| (p.key, p.name))
+            .collect(),
+        typed_area: None,
         error: None,
         typed: None,
         request_id: fresh_request_id(),
@@ -164,20 +217,21 @@ fn load(conn: &Connection, reader: &Principal) -> Result<PageData, StoreError> {
 async fn page_data(
     store: &Store,
     principal: Principal,
-    open: Option<(i64, &'static str)>,
+    open: Option<(i64, String)>,
     max_runs: Option<i64>,
 ) -> Result<PageData, StoreError> {
+    let team = open.as_ref().map(|(team, _)| *team);
     let mut data = store
         .read(move |c| {
             let mut page = load(c, &principal)?;
-            let shown = open.and_then(|(team, _)| {
-                page.rows
-                    .iter()
-                    .find(|row| row.team.user_id == team)
-                    .and_then(|row| row.agent.as_ref())
-            });
-            if let Some(facts) = shown {
-                page.agent = Some(data::load_agent(c, &principal, facts.agent.id)?);
+            let shown = team.and_then(|team| page.rows.iter().position(|r| r.team.user_id == team));
+            if let Some(at) = shown
+                && let Some(facts) = &page.rows[at].agent
+            {
+                let agent = data::load_agent(c, &principal, facts.agent.id)?;
+                let row = &mut page.rows[at];
+                row.projects = load_projects(c, &principal, &row.team, &agent.agent.projects)?;
+                page.agent = Some(agent);
             }
             Ok(page)
         })
@@ -237,7 +291,7 @@ pub(super) async fn remove_copy(
     ))
 }
 
-fn back(done: &str, window: Option<(i64, &str)>) -> Response {
+pub(super) fn back(done: &str, window: Option<(i64, &str)>) -> Response {
     let window = window
         .map(|(team, section)| format!("&team={team}&section={section}"))
         .unwrap_or_default();
@@ -245,12 +299,13 @@ fn back(done: &str, window: Option<(i64, &str)>) -> Response {
 }
 
 /// The page again with the reason.
-async fn refused(
+pub(super) async fn refused(
     store: &Store,
     principal: Principal,
     err: ApiError,
-    open: Option<(i64, &'static str)>,
+    open: Option<(i64, String)>,
     typed: Option<Typed>,
+    typed_area: Option<TypedArea>,
 ) -> Result<Response, ApiError> {
     let status = err.status();
     if !principal.is_owner() {
@@ -259,18 +314,19 @@ async fn refused(
     let mut data = page_data(store, principal, open, None).await?;
     data.error = Some(err.message().to_string());
     data.typed = typed;
+    data.typed_area = typed_area;
     Ok(html_response(status, super::teams_view::page(&data)))
 }
 
 /// Runs a change of the teams once per form, and comes back to where it was
 /// sent from.
-async fn change(
+pub(super) async fn change(
     store: &Store,
     principal: Principal,
     request_id: &str,
     fingerprint: String,
     done: &str,
-    window: Option<(i64, &'static str)>,
+    window: Option<(i64, String)>,
     what: impl FnOnce(&Transaction<'_>) -> Result<(), StoreError> + Send + 'static,
 ) -> Result<Response, ApiError> {
     let result = apply(
@@ -282,8 +338,11 @@ async fn change(
     )
     .await;
     match result {
-        Ok(()) => Ok(back(done, window)),
-        Err(err) => refused(store, principal, err, window, None).await,
+        Ok(()) => Ok(back(
+            done,
+            window.as_ref().map(|(t, section)| (*t, section.as_str())),
+        )),
+        Err(err) => refused(store, principal, err, window, None, None).await,
     }
 }
 
@@ -359,7 +418,7 @@ pub(super) async fn create(
                 description: form.description,
                 agent,
             });
-            refused(&store, principal, err, None, typed).await
+            refused(&store, principal, err, None, typed, None).await
         }
     }
 }
@@ -399,7 +458,7 @@ pub(super) async fn save(
         &request_id,
         fingerprint,
         "saved",
-        Some((id, OVERVIEW)),
+        Some((id, OVERVIEW.to_string())),
         move |tx| {
             let team = teams::get(tx, id)?;
             if team.sort != TeamSort::Human {
@@ -468,7 +527,7 @@ pub(super) async fn add_member(
         &form.request_id,
         fingerprint,
         "saved",
-        Some((id, MEMBERS)),
+        Some((id, MEMBERS.to_string())),
         move |tx| set_members(tx, &principal, id, |members| members.push(person)),
     )
     .await
@@ -488,7 +547,7 @@ pub(super) async fn remove_member(
         &form.request_id,
         fingerprint,
         "saved",
-        Some((id, MEMBERS)),
+        Some((id, MEMBERS.to_string())),
         move |tx| {
             set_members(tx, &principal, id, |members| {
                 members.retain(|member| *member != person);
@@ -516,6 +575,9 @@ pub(super) async fn delete(
     .await;
     match result {
         Ok(()) => Ok(back("deleted", None)),
-        Err(err) => refused(&store, principal, err, Some((id, OVERVIEW)), None).await,
+        Err(err) => {
+            let open = Some((id, OVERVIEW.to_string()));
+            refused(&store, principal, err, open, None, None).await
+        }
     }
 }
