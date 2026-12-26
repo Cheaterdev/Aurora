@@ -4,9 +4,14 @@ Guidance for Claude Code (and other coding agents) working in this repository.
 
 ## What this is
 
-Aurora is a native issue tracker with a built-in agent runner and an extension system: one Rust binary, one SQLite data file, server-rendered pages with a little JavaScript, a REST API and an MCP endpoint. The plan and design documents live in the tracker (project TRK), not in this repository. Read the task you were given and the comments on its blockers before starting.
+**Aurora is a software factory.** The owner describes what they want and approves the plan. Aurora plans, builds, checks, merges and delivers it, and asks only for decisions that belong to the owner. The issue tracker, the agent runner, workflows and extensions are parts of that line, not the goal.
 
-The repository is new. Until the Cargo workspace exists, the first task creates it; after that the commands below apply.
+- **What counts** is finished, working changes for as little of the owner's attention as possible, not features or closed cards.
+- **The line** is idea → plan → build → check → merge → release. A step counts as working only after a real project has gone through it.
+- **Every step is easy for the person using it.** It has one obvious button. When something is missing (an account, a program, a setting), Aurora says so there and offers to fix it there; it does not send the person to a manual, a config file or an API call.
+- **Others can extend it.** Source control, hosting services and AI tools are meant to be replaceable by plugins, closed-source ones included. Do not tie the core to one of them.
+
+It is built as one Rust binary, one SQLite data file, server-rendered pages with a little JavaScript, a REST API and an MCP endpoint. The plan and design documents live in the tracker (project TRK), not in this repository. Read the task you were given and the comments on its blockers before starting.
 
 ## Commands
 
@@ -25,7 +30,8 @@ A test run must leave the temp folder as it found it. Make folders with `tempfil
 
 ## Working rules
 
-- **One task, one session.** Do what the task asks, nothing more. If the task is too big for one session or says too little to act on, say so in a comment on the task instead of guessing.
+- **Serve the goal, not only the wording.** Before you start, work out what the task is for and which step of the line it makes work or work better. If doing it as written would miss that, say so and suggest what would work: to the person in a chat, in a comment on the card in a run. Small things the result needs in order to work belong to the task. Unrelated work does not; propose it separately.
+- **One task, one session.** If the task is too big for one session or says too little to act on, say so in a comment on the task instead of guessing.
 - **Keep the tracker honest.** Move the task to a started column before working and to a completed column when the Done-when conditions are met. Comment only for what is left undone.
 - **Handoff comment.** When you finish, leave one short comment: what changed and where, decisions you made, anything the next task must know. The next session starts from that comment and the code, not from your memory.
 - **Do not commit unless the task or the user asks.** When you do, one commit per task, message `TRK-n short summary`.
@@ -57,8 +63,4 @@ Crash behavior is tested by killing the process, not assumed.
 
 ## Temporary debug logging
 
-Write temporary debug output to files ending in `.temp` (ignored by git), never to the normal log. When a debugging session ends, list what was added and ask before removing it.
-
-## Status reports
-
-End a report on a piece of work with these sections in order, separated by `---`: Summary, Done (and how it was verified), Not done, Planned, Action needed from you. Write "None." for an empty section. A short answer to a question needs none of them.
+Write temporary debug output to files ending in `.temp` (ignored by git), never to the normal log. When you finish, say what debug logging you added and left in.
