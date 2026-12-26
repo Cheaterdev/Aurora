@@ -133,6 +133,16 @@ impl Server {
     /// Like [`Server::spawn`], with more environment variables (for example
     /// `AURORA_MAX_RUNS`).
     pub fn spawn_with(db: &Path, failpoint: Option<&str>, env: &[(&str, &str)]) -> Server {
+        Server::spawn_full(db, failpoint, env, &[])
+    }
+
+    /// Like [`Server::spawn_with`], with more command line arguments.
+    pub fn spawn_full(
+        db: &Path,
+        failpoint: Option<&str>,
+        env: &[(&str, &str)],
+        args: &[&str],
+    ) -> Server {
         let dir = db.parent().expect("a parent folder");
         let mut n = 0;
         let log = loop {
@@ -148,6 +158,7 @@ impl Server {
             .arg("--db")
             .arg(db)
             .args(["--port", "0"])
+            .args(args)
             .env("RUST_LOG", "info")
             .env("NO_COLOR", "1")
             .env_remove("AURORA_TEST_FAILPOINT")

@@ -7,7 +7,7 @@ use aurora_store::artifacts::{
     self, DEFAULT_MAX_FILE_BYTES, DEFAULT_MAX_PROJECT_BYTES, SettingsChange, StorageSettings,
 };
 use aurora_store::auth::Principal;
-use aurora_store::{Store, StoreError, now_millis, projects};
+use aurora_store::{Store, StoreError, now_millis, projects, thread_retention};
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Redirect};
@@ -35,6 +35,7 @@ pub struct ProjectRow {
 pub struct ArtifactsTab {
     pub storage: StorageSettings,
     pub projects: Vec<ProjectRow>,
+    pub thread_keep_days: Option<u32>,
     pub notice: Option<&'static str>,
     pub error: Option<String>,
 }
@@ -45,6 +46,7 @@ pub(super) async fn load(store: &Store, done: Option<&str>) -> Result<ArtifactsT
             Some("Saved. Nothing is removed until the next upload or \"Free space now\".")
         }
         Some("freed") => Some("The listed files were removed."),
+        Some("threads") => Some("Saved. Old threads are removed within the hour."),
         _ => None,
     };
     let db = store.path().to_path_buf();
@@ -61,6 +63,7 @@ pub(super) async fn load(store: &Store, done: Option<&str>) -> Result<ArtifactsT
             Ok(ArtifactsTab {
                 storage: artifacts::storage_settings(c, &db)?,
                 projects: rows,
+                thread_keep_days: thread_retention::keep_days(c)?,
                 notice,
                 error: None,
             })
@@ -214,6 +217,62 @@ pub(super) async fn save_project(
         }
     };
     finish(&store, principal, result, "saved").await
+}
+
+#[derive(Deserialize)]
+pub(super) struct ThreadsForm {
+    #[serde(default)]
+    keep_days: String,
+    #[serde(default)]
+    request_id: String,
+}
+
+pub(super) async fn save_threads(
+    State(store): State<Store>,
+    Extension(principal): Extension<Principal>,
+    Form(form): Form<ThreadsForm>,
+) -> PageResult {
+    if !principal.is_owner() {
+        return Ok(super::settings::denied(&store, principal).await);
+    }
+    let days = form.keep_days.clone();
+    let result = apply(
+        &store,
+        &principal,
+        Some(&form.request_id),
+        &[b"thread-keep-days", form.keep_days.as_bytes()],
+        move |tx| thread_retention::set_keep_days(tx, now_millis(), &principal, Some(&days)),
+    )
+    .await
+    .map_err(refusal);
+    finish(&store, principal, result, "threads").await
+}
+
+fn threads_form(keep_days: Option<u32>) -> Markup {
+    let value = keep_days.map(|n| n.to_string()).unwrap_or_default();
+    html! {
+        form method="post" action="/settings/artifacts/threads" data-busy="Saving\u{2026}" {
+            input type="hidden" name="request_id" value=(fresh_request_id());
+            (card("thread-keep-heading", "Agent threads", None,
+                "The saved sessions agents continue on a card", html! {}, html! {
+                section {
+                    div.field {
+                        label.label for="thread-keep-days" { "Keep after a card is closed" }
+                        div.input-group {
+                            input id="thread-keep-days" type="text" name="keep_days" value=(value)
+                                inputmode="numeric" autocomplete="off" placeholder="For ever"
+                                aria-describedby="thread-keep-days-hint";
+                            span data-align="inline-end" { "days" }
+                        }
+                        p.hint id="thread-keep-days-hint" {
+                            "Empty keeps them for ever. An open card keeps its threads."
+                        }
+                    }
+                }
+                footer { button.btn type="submit" { "Save" } }
+            }))
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -468,6 +527,7 @@ pub(super) fn view(data: &PageData) -> Markup {
     html! {
         (flash(tab.notice, tab.error.as_deref()))
         (limits_form(&tab.storage))
+        (threads_form(tab.thread_keep_days))
         (card("artifact-space-heading", "Space by project", None,
             "How much is used and what may be removed", html! {}, html! {
             section {

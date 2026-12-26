@@ -108,7 +108,7 @@ pub async fn run(
         )
     });
     // They write events, so they stop before the store closes.
-    let retention = crate::retention::spawn(store.clone(), config.retention);
+    let retention = Some(crate::retention::spawn(store.clone(), config.retention));
     let automation_defaults = aurora_store::automations::Limits::default();
     let rule_limits = aurora_store::automations::Limits {
         max_depth: config

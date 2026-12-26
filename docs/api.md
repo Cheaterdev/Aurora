@@ -427,6 +427,8 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | POST | `/projects/{key}/artifacts/{id}/revisions/{number}/comments` | Writer | - |
 | GET | `/settings/artifacts` | Any | - |
 | PUT | `/settings/artifacts` | Owner | - |
+| GET | `/settings/threads` | Any | - |
+| PUT | `/settings/threads` | Owner | - |
 | GET | `/projects/{key}/artifacts/retention` | Any | - |
 | PUT | `/projects/{key}/artifacts/retention` | Owner | - |
 | POST | `/projects/{key}/artifacts/retention/run` | Owner | - |
@@ -3333,6 +3335,17 @@ base branch) touch the folders of the team's areas. Every commit counts for a
 team without areas, or with an area that names no folder. `reasons` says which
 in words; `unchecked` says why the code could not be compared, else `null`. An
 out-of-date base stays usable, and nothing rebuilds it.
+
+### `GET /api/v1/settings/threads`
+
+`{keep_days}`: how many days the agent threads of a closed card are kept,
+`null` for ever.
+
+### `PUT /api/v1/settings/threads`
+
+Owner only. `{"keep_days": n}`, a whole number from 1 to 3650; `null` keeps
+them for ever. `200` with the settings, `403`, `422`. A change writes
+`setting.changed`.
 
 ### `GET /api/v1/settings/team-bases`
 

@@ -273,6 +273,14 @@ By default nothing is ever deleted. Four limits can be set, each on its own
 A pass runs 30 seconds after start-up and then every hour (`--retention-every-secs`
 exists for tests). It is logged (`retention pass`) when it removed something.
 
+A fifth limit is changed while the server runs: **agent threads**, the saved
+session an agent continues on a card. Set the days under Settings, Artifacts
+(or `PUT /api/v1/settings/threads`); empty keeps them for ever. A card counts as
+closed in a completed or canceled column, from its last move or finished run.
+Removing a thread deletes its record and `contexts/<id>` in the data folder; a
+later run starts a new thread. The folder of a thread that ran on a worker stays
+on that machine.
+
 * **Events.** Only operational events are ever removed, and only when older than
   the limit: `backup.failed`, `backup.drill_passed`, `backup.drill_failed` (one
   or more a day) and the `run.started` event of a run that has finished (the run

@@ -150,6 +150,18 @@ fn checked(key: &str, value: Option<&str>) -> Result<Option<String>, StoreError>
                     crate::team_base::MAX_FAR_COMMITS
                 ))
             }),
+        crate::thread_retention::KEEP_DAYS_SETTING => value
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|n| (1..=crate::thread_retention::MAX_KEEP_DAYS).contains(n))
+            .map(|n| Some(n.to_string()))
+            .ok_or_else(|| {
+                invalid(format!(
+                    "the days threads are kept must be a whole number from 1 to {}, or empty",
+                    crate::thread_retention::MAX_KEEP_DAYS
+                ))
+            }),
         _ => Err(invalid(format!("there is no setting named {key:?}"))),
     }
 }

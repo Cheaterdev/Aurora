@@ -904,6 +904,11 @@ fn api_tables() -> (Table, Table) {
             get(artifacts::get_settings).put(artifacts::put_settings),
         )
         .route(
+            "/settings/threads",
+            &["GET", "PUT"],
+            get(crate::retention::get_thread_settings).put(crate::retention::put_thread_settings),
+        )
+        .route(
             "/settings/team-bases",
             &["GET", "PUT"],
             get(teams::get_base_settings).put(teams::put_base_settings),

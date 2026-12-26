@@ -38,6 +38,8 @@
 //! | `artifact_before_row`          | an uploaded file is in place under its hash, the revision row not yet written | a whole file that no row points at, no row, no event; a retry with the same request id applies once |
 //! | `artifact_before_delete`       | retention: rows marked as removed and committed, their files not yet deleted | the revisions read as removed and nothing is lost that was kept; the next start deletes the files |
 //! | `copy_after_set_aside`         | removing a kept working copy: checked and renamed to `<run id>.removing`, nothing deleted or recorded | the run still says `kept`; the next start deletes what was set aside and records the removal once |
+//! | `thread_mid_remove`            | retention: an old thread's rows deleted and its folder set aside, `COMMIT` not yet issued | the thread as it was; the next pass removes it |
+//! | `thread_before_delete`         | retention: the removal committed, the set-aside folder not yet deleted    | no thread; the next pass deletes the folder |
 //!
 //! `before_commit` and `after_commit` are in [`crate::Store::write`], so they
 //! cover every write of the server except the start-up and hourly purge of old
@@ -95,10 +97,12 @@ pub enum Point {
     ArtifactBeforeDelete,
     CopyAfterSetAside,
     CycleMidState,
+    ThreadMidRemove,
+    ThreadBeforeDelete,
 }
 
 impl Point {
-    pub const ALL: [Point; 33] = [
+    pub const ALL: [Point; 35] = [
         Point::BeforeCommit,
         Point::AfterCommit,
         Point::AfterCommitBeforeResponse,
@@ -132,6 +136,8 @@ impl Point {
         Point::ArtifactBeforeDelete,
         Point::CopyAfterSetAside,
         Point::CycleMidState,
+        Point::ThreadMidRemove,
+        Point::ThreadBeforeDelete,
     ];
 
     pub fn name(self) -> &'static str {
@@ -169,6 +175,8 @@ impl Point {
             Point::ArtifactBeforeDelete => "artifact_before_delete",
             Point::CopyAfterSetAside => "copy_after_set_aside",
             Point::CycleMidState => "cycle_mid_state",
+            Point::ThreadMidRemove => "thread_mid_remove",
+            Point::ThreadBeforeDelete => "thread_before_delete",
         }
     }
 

@@ -99,6 +99,7 @@ pub mod team_base_build;
 mod team_upgrade;
 pub mod teams;
 pub mod test_definitions;
+pub mod thread_retention;
 pub mod threads;
 pub mod validation_gate;
 pub mod validation_policy;

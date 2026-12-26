@@ -348,6 +348,36 @@ async fn the_owner_saves_the_address_and_the_pairing_command_uses_it_at_once() {
 }
 
 #[tokio::test]
+async fn the_owner_says_how_long_threads_are_kept_and_clears_it() {
+    let server = Server::start().await;
+    let owner = server.owner.clone();
+    let page = server.get("/settings/artifacts", &owner).await;
+    assert!(tag_of(&page.body, "thread-keep-days").contains("value=\"\""));
+
+    let path = "/settings/artifacts/threads";
+    let refused = server
+        .post(path, &owner, "request_id=form-thr-0001&keep_days=0")
+        .await;
+    assert_eq!(refused.status, 422, "{}", refused.body);
+    assert!(refused.body.contains("from 1 to 3650"));
+
+    let saved = server
+        .post(path, &owner, "request_id=form-thr-0002&keep_days=30")
+        .await;
+    assert_eq!(saved.status, 303, "{}", saved.body);
+    let page = server.get("/settings/artifacts?done=threads", &owner).await;
+    assert!(page.body.contains("Old threads are removed"));
+    assert!(tag_of(&page.body, "thread-keep-days").contains("value=\"30\""));
+
+    let cleared = server
+        .post(path, &owner, "request_id=form-thr-0003&keep_days=")
+        .await;
+    assert_eq!(cleared.status, 303, "{}", cleared.body);
+    let page = server.get("/settings/artifacts", &owner).await;
+    assert!(tag_of(&page.body, "thread-keep-days").contains("value=\"\""));
+}
+
+#[tokio::test]
 async fn a_bad_address_is_refused_with_the_reason_under_the_field() {
     let server = Server::start().await;
     let page = server

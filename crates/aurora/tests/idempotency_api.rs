@@ -2989,6 +2989,8 @@ fn samples(w: &World) -> Vec<Sample> {
         .body(json!({"body": "cut off"}), json!({"body": "too dark"})),
         sample("PUT", "/settings/team-bases", "/settings/team-bases", 200)
             .body(json!({"far_commits": 5}), json!({"far_commits": 6})),
+        sample("PUT", "/settings/threads", "/settings/threads", 200)
+            .body(json!({"keep_days": 30}), json!({"keep_days": 60})),
         sample("PUT", "/settings/artifacts", "/settings/artifacts", 200).body(
             json!({"max_file_bytes": 5_000_000}),
             json!({"max_file_bytes": 6_000_000}),

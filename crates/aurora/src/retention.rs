@@ -1,6 +1,11 @@
 //! Retention: keeps the data folder from growing without bound.
 //!
-//! Four limits, each off unless set (nothing is ever trimmed by default):
+//! Each limit is off unless set (nothing is ever trimmed by default). One is a
+//! server setting changed while running: how long the threads of closed cards
+//! are kept (`aurora_store::thread_retention`). A thread's folder
+//! `contexts/<id>` is renamed aside before its removal commits and deleted
+//! after, so a crash leaves either the thread or a folder the next pass deletes.
+//! The other four are start flags:
 //! the age of operational events, the age of finished runs' transcripts, the
 //! total size of finished runs' transcripts and the age of the webhook delivery
 //! log (settled deliveries and their tries; never one still waiting). What may go is decided in
@@ -16,13 +21,24 @@
 use std::path::Path;
 use std::time::Duration;
 
+use aurora_store::auth::Principal;
+use aurora_store::failpoints::{self, Point};
 use aurora_store::retention::{self, PRUNE_BATCH, TranscriptEntry};
 use aurora_store::runs::transcript_path;
-use aurora_store::webhooks;
-use aurora_store::{Store, StoreError, now_millis};
+use aurora_store::{Rejection, Store, StoreError, now_millis, thread_retention, webhooks};
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::{Extension, Json};
+use serde::Deserialize;
+use serde_json::json;
 use tokio::task::JoinHandle;
 
-use crate::transcript;
+use crate::routes::{ApiJson, ApiResult};
+use crate::{idem, transcript};
+
+/// Ends the name of a thread's folder that is being removed.
+const SET_ASIDE: &str = ".removing";
 
 /// How often a pass runs unless `--retention-every-secs` says otherwise.
 pub const DEFAULT_EVERY: Duration = Duration::from_secs(3600);
@@ -59,6 +75,7 @@ pub struct Outcome {
     pub webhook_deliveries_removed: usize,
     pub transcripts_removed: usize,
     pub transcript_bytes_freed: u64,
+    pub threads_removed: usize,
 }
 
 /// Which transcripts to remove: the old ones, then the oldest until the rest
@@ -110,6 +127,97 @@ fn remove_file(path: &Path) -> std::io::Result<u64> {
     }
 }
 
+fn set_aside(data_dir: &Path, context_id: i64) -> std::io::Result<()> {
+    let folders = data_dir.join("contexts");
+    let aside = folders.join(format!("{context_id}-{}{SET_ASIDE}", now_millis()));
+    match std::fs::rename(folders.join(context_id.to_string()), aside) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err),
+        _ => Ok(()),
+    }
+}
+
+fn delete_set_aside(data_dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(data_dir.join("contexts")) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if !entry.file_name().to_string_lossy().ends_with(SET_ASIDE) {
+            continue;
+        }
+        if let Err(err) = std::fs::remove_dir_all(entry.path()) {
+            tracing::warn!(error = %err, "could not delete the folder of a removed thread; the next pass tries again");
+        }
+    }
+}
+
+/// Removes the threads of long closed cards, one short write each. Returns how
+/// many went.
+async fn remove_threads(store: &Store, data_dir: &Path) -> Result<usize, StoreError> {
+    let mut removed = 0;
+    let found = store
+        .read(|c| thread_retention::expired(c, now_millis()))
+        .await?;
+    for id in found {
+        let dir = data_dir.to_path_buf();
+        let gone = store
+            .write_background(move |tx| {
+                if !thread_retention::remove(tx, now_millis(), id)? {
+                    return Ok(false);
+                }
+                set_aside(&dir, id).map_err(|err| {
+                    Rejection::Conflict(format!("could not set the thread's folder aside: {err}"))
+                })?;
+                failpoints::hit(Point::ThreadMidRemove);
+                Ok(true)
+            })
+            .await;
+        match gone {
+            Ok(true) => removed += 1,
+            Ok(false) => {}
+            // A folder in use stays with its thread until a later pass.
+            Err(StoreError::Rejected(why)) => {
+                tracing::warn!(context = id, %why, "an old thread was not removed");
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    if removed > 0 {
+        failpoints::hit(Point::ThreadBeforeDelete);
+    }
+    let dir = data_dir.to_path_buf();
+    if let Err(err) = tokio::task::spawn_blocking(move || delete_set_aside(&dir)).await {
+        tracing::warn!(error = %err, "deleting removed threads' folders failed unexpectedly");
+    }
+    Ok(removed)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ThreadSettings {
+    /// `null` keeps threads for ever.
+    keep_days: Option<u32>,
+}
+
+/// `GET /api/v1/settings/threads`.
+pub(crate) async fn get_thread_settings(State(store): State<Store>) -> ApiResult<Response> {
+    let keep_days = store.read(thread_retention::keep_days).await?;
+    Ok(Json(json!({ "keep_days": keep_days })).into_response())
+}
+
+/// `PUT /api/v1/settings/threads`. Owner only.
+pub(crate) async fn put_thread_settings(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    ApiJson(change): ApiJson<ThreadSettings>,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::OK, move |tx| {
+        let days = change.keep_days.map(|n| n.to_string());
+        thread_retention::set_keep_days(tx, now_millis(), &actor, days.as_deref())?;
+        Ok(json!({ "keep_days": thread_retention::keep_days(tx)? }))
+    })
+    .await
+}
+
 /// One pass. `sweep` also deletes the files of transcripts already marked
 /// removed (what a crash between the mark and the delete leaves).
 pub async fn run_pass(store: &Store, policy: &Policy, sweep: bool) -> Result<Outcome, StoreError> {
@@ -143,6 +251,7 @@ pub async fn run_pass(store: &Store, policy: &Policy, sweep: bool) -> Result<Out
         }
     }
     let dir = transcript::data_dir(store);
+    outcome.threads_removed = remove_threads(store, &dir).await?;
     if sweep {
         let ids = store.read(retention::removed_transcripts).await?;
         let dir = dir.clone();
@@ -202,38 +311,34 @@ pub async fn run_pass(store: &Store, policy: &Policy, sweep: bool) -> Result<Out
 }
 
 /// Runs a pass shortly after start-up and then every `policy.every` until
-/// aborted. Does nothing (no task) when every limit is off.
-pub fn spawn(store: Store, policy: Policy) -> Option<JoinHandle<()>> {
-    if policy.is_off() {
-        return None;
-    }
+/// aborted. It runs with every start limit off too: the threads' setting can be
+/// made while the server runs.
+pub fn spawn(store: Store, policy: Policy) -> JoinHandle<()> {
     let every = policy.every.unwrap_or(DEFAULT_EVERY);
-    Some(crate::supervise::spawn_supervised(
-        "retention",
-        async move {
-            tokio::time::sleep(FIRST_PASS_AFTER.min(every)).await;
-            let mut sweep = true;
-            loop {
-                match run_pass(&store, &policy, sweep).await {
-                    Ok(done) => {
-                        sweep = false;
-                        if done != Outcome::default() {
-                            tracing::info!(
-                                events_pruned = done.events_pruned,
-                                webhook_deliveries_removed = done.webhook_deliveries_removed,
-                                transcripts_removed = done.transcripts_removed,
-                                bytes_freed = done.transcript_bytes_freed,
-                                "retention pass"
-                            );
-                        }
+    crate::supervise::spawn_supervised("retention", async move {
+        tokio::time::sleep(FIRST_PASS_AFTER.min(every)).await;
+        let mut sweep = true;
+        loop {
+            match run_pass(&store, &policy, sweep).await {
+                Ok(done) => {
+                    sweep = false;
+                    if done != Outcome::default() {
+                        tracing::info!(
+                            events_pruned = done.events_pruned,
+                            webhook_deliveries_removed = done.webhook_deliveries_removed,
+                            transcripts_removed = done.transcripts_removed,
+                            bytes_freed = done.transcript_bytes_freed,
+                            threads_removed = done.threads_removed,
+                            "retention pass"
+                        );
                     }
-                    Err(StoreError::Closed) => return Ok(()),
-                    Err(err) => tracing::warn!(error = %err, "retention pass failed"),
                 }
-                tokio::time::sleep(every).await;
+                Err(StoreError::Closed) => return Ok(()),
+                Err(err) => tracing::warn!(error = %err, "retention pass failed"),
             }
-        },
-    ))
+            tokio::time::sleep(every).await;
+        }
+    })
 }
 
 #[cfg(test)]

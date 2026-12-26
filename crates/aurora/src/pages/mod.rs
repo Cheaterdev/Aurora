@@ -230,6 +230,10 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
             post(artifact_settings::save_project),
         )
         .route(
+            "/settings/artifacts/threads",
+            post(artifact_settings::save_threads),
+        )
+        .route(
             "/settings/artifacts/free",
             post(artifact_settings::free_now),
         )

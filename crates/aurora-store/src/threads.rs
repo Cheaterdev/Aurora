@@ -450,6 +450,10 @@ pub fn build_slot(conn: &Connection, run_id: i64) -> Result<i64, StoreError> {
 pub fn build_key(conn: &Connection, context_id: i64) -> Result<i64, StoreError> {
     Ok(conn.query_row(
         "SELECT COALESCE((
+             SELECT b.build_key FROM card_thread t
+             JOIN issue i ON i.id = t.issue_id
+             JOIN thread_build b ON b.agent_id = t.agent_id AND b.project_id = i.project_id
+             WHERE t.session_id = ?1), (
              SELECT MIN(other.session_id) FROM card_thread t
              JOIN issue i ON i.id = t.issue_id
              JOIN card_thread other ON other.agent_id = t.agent_id
