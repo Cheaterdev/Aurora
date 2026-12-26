@@ -351,6 +351,7 @@ Variables you will use most:
 | `issue.column`, `issue.state_type` | Where it is. |
 | `comments` | The last 30 comments (`author`, `body`, `is_trigger`). |
 | `blockers` | Open blockers (`key`, `title`). |
+| `standing` | What holds for every run of a session: the context's area, the other contexts, the project rules and how to work. A resumed session gets it again only when it changed. |
 | `project.rules` | The project's rules text. |
 | `project.readiness_checks` | The intake gate's checks for the card, one per line. |
 | `removal.facts` | The open removal request of the card and what is linked to it; empty without one. |

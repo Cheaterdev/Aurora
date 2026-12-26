@@ -219,7 +219,8 @@ fn list(
                                 @if context.archived { " " span.badge data-variant="outline" { "Archived" } }
                             }
                             span.meta.row-line {
-                                @if context.instructions.trim().is_empty() { "No instructions yet" }
+                                @if !context.owns.is_empty() { (context.owns) }
+                                @else if context.instructions.trim().is_empty() { "No instructions yet" }
                                 @else { (context.instructions.trim()) }
                             }
                         }
@@ -268,6 +269,10 @@ fn context_body(
         @if owner {
             (context_form(Some(context)))
         } @else {
+            (block("Owns", "What this context is responsible for.", html! {
+                @if context.owns.is_empty() { p.meta { "Not said yet." } }
+                @else { p.window-text { (context.owns) } }
+            }))
             (block("Instructions", "What its agents are told.", html! {
                 @if context.instructions.trim().is_empty() { p.meta { "None yet." } }
                 @else { p.window-text { (context.instructions) } }
@@ -303,6 +308,13 @@ fn context_form(context: Option<&ProjectContext>) -> Markup {
                 label.label for="context-name" { "Name" }
                 input.input #context-name name="name" required maxlength="100" placeholder="e.g. UI"
                     autocomplete="off" value=[context.map(|context| &context.name)];
+            }
+            div.field {
+                label.label for="context-owns" { "Owns" }
+                input.input #context-owns name="owns" maxlength=(project_contexts::MAX_OWNS_CHARS)
+                    placeholder="e.g. all calculations" autocomplete="off"
+                    value=[context.map(|context| &context.owns)];
+                p.meta { "One line. Agents of the other contexts are told it too." }
             }
             div.field {
                 label.label for="context-instructions" { "Instructions" }

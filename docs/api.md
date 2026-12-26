@@ -2054,8 +2054,10 @@ instructions are captured when the run is enqueued.
 
 ### `POST /api/v1/projects/{key}/contexts`
 
-Create a context as the owner. Pass `name` and optional `instructions`,
-`archived` and `paths`.
+Create a context as the owner. Pass `name` and optional `owns` (one line, at
+most 200 characters, saying what it owns; agents of the other contexts are told
+it too; absent on `PUT` keeps it, and it does not change the revision),
+`instructions`, `archived` and `paths`.
 
 `paths` are folders or files written like issue areas (at most 50; an `@name` is
 refused). Every task in the context touches them, and a context whose name can
@@ -3234,7 +3236,8 @@ templates, and a test checks that every name is listed here.
 | `issue.labels` | list of text | The label names (`{{this}}`). |
 | `issue.parent` | text | The parent's key; empty for a top-level issue. |
 | `issue.children` | list | Sub-issues not archived; items have `key`, `title`, `state_type`. |
-| `issue.areas` | list of text | The areas the issue says it touches (`{{this}}`); empty when none. |
+| `issue.areas` | list of text | The folders the issue touches (`{{this}}`), at most ten and then the totals, never a list of files; in a template that places `standing`, only the issue's own areas beyond its context's paths. Empty when none. |
+| `standing` | text | What holds for every run of a session: the area of the task's context (what it owns and its folders), the other contexts, the project rules and how to work. A resumed session gets it again only when its text changed. The built-in text ends with it; a template of your own that does not use it is sent as written, every run. |
 | `parallel.can_run` | list | Coordinator only (an agent with a single context; empty for others): open tasks that overlap no active or queued run and no earlier task here; items have `key`, `title`, `areas` (comma separated), `reason` (empty). |
 | `parallel.must_wait` | list | Coordinator only: open tasks that must wait; items as `parallel.can_run`, `reason` says why. |
 | `parallel.undeclared` | list | Coordinator only: open tasks that declare no area; items as `parallel.can_run`. |

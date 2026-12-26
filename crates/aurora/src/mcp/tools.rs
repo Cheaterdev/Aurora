@@ -1048,6 +1048,12 @@ fn build_specs() -> Vec<Spec> {
                     project(),
                     ("context_id", integer("Existing context id")),
                     ("name", string("Context name")),
+                    (
+                        "owns",
+                        string(
+                            "One line saying what the context owns, told to the other contexts too. Absent keeps it.",
+                        ),
+                    ),
                     ("instructions", string("Project instructions")),
                     ("archived", boolean("Archive the context")),
                     (
@@ -4739,6 +4745,7 @@ async fn save_project_context(
     let id = args.opt_i64("context_id")?;
     let input = aurora_store::project_contexts::ContextInput {
         name: args.req_str("name")?,
+        owns: args.opt_str("owns")?,
         instructions: args.opt_str("instructions")?.unwrap_or_default(),
         archived: args.opt_bool("archived")?.unwrap_or(false),
         paths: match args.take("paths") {

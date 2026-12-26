@@ -16,6 +16,9 @@ use crate::projects::{Rejection, emit, get_project, invalid, not_found, refusal}
 pub struct ProjectContext {
     pub id: i64,
     pub name: String,
+    /// One line saying what the context owns; agents of the other contexts
+    /// are told it too.
+    pub owns: String,
     pub instructions: String,
     pub revision: i64,
     pub archived: bool,
@@ -41,6 +44,9 @@ pub struct ContextAgent {
 #[serde(deny_unknown_fields)]
 pub struct ContextInput {
     pub name: String,
+    /// Absent keeps the stored line.
+    #[serde(default)]
+    pub owns: Option<String>,
     #[serde(default)]
     pub instructions: String,
     #[serde(default)]
@@ -176,6 +182,7 @@ pub fn import_legacy(
         None,
         ContextInput {
             name: input.name,
+            owns: None,
             instructions: source.instructions,
             archived: false,
             paths: None,
@@ -201,7 +208,7 @@ pub fn import_legacy(
 pub fn list(conn: &Connection, project: &str) -> Result<Vec<ProjectContext>, StoreError> {
     let project = get_project(conn, project)?;
     let mut stmt = conn.prepare(
-        "SELECT id, name, instructions, revision, archived, paths, limit_paths
+        "SELECT id, name, instructions, revision, archived, paths, limit_paths, owns
          FROM project_context WHERE project_id = ?1 ORDER BY archived, name, id",
     )?;
     let mut links = conn.prepare(
@@ -222,6 +229,7 @@ pub fn list(conn: &Connection, project: &str) -> Result<Vec<ProjectContext>, Sto
             archived: row.get(4)?,
             paths: serde_json::from_str(&row.get::<_, String>(5)?).unwrap_or_default(),
             limit_paths: row.get(6)?,
+            owns: row.get(7)?,
             agents: Vec::new(),
         })
     })?;
@@ -269,6 +277,19 @@ pub(crate) fn check_tag(conn: &Connection, project: i64, context: i64) -> Result
     }
 }
 
+/// The most characters of the line saying what a context owns.
+pub const MAX_OWNS_CHARS: usize = 200;
+
+fn clean_owns(text: &str) -> Result<String, StoreError> {
+    let text = text.trim();
+    if text.chars().count() > MAX_OWNS_CHARS || text.chars().any(char::is_control) {
+        return Err(invalid(format!(
+            "what a context owns must be one line of at most {MAX_OWNS_CHARS} characters"
+        )));
+    }
+    Ok(text.to_string())
+}
+
 pub fn save(
     tx: &Transaction<'_>,
     now: i64,
@@ -287,6 +308,7 @@ pub fn save(
             format!("this project already has a context named {name:?}")
         })
     };
+    let owns = input.owns.as_deref().map(clean_owns).transpose()?;
     let wanted = input
         .paths
         .as_deref()
@@ -330,9 +352,19 @@ pub fn save(
             }
             None => false,
         };
+        // Nor does the line about what it owns: it is told again by itself.
+        let reworded = match &owns {
+            Some(owns) => {
+                tx.execute(
+                    "UPDATE project_context SET owns = ?1 WHERE id = ?2 AND owns <> ?1",
+                    params![owns, id],
+                )? > 0
+            }
+            None => false,
+        };
         (
             id,
-            changed || moved || switched,
+            changed || moved || switched || reworded,
             "project_context.updated",
             paths,
         )
@@ -341,15 +373,16 @@ pub fn save(
         areas::check_context_paths(&paths)?;
         tx.execute(
             "INSERT INTO project_context
-                 (project_id, name, instructions, archived, paths, limit_paths)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                 (project_id, name, instructions, archived, paths, limit_paths, owns)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 project.id,
                 name,
                 instructions,
                 input.archived,
                 encode(&paths),
-                input.limit_paths.unwrap_or(true)
+                input.limit_paths.unwrap_or(true),
+                owns.unwrap_or_default()
             ],
         )
         .map_err(duplicate)?;

@@ -104,15 +104,21 @@ pub(crate) fn statement(
         return Ok(None);
     };
     let mut stmt = conn.prepare(
-        "SELECT c.name, c.id FROM project_context c
+        "SELECT c.name, c.id, c.owns FROM project_context c
          JOIN issue i ON i.project_id = c.project_id
          WHERE i.project_id = ?1 AND i.number = ?2 AND c.archived = 0 AND c.id <> i.context_id
          ORDER BY c.name, c.id",
     )?;
     let others = stmt
         .query_map([project_id, number], |row| {
+            let owns: String = row.get(2)?;
+            let owns = if owns.is_empty() {
+                owns
+            } else {
+                format!(": {owns}")
+            };
             Ok(format!(
-                "- {} (context_id {})",
+                "- {} (context_id {}){owns}",
                 row.get::<_, String>(0)?,
                 row.get::<_, i64>(1)?
             ))

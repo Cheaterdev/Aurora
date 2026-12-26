@@ -728,12 +728,17 @@ fn settle_context_state(tx: &Transaction<'_>, now: i64, run_id: i64) -> Result<(
         return Ok(());
     };
     let plan = contexts::plan_run(tx, &contexts::context_config(tx, context)?, run_id)?;
+    // A new session with a person's message was told no standing part.
+    if !plan.resume {
+        contexts::mark_standing_sent(tx, context, run_id, "")?;
+    }
     if detail.run.project_context_id.is_some() {
         if let Some((instructions, revision)) = &plan.instructions {
             let layer = prompt::render_context_layer(&prompt::ContextLayer {
                 name: detail.run.context_name.unwrap_or_default(),
                 resumed: plan.resume,
                 instructions: Some(instructions.clone()),
+                standing_sent: None,
             })?;
             let message = format!("{layer}\n\n{}", detail.message);
             runs::set_message(tx, run_id, &message, "inline", None)?;
@@ -772,9 +777,8 @@ pub(crate) fn render_first_message(
         }
         None => None,
     };
-    let layer = context
-        .as_ref()
-        .map(|(context, plan)| prompt::ContextLayer {
+    let layer = match &context {
+        Some((context, plan)) => Some(prompt::ContextLayer {
             name: created
                 .run
                 .context_name
@@ -782,7 +786,10 @@ pub(crate) fn render_first_message(
                 .unwrap_or_else(|| context.name.clone()),
             resumed: plan.resume,
             instructions: plan.instructions.as_ref().map(|(text, _)| text.clone()),
-        });
+            standing_sent: contexts::standing_sent(tx, context.id)?,
+        }),
+        None => None,
+    };
     let rendered = prompt::render_prompt_with(
         tx,
         now,
@@ -816,6 +823,10 @@ pub(crate) fn render_first_message(
                 runs::set_context_state(tx, now, id, plan.resume, plan.note.as_deref())?;
                 if let Some((_, version)) = &plan.instructions {
                     contexts::mark_instructions_sent(tx, context.id, id, *version)?;
+                }
+                if !plan.resume || rendered.standing.is_some() {
+                    let mark = rendered.standing.as_deref().unwrap_or("");
+                    contexts::mark_standing_sent(tx, context.id, id, mark)?;
                 }
             }
             run_continue::apply(tx, id, true)?;
@@ -2171,6 +2182,7 @@ impl Runner {
                 .unwrap_or_else(|| context.name.clone()),
             resumed: false,
             instructions: plan.instructions.as_ref().map(|(text, _)| text.clone()),
+            standing_sent: None,
         };
         if edited {
             let block = prompt::render_context_layer(&layer)?;
@@ -2201,6 +2213,9 @@ impl Runner {
         )?;
         if let Some((_, version)) = &plan.instructions {
             contexts::mark_instructions_sent(tx, context_id, run_id, *version)?;
+        }
+        if let Some(mark) = &rendered.standing {
+            contexts::mark_standing_sent(tx, context_id, run_id, mark)?;
         }
         Ok((Some(rendered.text), note))
     }

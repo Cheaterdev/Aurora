@@ -55,21 +55,34 @@ impl Limit {
             .any(|area| areas::contains(area, file))
     }
 
-    /// What the run's first message says.
-    pub fn statement(&self) -> String {
-        let shared = if self.shared.is_empty() {
-            String::new()
+    /// What the run's first message says. `under_area`: the folders are given
+    /// with the standing part of the message, so they are not repeated here.
+    pub fn statement(&self, under_area: bool) -> String {
+        let what = if under_area {
+            "You may read everything, but changes are limited to the exact paths of your context \
+             and the project's shared ones, not every file of the folders named under \"Your \
+             area\" (list_project_contexts gives the paths)."
+                .to_string()
         } else {
+            let folders = |paths: &[String]| areas::folder_summary(paths).join(", ");
+            let shared = if self.shared.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "\nShared paths, which you may change too: {}",
+                    folders(&self.shared)
+                )
+            };
             format!(
-                "\nShared paths, which you may change too: {}",
-                self.shared.join(", ")
+                "You may read everything, but change only these paths: {}{shared}\n\
+                 The limit is by exact path (list_project_contexts gives them).",
+                folders(&self.paths)
             )
         };
         format!(
-            "## What you may change\nYou may read everything, but change only these paths: {}{shared}\n\
+            "## What you may change\n{what}\n\
              A change anywhere else (a rename counts at both its old and new path) keeps your work \
-             from being approved or integrated until the owner allows it.",
-            self.paths.join(", ")
+             from being approved or integrated until the owner allows it."
         )
     }
 }

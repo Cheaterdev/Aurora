@@ -38,6 +38,7 @@ pub use lang::{
     MAX_DEPTH, MAX_OUTPUT_CHARS, MAX_TEMPLATE_CHARS, TRUNCATED_SUFFIX, Template, TemplateError,
     parse, render,
 };
+mod standing;
 pub use templates::{
     ContextLayer, PromptTemplate, Rendered, ResolvedTemplate, SaveOutcome, TemplateSource,
     agent_default_source, check_template, delete_template, list_templates, render_context_layer,

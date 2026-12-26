@@ -192,6 +192,10 @@ pub struct Rendered {
     pub truncated: bool,
     /// The catalogue names the template referred to, sorted.
     pub variables_used: Vec<String>,
+    /// The mark of the standing part, when the template places it: what the
+    /// session has been told once this message is sent.
+    #[serde(skip)]
+    pub standing: Option<String>,
 }
 
 /// Renders the first message for `request`. This is the single function the
@@ -218,6 +222,8 @@ pub struct ContextLayer {
     pub resumed: bool,
     /// Instructions to tell the agent now, if any.
     pub instructions: Option<String>,
+    /// The mark of the standing part the resumed session was told last.
+    pub standing_sent: Option<String>,
 }
 
 /// Put in front of a template that does not place `workflow.message` itself.
@@ -302,8 +308,57 @@ pub fn render_prompt_with(
     };
     let template = lang::parse(&body)
         .map_err(|err| invalid(format!("the {} template: {err}", source.as_str())))?;
-    let mut output = lang::render(&template, &context.vars);
     let used = template.variables_used();
+    let (issue, areas_context): (i64, Vec<String>) = {
+        let issue: i64 = conn.query_row(
+            "SELECT id FROM issue WHERE project_id = ?1 AND number = ?2",
+            rusqlite::params![context.project_id, request.number],
+            |row| row.get(0),
+        )?;
+        (issue, crate::areas::context_paths_of_issue(conn, issue)?)
+    };
+    // Not a template variable: no template can leave the limit out.
+    let limit = match request.run_id {
+        Some(id) => crate::write_limit::of_run(conn, id)?,
+        None => crate::write_limit::of_issue(conn, issue)?,
+    };
+    let places_standing = used.iter().any(|name| name == "standing");
+    let mut mark = None;
+    let mut under_area = false;
+    if places_standing {
+        let standing = super::standing::compose(
+            conn,
+            &context.vars,
+            context.project_id,
+            request.number,
+            limit.as_ref(),
+        )?;
+        under_area = standing.has_area;
+        let now = standing.mark();
+        let told = layer.is_some_and(|layer| {
+            layer.resumed && layer.standing_sent.as_deref() == Some(now.as_str())
+        });
+        mark = Some(now);
+        if !told {
+            context
+                .vars
+                .extend([("standing".to_string(), standing.text.into())]);
+        }
+        // The context's folders are part of the standing text.
+        let own: Vec<String> = crate::areas::areas_of_issue(conn, issue)?
+            .into_iter()
+            .filter(|area| {
+                !areas_context
+                    .iter()
+                    .any(|of| crate::areas::contains(of, area))
+            })
+            .collect();
+        context.vars.extend([(
+            "issue.areas".to_string(),
+            crate::areas::folder_summary(&own).into(),
+        )]);
+    }
+    let mut output = lang::render(&template, &context.vars);
     let places_layer = used.iter().any(|name| name.starts_with("context."));
     // Added first, so that the context layer ends up in front of it.
     if has_layer && !used.iter().any(|name| name == "workflow.message") {
@@ -329,23 +384,17 @@ pub fn render_prompt_with(
             output.truncated |= back.truncated;
         }
     }
-    if let Some(others) = crate::follow_up::statement(conn, context.project_id, request.number)? {
+    if !places_standing
+        && let Some(others) = crate::follow_up::statement(conn, context.project_id, request.number)?
+    {
         output.text = format!("{}\n\n{others}\n", output.text.trim_end());
     }
-    // Not a template variable: no template can leave the limit out.
-    let limit = match request.run_id {
-        Some(id) => crate::write_limit::of_run(conn, id)?,
-        None => {
-            let issue: i64 = conn.query_row(
-                "SELECT id FROM issue WHERE project_id = ?1 AND number = ?2",
-                rusqlite::params![context.project_id, request.number],
-                |row| row.get(0),
-            )?;
-            crate::write_limit::of_issue(conn, issue)?
-        }
-    };
     if let Some(limit) = limit {
-        output.text = format!("{}\n\n{}\n", output.text.trim_end(), limit.statement());
+        output.text = format!(
+            "{}\n\n{}\n",
+            output.text.trim_end(),
+            limit.statement(under_area)
+        );
     }
     Ok(Rendered {
         chars: output.text.chars().count(),
@@ -354,6 +403,7 @@ pub fn render_prompt_with(
         template_id,
         truncated: context.truncated || output.truncated,
         variables_used: used,
+        standing: mark,
     })
 }
 

@@ -567,6 +567,11 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         name: "require_open_cycle",
         sql: include_str!("../migrations/0111_require_open_cycle.sql"),
     },
+    Migration {
+        version: 112,
+        name: "standing_message",
+        sql: include_str!("../migrations/0112_standing_message.sql"),
+    },
 ];
 
 /// Needs code besides its SQL: see [`crate::idea_conversion`].

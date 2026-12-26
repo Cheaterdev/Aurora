@@ -485,7 +485,8 @@ async fn a_commit_and_uncommitted_changes_are_both_reported() {
     let message = run["message"].as_str().unwrap();
     let branch = run["branch"].as_str().unwrap();
     assert!(
-        message.contains(&format!("commit them on your branch {branch}")),
+        message.contains("commit them on the branch of your working copy")
+            && message.contains(&format!("(git branch {branch})")),
         "{message}"
     );
     let change = server

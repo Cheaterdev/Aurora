@@ -1130,6 +1130,7 @@ async fn the_preview_endpoint_renders_the_runners_context_block() {
             name: "Docs".into(),
             resumed: false,
             instructions: Some("Be brief.".into()),
+            standing_sent: None,
         })
         .unwrap();
     assert_eq!(resp.body, expected);

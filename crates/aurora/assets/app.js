@@ -4461,6 +4461,7 @@
       var asked = submitter && submitter.value;
       return api(id ? 'PUT' : 'POST', settingsPath('/contexts' + (id ? '/' + id : '')), {
         name: fields.name.value,
+        owns: fields.owns.value,
         instructions: fields.instructions.value,
         archived: asked === 'archive' || (asked !== 'restore' && form.hasAttribute('data-archived')),
         paths: pathLines(fields.paths),

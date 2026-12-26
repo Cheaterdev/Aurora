@@ -133,6 +133,7 @@ pub fn preview_text(name: &str, instructions: &str) -> String {
         name: name.trim().to_string(),
         resumed: false,
         instructions: (!instructions.trim().is_empty()).then(|| instructions.to_string()),
+        standing_sent: None,
     };
     prompt::render_context_layer(&layer)
         .unwrap_or_else(|err| format!("The preview could not be made: {err}"))

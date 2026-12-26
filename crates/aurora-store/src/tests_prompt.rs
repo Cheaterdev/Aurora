@@ -2048,7 +2048,7 @@ async fn a_run_with_a_branch_of_its_own_is_told_to_commit_on_it_and_never_push()
         ..base(fx.plain, minimal)
     };
     let with = fx.render(request).await.text;
-    assert!(with.contains("commit them on your branch aurora/TRK-1-run41"));
+    assert!(with.contains("commit them on the branch of your working copy"));
     assert!(with.contains("Never push"));
     assert!(!with.contains("Never commit"));
     fx.store.close().await;
@@ -2059,13 +2059,15 @@ fn how_to_work(mcp: &str) -> String {
     format!(
         "## How to work
 1. Read the task and its comments above before you change anything. Use the Aurora MCP tools ({mcp}): get_issue, list_comments, update_issue, move_issue, add_comment and the others. Once you know the steps, keep a short plan with update_plan and send it again as each step starts and ends.
-2. Find columns by their state type, not by their name. Before you start, move this issue to a column of state type \"started\". When the Done-when conditions are met, move it to a column of state type \"completed\".
+2. Find columns by their state type, not by their name. Before you start, move this issue to a column of state type \"started\". When the Done-when conditions are met, move it to a column of state type \"completed\". If your role in a workflow says something else about the card (for example to leave it for review), the role wins.
 3. Add a comment only for what is left undone or for a decision the next person needs: one short handoff comment. It is not a diary.
 4. Never commit, push or change git history unless the task explicitly asks you to.
 5. Do not touch other issues than this one, except to link or comment where the task requires it.
 6. If something is unclear or too big for one session, say so in a comment on this issue instead of guessing.
 7. If the result is something to look at or try by hand, a person confirms it: say exactly what to look at and leave the card for confirmation.
 8. When you have finished, stop.
+
+To hand in a result that is not source code (a screenshot, a report, a build), call the MCP tool attach_artifact with a name, a media_type and a path inside your working copy; the same name adds a new revision.
 
 If you need a person's decision, end with a line `NEEDS_PERSON: <one sentence>`.
 "
@@ -2077,7 +2079,6 @@ fn golden_absent(_number: i64) -> String {
         "You are coder. Your task is issue TRK-1 \"Bare issue\" in project Tracker (TRK).
 Issue page: /p/TRK/1
 A person started you by hand.
-To hand in a result that is not source code (a screenshot, a report, a build), call the MCP tool attach_artifact with a name, a media_type and a path inside your working copy; the same name adds a new revision.
 
 ## The task
 Type: Task. Column: Backlog (backlog).
@@ -2096,7 +2097,6 @@ Issue page: http://aurora.test:7878/p/TRK/2
 You were started because you were mentioned in a comment by test actor:
 @coder please take this
 Your working copy is C:/work/tree
-To hand in a result that is not source code (a screenshot, a report, a build), call the MCP tool attach_artifact with a name, a media_type and a path inside your working copy; the same name adds a new revision.
 
 ## The task
 Type: Task. Column: Backlog (backlog). Priority: high. Assignee: test actor.

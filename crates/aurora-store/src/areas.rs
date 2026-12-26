@@ -407,6 +407,55 @@ pub fn check(declared: &[String], files: &[String]) -> AreaCheck {
     }
 }
 
+/// A message names at most this many folders of a list of paths.
+pub const MAX_SHOWN_FOLDERS: usize = 10;
+
+/// Paths as a message says them: folders only (a file stands for the folder it
+/// is in), at most [`MAX_SHOWN_FOLDERS`], then one entry with the totals when
+/// something was left out. A file is told from a folder by the extension of
+/// its name; names (`@store`) stay as they are.
+pub fn folder_summary(paths: &[String]) -> Vec<String> {
+    const ROOT: &str = "files at the repository root";
+    let is_file = |path: &str| {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        !is_named(path) && name.rfind('.').is_some_and(|dot| dot > 0)
+    };
+    let folders: BTreeSet<&str> = paths
+        .iter()
+        .map(|path| match (is_file(path), path.rsplit_once('/')) {
+            (false, _) if path == "." => "the whole repository",
+            (false, _) => path.as_str(),
+            (true, Some((folder, _))) => folder,
+            (true, None) => ROOT,
+        })
+        .collect();
+    // A folder inside another one listed says nothing more.
+    let outer: Vec<&str> = folders
+        .iter()
+        .filter(|folder| {
+            !folders
+                .iter()
+                .any(|other| other != *folder && contains(other, folder))
+        })
+        .copied()
+        .collect();
+    let mut shown: Vec<String> = outer
+        .iter()
+        .take(MAX_SHOWN_FOLDERS)
+        .map(|folder| folder.to_string())
+        .collect();
+    let more = outer.len().saturating_sub(MAX_SHOWN_FOLDERS);
+    if more > 0 || paths.len() > MAX_SHOWN_FOLDERS {
+        let folders = match more {
+            0 => String::new(),
+            1 => "1 more folder, ".to_string(),
+            n => format!("{n} more folders, "),
+        };
+        shown.push(format!("{folders}{} paths in all", paths.len()));
+    }
+    shown
+}
+
 /// Normalises a list the way a request gives it: duplicates collapse (order of
 /// first appearance kept), the count is bounded.
 pub fn normalize_all(list: &[String]) -> Result<Vec<String>, StoreError> {

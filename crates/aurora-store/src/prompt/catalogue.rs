@@ -241,8 +241,13 @@ pub const VARIABLES: &[Variable] = &[
     list(
         "issue.areas",
         ItemKind::Text,
-        "The areas of code the issue says it touches: folders or files of the repository, or named areas such as @store (use {{this}}). Empty when none are declared.",
-        "crates/aurora-store, docs/api.md",
+        "The folders of code the issue touches, or named areas such as @store (use {{this}}): at most ten, then the totals, never a list of files. In a template that places `standing`, only the issue's own areas beyond its context's paths. Empty when there are none.",
+        "crates/aurora-store, docs",
+    ),
+    text(
+        "standing",
+        "What holds for every run of a session: the area of the task's context, the other contexts, the project rules and how to work. Empty for a resumed session that was told it and whose text has not changed.",
+        "## How to work ...",
     ),
     flag(
         "validation.policy",

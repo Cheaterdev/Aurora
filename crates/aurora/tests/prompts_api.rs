@@ -744,7 +744,7 @@ async fn the_variable_catalogue_is_open_to_every_signed_in_user() {
             body["default_template"]
                 .as_str()
                 .unwrap()
-                .contains("## How to work")
+                .contains("{{standing}}")
         );
         let comments = body["variables"]
             .as_array()

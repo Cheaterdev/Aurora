@@ -248,6 +248,7 @@ async fn the_preview_is_the_block_a_run_puts_in_its_first_message() {
         name: "UI".into(),
         resumed: false,
         instructions: Some("Use the design tokens.".into()),
+        standing_sent: None,
     };
     let text = render_context_layer(&layer).unwrap();
     assert!(

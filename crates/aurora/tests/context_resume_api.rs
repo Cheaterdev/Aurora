@@ -329,6 +329,9 @@ async fn the_second_run_resumes_the_saved_session_in_the_stable_folder_of_its_co
         message.contains("Earlier work in this context exists") && message.contains("stale"),
         "{message}"
     );
+    // The standing part went to the session once.
+    assert!(text(&first, "message").contains("## How to work"));
+    assert!(!message.contains("## How to work"), "{message}");
     let saved = server.get_context(backend).await;
     assert_eq!(saved["last_run_id"], r2);
     assert_eq!(saved["has_session"], true);

@@ -3260,6 +3260,7 @@ async fn the_view_of_one_project_context_offers_the_agents_to_link() {
     assert_eq!(response.status, 200);
     let body = response.body;
     assert!(body.contains("Check the layout."));
+    assert!(body.contains("id=\"context-owns\" name=\"owns\""));
     let dialog = body
         .split_once("<dialog class=\"dialog\" id=\"context-link-new\"")
         .unwrap()

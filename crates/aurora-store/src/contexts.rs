@@ -731,6 +731,37 @@ pub fn mark_instructions_sent(
     Ok(())
 }
 
+/// The mark of the standing part of the first message the saved session was
+/// last told; `None` when it was told none.
+pub fn standing_sent(conn: &Connection, id: i64) -> Result<Option<String>, StoreError> {
+    let mark: String = conn.query_row(
+        "SELECT standing_sent FROM agent_context WHERE id = ?1",
+        [id],
+        |row| row.get(0),
+    )?;
+    Ok((!mark.is_empty()).then_some(mark))
+}
+
+/// Records the standing part that went out in the first message of `run_id`
+/// (`""` for none). Guarded like [`mark_instructions_sent`].
+pub fn mark_standing_sent(
+    tx: &Transaction<'_>,
+    id: i64,
+    run_id: i64,
+    mark: &str,
+) -> Result<(), StoreError> {
+    let current = context_config(tx, id)?;
+    check_run_of(tx, &current, run_id)?;
+    if newer_run_owns(&current, run_id) || is_review(tx, run_id)? {
+        return Ok(());
+    }
+    tx.execute(
+        "UPDATE agent_context SET standing_sent = ?1 WHERE id = ?2",
+        params![mark, id],
+    )?;
+    Ok(())
+}
+
 /// A person says that `version` of the instructions may be used in runs.
 /// People only (an agent is refused). `Conflict` when the instructions changed
 /// since the person looked, so what was read is what is approved. Approving
@@ -797,7 +828,8 @@ pub fn restart_context(
     }
     tx.execute(
         "UPDATE agent_context
-         SET session_ref = NULL, instructions_sent_version = 0, restarts = restarts + 1,
+         SET session_ref = NULL, instructions_sent_version = 0, standing_sent = '',
+             restarts = restarts + 1,
              restarted_at = ?1, last_used = ?1, last_run_id = ?2
          WHERE id = ?3",
         params![now, run_id, id],

@@ -323,7 +323,7 @@ pub fn context_for(
                     json!({
                         "key": task.key,
                         "title": task.title,
-                        "areas": task.areas.join(", "),
+                        "areas": crate::areas::folder_summary(&task.areas).join(", "),
                         "reason": task.reason,
                     })
                 })
@@ -459,7 +459,9 @@ pub fn context_for(
         ),
     );
     put("issue.children", Value::Array(children.items));
-    put("issue.areas", json!(areas));
+    put("issue.areas", json!(crate::areas::folder_summary(&areas)));
+    // Filled in when the template places it (see `super::standing`).
+    put("standing", text(""));
     put("validation.policy", json!(stated));
     put("validation.now", json!(brief.now));
     put("validation.completion", json!(brief.completion));

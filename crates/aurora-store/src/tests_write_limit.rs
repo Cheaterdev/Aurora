@@ -357,3 +357,110 @@ async fn a_run_keeps_the_limit_it_started_with_and_is_told_it() {
         "{told}"
     );
 }
+
+/// The first message of a run of task 1 that uses the context, told `mark`
+/// when it resumes.
+async fn message(w: &World, resumed: bool, mark: Option<String>) -> crate::prompt::Rendered {
+    let agent = w.agent;
+    w.store
+        .read(move |c| {
+            let request = crate::prompt::PromptRequest {
+                agent_id: agent,
+                project: "TRK",
+                number: 1,
+                trigger: crate::prompt::TriggerCtx::new(crate::prompt::TriggerKind::Manual),
+                workdir: None,
+                branch: None,
+                run_id: None,
+                public_url: None,
+                override_template: None,
+            };
+            let layer = crate::prompt::ContextLayer {
+                name: "store".into(),
+                resumed,
+                instructions: None,
+                standing_sent: mark,
+            };
+            crate::prompt::render_prompt_with(c, 12, &request, Some(&layer))
+        })
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_resumed_session_is_told_the_standing_part_again_only_when_it_changed() {
+    let w = world().await;
+    let fresh = message(&w, false, None).await;
+    for part in [
+        "## Your area",
+        "Its folders: crates/store",
+        "## How to work",
+        "## What you may change",
+    ] {
+        assert!(fresh.text.contains(part), "{part}: {}", fresh.text);
+    }
+    assert_eq!(
+        fresh.text.matches("crates/store").count(),
+        1,
+        "{}",
+        fresh.text
+    );
+
+    let again = message(&w, true, fresh.standing.clone()).await;
+    for part in ["## Your area", "## How to work", "crates/store"] {
+        assert!(!again.text.contains(part), "{part}: {}", again.text);
+    }
+    assert!(again.text.contains("## The task"));
+    assert!(again.text.contains("## What you may change"));
+    assert_eq!(again.standing, fresh.standing);
+
+    w.store
+        .write(|tx| {
+            projects::update_project(
+                tx,
+                20,
+                &test_actor(tx),
+                "TRK",
+                projects::ProjectPatch {
+                    rules: Some(Some("Be kind.".into())),
+                    ..Default::default()
+                },
+            )
+        })
+        .await
+        .unwrap();
+    let changed = message(&w, true, fresh.standing.clone()).await;
+    assert!(changed.text.contains("## Project rules\nBe kind."));
+    assert!(changed.text.contains("## How to work"));
+    assert_ne!(changed.standing, fresh.standing);
+}
+
+#[tokio::test]
+async fn a_context_with_hundreds_of_paths_gives_a_short_message() {
+    let w = world().await;
+    let short = message(&w, false, None).await.chars;
+    w.store
+        .write(|tx| {
+            let id = project_contexts::list(tx, "TRK")?[0].id;
+            let paths: Vec<String> = (0..300)
+                .map(|n| format!("crates/part{:02}/src/file{n}.rs", n % 40))
+                .collect();
+            // More than can be saved now, as a data file from before may hold.
+            tx.execute(
+                "UPDATE project_context SET paths = ?1, owns = 'all calculations' WHERE id = ?2",
+                rusqlite::params![serde_json::to_string(&paths)?, id],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let long = message(&w, false, None).await;
+    assert!(long.text.contains("It owns: all calculations"));
+    assert!(
+        long.text.contains("30 more folders, 300 paths in all"),
+        "{}",
+        long.text
+    );
+    assert!(!long.text.contains(".rs"), "{}", long.text);
+    assert!(long.chars < short + 700, "{} {short}", long.chars);
+}

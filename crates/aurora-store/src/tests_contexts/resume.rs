@@ -552,6 +552,8 @@ async fn a_review_neither_resumes_the_saved_session_nor_replaces_it() {
                 assert!(!plan.resume, "{mark}");
                 assert!(plan.note.is_some_and(|n| n.contains("fresh session")));
                 contexts::record_use(tx, 30, ctx, review, Some("reviewed"))?;
+                contexts::mark_standing_sent(tx, ctx, review, "seen by the review")?;
+                assert_eq!(contexts::standing_sent(tx, ctx)?, None, "{mark}");
                 Ok(())
             })
             .await
