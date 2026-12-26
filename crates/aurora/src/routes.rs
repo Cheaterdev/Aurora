@@ -874,6 +874,11 @@ fn api_tables() -> (Table, Table) {
             get(artifacts::get_settings).put(artifacts::put_settings),
         )
         .route(
+            "/settings/team-bases",
+            &["GET", "PUT"],
+            get(teams::get_base_settings).put(teams::put_base_settings),
+        )
+        .route(
             "/projects/{key}/mention-candidates",
             &["GET"],
             get(mention_candidates),

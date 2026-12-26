@@ -392,6 +392,80 @@ async fn a_build_that_cannot_be_done_is_refused_with_what_to_do() {
     refused("repository path").await;
 }
 
+fn commit_in(repo: &Path, folder: &str, times: usize) {
+    std::fs::create_dir_all(repo.join(folder)).unwrap();
+    for _ in 0..times {
+        let file = repo.join(folder).join("log.txt");
+        let mut text = std::fs::read_to_string(&file).unwrap_or_default();
+        text.push_str("more\n");
+        std::fs::write(&file, text).unwrap();
+        git(repo, &["add", "-A"]);
+        git(repo, &["commit", "-q", "-m", "work"]);
+    }
+}
+
+#[tokio::test]
+async fn a_base_says_when_and_why_it_is_out_of_date() {
+    let s = Server::boot().await;
+    s.team(&["--say", &result_line("the map", 100)]).await;
+    let area = s
+        .ok(
+            "POST",
+            "/projects/AA/contexts",
+            json!({"name": "store", "paths": ["Crates/store"]}),
+        )
+        .await;
+    s.ok("PATCH", "/teams/bot", json!({"areas": [area["id"]]}))
+        .await;
+    let build = s.ended(s.start().await).await;
+    assert_eq!(build["state"], "succeeded", "{build}");
+    let freshness = async || s.base().await["waiting"]["freshness"].clone();
+    let fresh = json!({"out_of_date": false, "reasons": [], "unchecked": null});
+    assert_eq!(freshness().await, fresh);
+
+    commit_in(&s.repo, "elsewhere", 25);
+    commit_in(&s.repo, "crates/store", 20);
+    assert_eq!(freshness().await, fresh);
+    commit_in(&s.repo, "crates/store", 1);
+    let found = freshness().await;
+    assert_eq!(found["out_of_date"], true, "{found}");
+    assert_eq!(
+        found["reasons"],
+        json!(["21 commits since it was made touch the team's folders, more than 20"])
+    );
+
+    let set = s
+        .ok("PUT", "/settings/team-bases", json!({"far_commits": 21}))
+        .await;
+    assert_eq!(set["far_commits"], 21);
+    assert_eq!(freshness().await, fresh);
+
+    s.ok("PATCH", "/projects/AA", json!({"rules": "Write tests."}))
+        .await;
+    let found = freshness().await;
+    assert_eq!(
+        found["reasons"],
+        json!(["the standing text changed since this base was made"]),
+        "{found}"
+    );
+    s.ok("PATCH", "/projects/AA", json!({"rules": ""})).await;
+    assert_eq!(freshness().await, fresh);
+
+    // History that no longer has the commit.
+    git(&s.repo, &["checkout", "-q", "--orphan", "other"]);
+    git(&s.repo, &["commit", "-q", "-m", "anew"]);
+    git(&s.repo, &["branch", "-q", "-M", "other", "main"]);
+    git(&s.repo, &["reflog", "expire", "--expire=now", "--all"]);
+    git(&s.repo, &["gc", "-q", "--prune=now"]);
+    let found = freshness().await;
+    assert_eq!(
+        found["reasons"],
+        json!(["the commit it was made at is no longer in the repository"]),
+        "{found}"
+    );
+    assert_eq!(s.base().await["waiting"]["unusable"], Value::Null);
+}
+
 mod crash {
     use super::*;
     use common::harness::{Server, assert_checks_green, bootstrap, count, request};

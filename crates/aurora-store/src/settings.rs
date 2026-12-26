@@ -138,6 +138,18 @@ fn checked(key: &str, value: Option<&str>) -> Result<Option<String>, StoreError>
         | crate::artifacts::SETTING_ENABLED => {
             crate::artifacts::check_setting(key, value).map(Some)
         }
+        crate::team_base::FAR_COMMITS_SETTING => value
+            .trim()
+            .parse::<u64>()
+            .ok()
+            .filter(|n| *n <= crate::team_base::MAX_FAR_COMMITS)
+            .map(|n| Some(n.to_string()))
+            .ok_or_else(|| {
+                invalid(format!(
+                    "far_commits must be a whole number up to {}",
+                    crate::team_base::MAX_FAR_COMMITS
+                ))
+            }),
         _ => Err(invalid(format!("there is no setting named {key:?}"))),
     }
 }

@@ -6,6 +6,7 @@ mod artifacts;
 pub mod auth;
 pub mod automations;
 pub mod backups;
+mod base_freshness;
 pub mod check;
 pub mod claude_args;
 pub mod compact;

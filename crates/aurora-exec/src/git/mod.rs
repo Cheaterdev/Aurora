@@ -690,6 +690,38 @@ impl Git {
             .map(|base| base.commit)
     }
 
+    /// How many commits `to` has that `from` lacks and that touch `folders`
+    /// (any file when empty). `None` when `from` is not a commit of `repo`.
+    pub async fn commits_since(
+        &self,
+        repo: &Path,
+        from: &str,
+        to: &str,
+        folders: &[String],
+    ) -> Result<Option<u64>, String> {
+        if !is_sha(from) || self.commit_of(repo, from).await?.is_none() {
+            return Ok(None);
+        }
+        let mut args = argv![
+            "-C",
+            repo,
+            "rev-list",
+            "--count",
+            format!("{from}..{to}"),
+            "--"
+        ];
+        args.extend(
+            folders
+                .iter()
+                .map(|folder| format!(":(literal,icase){folder}").into()),
+        );
+        let counted = self.ok(args).await?.text();
+        counted
+            .parse()
+            .map(Some)
+            .map_err(|_| format!("git rev-list did not answer with a number: {counted:?}"))
+    }
+
     pub(crate) async fn resolve_base(
         &self,
         repo: &Path,

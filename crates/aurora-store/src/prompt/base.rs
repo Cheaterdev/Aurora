@@ -63,6 +63,26 @@ fn areas_of(conn: &Connection, project_id: i64, team: i64) -> Result<Vec<Area>, 
         .collect::<Result<_, _>>()?)
 }
 
+/// The folders of the team's areas. Empty when any folder counts: the team owns
+/// no area, or one of its areas names no folder, which means it may be anywhere.
+pub(crate) fn own_folders(
+    conn: &Connection,
+    project_id: i64,
+    team: i64,
+) -> Result<Vec<String>, StoreError> {
+    let mut folders = Vec::new();
+    for area in areas_of(conn, project_id, team)? {
+        if !area.own {
+            continue;
+        }
+        if area.paths.is_empty() || area.paths.iter().any(|path| path == ".") {
+            return Ok(Vec::new());
+        }
+        folders.extend(area.paths);
+    }
+    Ok(folders)
+}
+
 fn project_rules(project: &Project) -> Result<String, StoreError> {
     let template =
         lang::parse(RULES).map_err(|err| invalid(format!("the built-in rules: {err}")))?;

@@ -7,16 +7,20 @@ use aurora_store::agents::NewAgent;
 use aurora_store::auth::Principal;
 use aurora_store::rusqlite::{Connection, Transaction};
 use aurora_store::teams::{self, Duty, Named, NewHumanTeam, Team, TeamPatch};
-use aurora_store::{Rejection, Store, StoreError, now_millis, team_base, team_base_build};
+use aurora_store::{
+    Rejection, Store, StoreError, now_millis, settings, team_base, team_base_build,
+};
 use axum::extract::{Path, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use serde::de::{DeserializeOwned, Error as _};
 use serde::{Deserialize, Deserializer};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::auth::Access;
+use crate::base_freshness;
+use crate::gitwork::Git;
 use crate::routes::{ApiError, ApiJson, ApiResult};
 use crate::runner::{Runner, base_build};
 use crate::{idem, transcript};
@@ -202,10 +206,46 @@ pub(crate) async fn get_base(
     Path((project, team)): Path<(String, String)>,
 ) -> ApiResult<Response> {
     let team = named(team);
-    let found = store
-        .read(move |c| team_base::get(c, &actor, &project, &team))
+    let (mut found, now) = store
+        .read(move |c| {
+            let found = team_base::get(c, &actor, &project, &team)?;
+            let now = team_base::yardstick(c, &actor, &found.project, &team)?;
+            Ok((found, now))
+        })
         .await?;
+    base_freshness::judge(&Git::system(), &now, &mut found).await;
     Ok(Json(found).into_response())
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct BaseSettings {
+    /// `null` goes back to the default.
+    far_commits: Option<u64>,
+}
+
+pub(crate) async fn get_base_settings(State(store): State<Store>) -> ApiResult<Response> {
+    let far_commits = store.read(team_base::far_commits).await?;
+    Ok(Json(json!({ "far_commits": far_commits })).into_response())
+}
+
+pub(crate) async fn put_base_settings(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    ApiJson(change): ApiJson<BaseSettings>,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::OK, move |tx| {
+        let value = change.far_commits.map(|n| n.to_string());
+        settings::set(
+            tx,
+            now_millis(),
+            &actor,
+            team_base::FAR_COMMITS_SETTING,
+            value.as_deref(),
+        )?;
+        Ok(json!({ "far_commits": team_base::far_commits(tx)? }))
+    })
+    .await
 }
 
 pub(crate) async fn get_base_message(

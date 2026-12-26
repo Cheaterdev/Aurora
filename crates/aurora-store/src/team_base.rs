@@ -31,6 +31,7 @@ use crate::agents;
 use crate::auth::{Principal, Role};
 use crate::projects::{self, Rejection, conflict, emit_as, invalid};
 use crate::prompt::base;
+use crate::settings;
 use crate::team_base_build::{self, Build};
 use crate::teams::{self, Brief, Member, Named};
 
@@ -99,6 +100,76 @@ pub struct Base {
     pub approved_at: Option<i64>,
     /// Why it cannot be used; `None` when it can.
     pub unusable: Option<String>,
+    /// Filled in by the server, which can ask git; absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub freshness: Option<Freshness>,
+}
+
+/// Whether what a base was told still holds. An out-of-date base stays usable.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Freshness {
+    pub out_of_date: bool,
+    pub reasons: Vec<String>,
+    /// Why the code could not be compared, when it could not.
+    pub unchecked: Option<String>,
+}
+
+/// The server setting: how many commits touching the team's folders make a base
+/// out of date when there are more of them.
+pub const FAR_COMMITS_SETTING: &str = "team_base_far_commits";
+pub const DEFAULT_FAR_COMMITS: u64 = 20;
+pub const MAX_FAR_COMMITS: u64 = 1_000_000;
+
+/// What a team's bases in a project are measured against now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Yardstick {
+    /// The mark of the standing text composed now.
+    pub mark: String,
+    pub repo: Option<String>,
+    pub base_branch: Option<String>,
+    /// The folders of the team's areas; empty when any folder counts.
+    pub folders: Vec<String>,
+    pub far_commits: u64,
+}
+
+pub fn far_commits(conn: &Connection) -> Result<u64, StoreError> {
+    Ok(settings::get(conn, FAR_COMMITS_SETTING)?
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(DEFAULT_FAR_COMMITS))
+}
+
+pub fn yardstick(
+    conn: &Connection,
+    actor: &Principal,
+    project: &str,
+    team: &Named,
+) -> Result<Yardstick, StoreError> {
+    require_person(actor)?;
+    let target = target(conn, project, team)?;
+    let row = projects::get_project(conn, &target.project)?;
+    Ok(Yardstick {
+        mark: base::mark(&text_of(conn, &target)?),
+        repo: row.repo_path,
+        base_branch: row.base_branch,
+        folders: base::own_folders(conn, target.project_id, target.team.user_id)?,
+        far_commits: far_commits(conn)?,
+    })
+}
+
+fn text_of(conn: &Connection, target: &Target) -> Result<String, StoreError> {
+    let description: String = conn.query_row(
+        "SELECT description FROM agent WHERE id = ?1",
+        [target.agent_id],
+        |row| row.get(0),
+    )?;
+    base::compose(
+        conn,
+        &projects::get_project(conn, &target.project)?,
+        target.team.user_id,
+        &target.team.name,
+        &description,
+        base::DEFAULT_TOKEN_CAP,
+    )
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -242,6 +313,7 @@ fn base_row(row: &Row<'_>) -> rusqlite::Result<(Base, String)> {
         approved_by,
         approved_at: row.get(13)?,
         unusable: None,
+        freshness: None,
     };
     Ok((base, row.get(14)?))
 }
@@ -317,26 +389,13 @@ pub fn message(
     require_person(actor)?;
     let target = target(conn, project, team)?;
     require_project(conn, &target)?;
-    let description: String = conn.query_row(
-        "SELECT description FROM agent WHERE id = ?1",
-        [target.agent_id],
-        |row| row.get(0),
-    )?;
-    let cap = base::DEFAULT_TOKEN_CAP;
-    let text = base::compose(
-        conn,
-        &projects::get_project(conn, &target.project)?,
-        target.team.user_id,
-        &target.team.name,
-        &description,
-        cap,
-    )?;
+    let text = text_of(conn, &target)?;
     Ok(Message {
         project: target.project,
         mark: base::mark(&text),
         team: target.team,
         text,
-        token_cap: cap,
+        token_cap: base::DEFAULT_TOKEN_CAP,
     })
 }
 

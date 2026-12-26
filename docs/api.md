@@ -530,6 +530,8 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | POST | `/projects/{key}/teams/{team}/base/build/{id}/cancel` | Person | - |
 | POST | `/projects/{key}/teams/{team}/base/approve` | Person | - |
 | DELETE | `/projects/{key}/teams/{team}/base/{id}` | Person | - |
+| GET | `/settings/team-bases` | Any | - |
+| PUT | `/settings/team-bases` | Owner | - |
 
 ### Agents, templates and contexts
 
@@ -3192,6 +3194,25 @@ why a base cannot be used (the team's program, arguments, model, effort or fixed
 folder changed since it was made), else `null`. The agent program's session id
 is never returned. One base per team and project, whatever areas the team owns;
 a team of people has none (`422`).
+
+In this answer each base also has `freshness`: `{out_of_date, reasons,
+unchecked}`. A base is out of date when the standing text composed now has
+another mark than its `standing_mark`, when its `commit` is no longer in the
+repository, or when more than `far_commits` commits since it (on the project's
+base branch) touch the folders of the team's areas. Every commit counts for a
+team without areas, or with an area that names no folder. `reasons` says which
+in words; `unchecked` says why the code could not be compared, else `null`. An
+out-of-date base stays usable, and nothing rebuilds it.
+
+### `GET /api/v1/settings/team-bases`
+
+`{far_commits}`, 20 unless changed.
+
+### `PUT /api/v1/settings/team-bases`
+
+Owner only. `{"far_commits": n}`, a whole number up to 1,000,000; `null` goes
+back to 20. `200` with the settings, `403`, `422`. A change writes
+`setting.changed`.
 
 ### `POST /api/v1/projects/{key}/teams/{team}/base/build`
 
