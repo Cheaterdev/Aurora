@@ -559,13 +559,15 @@ Optional `request_id`. A duplicate link or a blocking cycle is an error result.
 
 `issue` or `project` + `number` of the task that needs the work, `team` (user id
 or name) or `context_id` of who is to do it, `title`, and optionally
-`description`, `type_id`, `priority` and `request_id`. Makes a task for them
+`description`, `done_when`, `type_id`, `priority` and `request_id`. An agent
+has to give `description` and `done_when`; its task waits for a person and
+starts no run. Makes a task for them
 which blocks this one; with `team` it is assigned to that team, and `context_id`
 picks among the areas it owns. Asking again the same with the same title returns
 the open one (`created: false`). See `POST .../follow-ups` in [api.md](api.md).
 
 ```json
-{"name": "create_follow_up", "arguments": {"issue": "DEMO-12", "context_id": 3, "title": "Add the due date column"}}
+{"name": "create_follow_up", "arguments": {"issue": "DEMO-12", "context_id": 3, "title": "Add the due date column", "description": "The export needs it.", "done_when": "The date is stored and listed."}}
 ```
 
 ### `get_issue_areas`

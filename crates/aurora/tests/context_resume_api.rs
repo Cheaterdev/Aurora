@@ -1622,7 +1622,8 @@ async fn a_team_that_worked_on_a_card_answers_a_question_from_its_thread() {
 #[tokio::test]
 async fn a_team_that_did_not_work_on_a_card_is_summoned_and_only_proposes() {
     let mut server = Server::boot_as(options(), true).await;
-    let said = "Looks sound.\n- PROPOSE: Add a dark theme | The card ships light only.";
+    let said = "Looks sound.\n- PROPOSE: Add a dark theme | The card ships light only. | \
+                Done when: the pages follow the system theme.\n- PROPOSE: Tidy up | It is messy.";
     let said = json!({"type": "result", "subtype": "success", "result": said}).to_string();
     server.agent("checker", &["--say", &said], json!({})).await;
     server
@@ -1697,10 +1698,20 @@ async fn a_team_that_did_not_work_on_a_card_is_summoned_and_only_proposes() {
     let proposed = server
         .owner("GET", &format!("/projects/AA/issues/{made}"), None)
         .await;
-    assert_eq!(proposed["assignee_id"], Value::Null, "{proposed}");
+    assert_eq!(proposed["team"]["name"], "checker", "{proposed}");
+    let description = text(&proposed, "description");
     assert!(
-        text(&proposed, "description").contains("Proposed from AA-1 by checker"),
+        description.contains("Proposed from AA-1 by checker")
+            && description.contains("Done when: the pages follow the system theme."),
         "{proposed}"
+    );
+    assert_eq!(
+        proposed["links"]["blocked_by"][0]["number"], 1,
+        "{proposed}"
+    );
+    assert!(
+        answer.contains("Not proposed") && answer.contains("Tidy up"),
+        "{answer}"
     );
     let after = server.owner("GET", "/projects/AA/issues/1", None).await;
     for field in ["column_id", "assignee_id", "title", "description"] {

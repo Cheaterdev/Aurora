@@ -1274,11 +1274,11 @@ fn match_event(
     if ignored(tx, project_id, event)? {
         return Ok(());
     }
-    // A question only answers: neither its run, its answer nor a task it
-    // proposed sets anything off.
+    // A question only answers: neither its run nor its answer sets anything
+    // off, and nor does a task an agent proposed.
     if (event.entity_kind == "run" && crate::questions::is_question(tx, event.entity_id)?)
         || (event.kind == "comment.created" && event.payload["answer"].is_i64())
-        || (event.kind == "issue.created" && event.payload["proposal"].is_i64())
+        || (event.kind == "issue.created" && !event.payload["proposal"].is_null())
     {
         return Ok(());
     }

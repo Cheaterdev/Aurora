@@ -623,11 +623,14 @@ async fn a_run_asks_another_context_for_work_once_and_its_task_waits_on_it() {
     let store = context("Store").await;
     let folder = tempfile::tempdir().unwrap();
     let call = json!({"tool": "create_follow_up",
-        "arguments": {"context_id": store, "title": "Add the column"}});
+        "arguments": {"context_id": store, "title": "Add the column",
+                      "description": "The table lacks it.", "done_when": "It is stored."}});
+    let bare = json!({"tool": "create_follow_up",
+        "arguments": {"context_id": store, "title": "Do something"}});
     // Delivered twice, with no request id.
     std::fs::write(
         folder.path().join("AA-1.json"),
-        json!([call, call]).to_string(),
+        json!([call, call, bare]).to_string(),
     )
     .unwrap();
     let (_, user, _) = server
@@ -651,6 +654,11 @@ async fn a_run_asks_another_context_for_work_once_and_its_task_waits_on_it() {
             .matches("CALL create_follow_up: http 200 error=false")
             .count(),
         2,
+        "{output}"
+    );
+    // Without what to do and how to tell it is done nothing is made.
+    assert!(
+        output.contains("CALL create_follow_up: http 200 error=true"),
         "{output}"
     );
     let message = run["message"].as_str().unwrap();

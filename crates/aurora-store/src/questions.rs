@@ -7,7 +7,8 @@
 //! copy, is not the card's active run, is held by nothing that holds work, sets
 //! off no workflow action, and what it says last is posted by Aurora as a reply
 //! in the thread of the question. That reply mentions nobody. Proposed tasks
-//! are made by Aurora from the answer, unassigned, and set nothing off either.
+//! are made by Aurora from the answer, given to their team without starting
+//! it, and set nothing off either.
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
@@ -17,8 +18,7 @@ use crate::issues::{self, NewIssue};
 use crate::outcome::MAX_QUESTION_CHARS;
 use crate::prompt;
 use crate::runs::{self, RunStatus};
-use crate::teams::{self, Named};
-use crate::{agents, changes, comments, follow_up};
+use crate::{agents, changes, comments, follow_up, idea_delivery, links, projects};
 
 /// The most of the card's description and of one comment the message repeats.
 const MAX_QUOTED_CHARS: usize = 4 * MAX_QUESTION_CHARS;
@@ -215,8 +215,10 @@ pub fn message(tx: &Transaction<'_>, comment_id: i64, agent_id: i64) -> Result<S
         text.push_str(&change_block(tx, &project, number)?);
         text.push_str(&format!(
             "\n\n## Proposing work\nWork for your area is not done here. To propose a task, write \
-             a line of its own: `{PROPOSE}: title | what is needed and why`. Aurora makes each \
-             one a task in the backlog that nobody is doing, at most {MAX_PROPOSALS}."
+             a line of its own: `{PROPOSE}: title | what is needed and why | how to tell it is \
+             done`. All three are needed. Aurora makes each one a task of your team in the \
+             backlog which waits for this card and starts when a person says so, at most \
+             {MAX_PROPOSALS}."
         ));
         let user: i64 = tx.query_row(
             "SELECT user_id FROM agent WHERE id = ?1",
@@ -227,23 +229,46 @@ pub fn message(tx: &Transaction<'_>, comment_id: i64, agent_id: i64) -> Result<S
             text.push_str(&format!(
                 "\nAs the coordinator, read the results of all teams on the card (list_comments) \
                  and propose the follow-ups. Name the team of each and what it came from: \
-                 `{PROPOSE} for <team>: title | what, why, and which result it came from`."
+                 `{PROPOSE} for <team>: title | what, why, and which result it came from | how \
+                 to tell it is done`."
             ));
         }
     }
     Ok(text)
 }
 
-/// The team named (if one is) and the title and details of a proposal line.
-fn proposal(line: &str) -> Option<(Option<&str>, &str, &str)> {
+/// What one proposal line asks for.
+struct Wanted<'a> {
+    team: Option<&'a str>,
+    title: &'a str,
+    details: &'a str,
+    done_when: &'a str,
+}
+
+fn proposal(line: &str) -> Option<Wanted<'_>> {
     let line = line.trim().trim_start_matches(['-', '*']).trim_start();
     let (head, rest) = line.strip_prefix(PROPOSE)?.split_once(':')?;
     let team = match head.trim() {
         "" => None,
         head => Some(head.strip_prefix("for ")?.trim().trim_start_matches('@')),
     };
-    let (title, details) = rest.split_once('|').unwrap_or((rest, ""));
-    Some((team, title.trim(), details.trim())).filter(|(_, title, _)| !title.is_empty())
+    let mut parts = rest.splitn(3, '|').map(str::trim);
+    let title = parts.next().filter(|title| !title.is_empty())?;
+    let details = parts.next().unwrap_or_default();
+    let mut done_when = parts.next().unwrap_or_default();
+    let label = "done when:";
+    if done_when
+        .get(..label.len())
+        .is_some_and(|start| start.eq_ignore_ascii_case(label))
+    {
+        done_when = done_when[label.len()..].trim_start();
+    }
+    Some(Wanted {
+        team,
+        title,
+        details,
+        done_when,
+    })
 }
 
 /// The card a summons answered on, and who answered.
@@ -260,10 +285,14 @@ fn propose(
     tx: &Transaction<'_>,
     now: i64,
     asked: &Asked<'_>,
-    team: Option<&str>,
-    title: &str,
-    details: &str,
+    wanted: &Wanted<'_>,
 ) -> Result<String, StoreError> {
+    let Wanted {
+        team,
+        title,
+        details,
+        done_when,
+    } = *wanted;
     let Asked {
         run_id,
         project,
@@ -283,10 +312,6 @@ fn propose(
         [actor.user_id],
         |row| row.get(0),
     )?;
-    let found = match team {
-        Some(name) => teams::find(tx, &Named::Name(name.to_string())).ok(),
-        None => Some(actor.user_id),
-    };
     let named = team.unwrap_or(&own);
     let from = format!("Proposed from {project}-{number} ");
     let open: Option<i64> = tx
@@ -305,33 +330,54 @@ fn propose(
             "Already proposed as {project}-{open} ({named}): {title}"
         ));
     }
-    // A team with no area, or with several, leaves the choice to a person.
-    let context_id = match found {
-        Some(team) => follow_up::area_of(tx, team, project_id, None).unwrap_or(None),
-        None => None,
-    };
-    let mut description = format!(
-        "{from}by {own}, summoned there for advice (run {run_id}). For team: {named}. Nobody is \
-         doing it yet."
-    );
-    if !details.is_empty() {
-        description = format!("{details}\n\n{description}");
+    if details.is_empty() || done_when.is_empty() {
+        return Ok(format!(
+            "Not proposed, it does not say both what to do and how to tell it is done: {title}. \
+             {details}"
+        ));
     }
+    let project_row = projects::get_project(tx, project)?;
+    let Ok(team) = idea_delivery::team_for(tx, &project_row, named)? else {
+        return Ok(format!(
+            "Not proposed, {named} is no team that can take a card here: {title}. {details}"
+        ));
+    };
+    let description = format!(
+        "{}\n\n{from}by {own}, summoned there for advice (run {run_id}). It starts when a person \
+         says so.",
+        follow_up::with_done_when(details, done_when)
+    );
     let new = NewIssue {
         title: title.clone(),
         description: Some(description),
         type_id: Some(type_id),
-        context_id,
+        assignee_id: Some(team),
+        // A team with several areas leaves the choice to a person.
+        context_id: follow_up::area_of(tx, team, project_id, None).unwrap_or(None),
         ..NewIssue::default()
     };
+    // The new card waits for the one it came from, which does not hold that
+    // one back. A gone card can be waited for by nothing.
+    let gone: bool = tx.query_row(
+        "SELECT i.archived <> 0 OR c.state_type = 'canceled'
+         FROM issue i JOIN \"column\" c ON c.id = i.column_id
+         WHERE i.project_id = ?1 AND i.number = ?2",
+        [project_id, number],
+        |row| row.get(0),
+    )?;
     tx.execute_batch("SAVEPOINT proposal")?;
-    match issues::create_proposed(tx, now, actor, project, new, run_id) {
+    let made =
+        issues::create_proposed(tx, now, actor, project, new, Some(run_id)).and_then(|made| {
+            let made = made.issue.number;
+            if !gone {
+                links::add_blocker(tx, now, actor, project, made, number)?;
+            }
+            Ok(made)
+        });
+    match made {
         Ok(made) => {
             tx.execute_batch("RELEASE proposal")?;
-            Ok(format!(
-                "Proposed task {project}-{} ({named}): {title}",
-                made.issue.number
-            ))
+            Ok(format!("Proposed task {project}-{made} ({named}): {title}"))
         }
         // A project rule may refuse the card; the answer is posted anyway.
         Err(err @ StoreError::Rejected(_)) => {
@@ -353,9 +399,9 @@ fn with_proposals(
     let mut lines = Vec::new();
     for line in said.lines() {
         match proposal(line) {
-            Some((team, title, details)) if made < MAX_PROPOSALS => {
+            Some(wanted) if made < MAX_PROPOSALS => {
                 made += 1;
-                lines.push(propose(tx, now, asked, team, title, details)?);
+                lines.push(propose(tx, now, asked, &wanted)?);
             }
             _ => lines.push(line.to_string()),
         }

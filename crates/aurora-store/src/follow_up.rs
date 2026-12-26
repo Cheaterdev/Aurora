@@ -5,11 +5,11 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
 use crate::StoreError;
-use crate::auth::Principal;
+use crate::auth::{Principal, Role};
 use crate::issues::{self, IssueDetail, NewIssue, Priority};
-use crate::links;
 use crate::projects::{get_project, invalid};
 use crate::teams::{self, Named};
+use crate::{intake, links};
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -21,6 +21,9 @@ pub struct FollowUp {
     pub context_id: Option<i64>,
     pub title: String,
     pub description: Option<String>,
+    /// How to tell it is done. An agent gives it here or as a "Done when:"
+    /// line of the description.
+    pub done_when: Option<String>,
     /// Defaults to the waiting task's type.
     pub type_id: Option<i64>,
     pub priority: Option<Priority>,
@@ -64,6 +67,9 @@ pub(crate) fn area_of(
 /// Asks a team, or the context `wanted.context_id`, for work that task `number`
 /// waits on. Asking the same again with the same title returns the task already
 /// made while it is open, so a repeat without a request id makes no second one.
+///
+/// What an agent asks for is a proposal: it says what to do and how to tell it
+/// is done, and starts nothing until a person accepts it.
 pub fn create(
     tx: &Transaction<'_>,
     now: i64,
@@ -117,21 +123,71 @@ pub fn create(
             issue: issues::get_issue(tx, key, found)?,
         });
     }
+    let proposed = actor.role == Role::Agent;
+    let mut description = wanted.description.unwrap_or_default();
+    let done_when = wanted.done_when.as_deref().map(str::trim);
+    if let Some(done_when) = done_when.filter(|d| !d.is_empty())
+        && !intake::has_section(&description, "done when")
+    {
+        description = with_done_when(&description, done_when);
+    }
+    if proposed {
+        complete(tx, waiting.id, &description)?;
+    }
     let new = NewIssue {
         title: wanted.title,
-        description: wanted.description,
+        description: Some(description),
         type_id: wanted.type_id.or(Some(waiting.type_id)),
         context_id: context,
         assignee_id: team,
         priority: wanted.priority,
         ..NewIssue::default()
     };
-    let made = issues::create_issue(tx, now, actor, key, new)?.issue.number;
+    let made = if proposed {
+        issues::create_proposed(tx, now, actor, key, new, None)?
+    } else {
+        issues::create_issue(tx, now, actor, key, new)?
+    }
+    .issue
+    .number;
     links::add_blocker(tx, now, actor, key, number, made)?;
     Ok(Made {
         created: true,
         issue: issues::get_issue(tx, key, made)?,
     })
+}
+
+pub(crate) fn with_done_when(description: &str, done_when: &str) -> String {
+    let line = format!("Done when: {done_when}");
+    match description.trim() {
+        "" => line,
+        text => format!("{text}\n\n{line}"),
+    }
+}
+
+/// What an agent's proposal has to carry to meet the cycle rules once accepted.
+/// The team is asked of [`create`] itself.
+fn complete(conn: &Connection, waiting_id: i64, description: &str) -> Result<(), StoreError> {
+    let what = description
+        .lines()
+        .any(|l| !l.trim().is_empty() && !l.trim().to_lowercase().starts_with("done when:"));
+    if !what || !intake::has_section(description, "done when") {
+        return Err(invalid(
+            "say what to do in description and how to tell it is done in done_when",
+        ));
+    }
+    let gone: bool = conn.query_row(
+        "SELECT i.archived <> 0 OR c.state_type = 'canceled'
+         FROM issue i JOIN \"column\" c ON c.id = i.column_id WHERE i.id = ?1",
+        [waiting_id],
+        |row| row.get(0),
+    )?;
+    if gone {
+        return Err(invalid(
+            "this task is canceled or archived; no new work can wait on it",
+        ));
+    }
+    Ok(())
 }
 
 /// What the first message of a run on the task says about asking other
@@ -183,9 +239,10 @@ pub(crate) fn statement(
     Ok(Some(format!(
         "## Work in other contexts\nThe other contexts of this project:\n{}\n\
          If {task} needs a change that belongs to one of them, ask for it: call \
-         `create_follow_up` with issue {task}, that context_id, a title and what is needed and \
-         why. It makes the task there and {task} waits on it. Say so in a comment and finish \
-         what you can without it.",
+         `create_follow_up` with issue {task}, that context_id, a title, what is needed and \
+         why as description, and done_when saying how to tell it is done. It makes the task \
+         there, {task} waits on it, and a person decides when it starts. Say so in a comment \
+         and finish what you can without it.",
         others.join("\n")
     )))
 }

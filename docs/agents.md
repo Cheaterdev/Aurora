@@ -259,10 +259,13 @@ wrote in the thread, if that team worked on the card or was asked before.
 A team that worked on the card answers from its thread on it. A team that did
 not is **summoned**: it starts from its base, reads the card, the handoffs and
 the change, and its answer says it did not do the work. It may propose tasks
-with lines of the form `PROPOSE: title | what and why` (a coordinator:
-`PROPOSE for <team>: title | why`). Aurora makes at most five of them into
-backlog tasks that nobody is assigned to, tagged with the team's area if it owns
-exactly one, and no workflow reacts to their creation.
+with lines of the form `PROPOSE: title | what and why | how to tell it is done`
+(a coordinator: `PROPOSE for <team>: ...`). All three parts are needed; a line
+without them, or naming a team that cannot take a card, makes no task and the
+answer says so. Aurora makes at most five of them into backlog tasks of the
+team, tagged with its area if it owns exactly one, each waiting for the card it
+came from. Creating them starts no run and no workflow reacts to it: a person
+decides what becomes of them.
 
 A **team does not call a team**: a mention in a comment an agent wrote starts
 nothing, unless a workflow wrote it, in an action or from one of its runs. To

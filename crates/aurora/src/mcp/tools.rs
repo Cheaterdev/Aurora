@@ -453,7 +453,7 @@ fn build_specs() -> Vec<Spec> {
         ),
         write_spec(
             "create_follow_up",
-            "Ask another team (or context) for work your task needs: makes a task for it which blocks your task. Give team, context_id or both. Asking again the same with the same title returns the open one.",
+            "Ask another team (or context) for work your task needs: makes a task for it which blocks your task. Give team, context_id or both. An agent also gives description and done_when; its task waits for a person and starts nothing. Asking again the same with the same title returns the open one.",
             object(
                 with(
                     issue_props(),
@@ -470,6 +470,7 @@ fn build_specs() -> Vec<Spec> {
                         ),
                         ("title", string("Title, at most 300 characters")),
                         ("description", string("What is needed and why (Markdown)")),
+                        ("done_when", string("How to tell it is done")),
                         (
                             "type_id",
                             integer("Issue type id; your task's type if left out"),

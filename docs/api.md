@@ -2048,8 +2048,13 @@ Body `{"kind": "blocks"|"relates"|"duplicates", "to": number | "KEY-n", "directi
 ### `POST /api/v1/projects/{key}/issues/{number}/follow-ups`
 
 Asks another team or context for work the issue needs. Body `{"team"?,
-"context_id"?, "title", "description"?, "type_id"?, "priority"?}`, with `team`
-(user id or name), `context_id` or both; the type defaults to the issue's. A
+"context_id"?, "title", "description"?, "done_when"?, "type_id"?, "priority"?}`, with `team`
+(user id or name), `context_id` or both; the type defaults to the issue's.
+`done_when` is added to the description as a `Done when:` line unless it has
+one. An agent has to say both what to do and how to tell it is done (`422`
+otherwise, also for a canceled or archived issue), and what it asks for is a
+proposal: being given to a team this way starts no run, no workflow reacts to
+its creation, and a person decides when it starts. A
 task asked of a team is assigned to it and gets the area the team owns in the
 project; `context_id` picks one when it owns several. In one transaction it
 creates the task, as `POST .../issues` would

@@ -702,19 +702,20 @@ pub(crate) fn create_planned(
 
 enum Origin {
     Direct,
-    Proposed(i64),
+    Proposed(Option<i64>),
     Planned,
 }
 
-/// A task a summoned team proposed in the answer of run `run_id`. Its event
-/// says so, and no workflow reacts to it: a person decides what becomes of it.
+/// A task an agent proposed, `run_id` being the question whose answer did. A
+/// person decides what becomes of it: being given to a team here starts no run,
+/// and no workflow reacts to it.
 pub(crate) fn create_proposed(
     tx: &Transaction<'_>,
     now: i64,
     actor: &Principal,
     project_key: &str,
     new: NewIssue,
-    run_id: i64,
+    run_id: Option<i64>,
 ) -> Result<IssueDetail, StoreError> {
     create(tx, now, actor, project_key, new, Origin::Proposed(run_id))
 }
@@ -875,7 +876,11 @@ fn create(
         match origin {
             Origin::Direct => {}
             Origin::Proposed(run_id) => {
-                map.insert("proposal".into(), json!(run_id));
+                map.insert(
+                    "proposal".into(),
+                    run_id.map_or(json!(true), |id| json!(id)),
+                );
+                map.insert("starts_nothing".into(), json!(true));
             }
             Origin::Planned => {
                 map.insert("starts_nothing".into(), json!(true));

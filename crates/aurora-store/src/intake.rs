@@ -365,7 +365,7 @@ pub fn set_settings(
 
 /// Whether the text has a `name:` line with something after it, or a heading
 /// `name` with text under it. `name` is in lower case.
-fn has_section(text: &str, name: &str) -> bool {
+pub(crate) fn has_section(text: &str, name: &str) -> bool {
     let bare = |line: &str| {
         line.trim()
             .trim_start_matches(['#', '*', '_', '-', ' '])

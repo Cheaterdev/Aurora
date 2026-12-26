@@ -199,7 +199,7 @@ fn unfinished_card_titled(
 }
 
 /// Why a card of the project cannot be given to who `name` names.
-enum NoTeam {
+pub(crate) enum NoTeam {
     Unnamed,
     Unknown,
     Unavailable,
@@ -207,7 +207,7 @@ enum NoTeam {
 
 /// The assignee a task's `team` stands for: a team, or a person's own team. An
 /// agent team has to be on and allowed to work on the project.
-fn team_for(
+pub(crate) fn team_for(
     conn: &Connection,
     project: &Project,
     name: &str,
