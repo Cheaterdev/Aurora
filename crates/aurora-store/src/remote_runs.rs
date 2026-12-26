@@ -374,27 +374,31 @@ pub fn claim(
         return Ok(None);
     }
     let waiting = runs::not_waiting(now);
-    let candidates: Vec<(i64, i64, String, String)> = {
+    let candidates: Vec<(i64, i64, String, String, Option<i64>)> = {
         let mut stmt = tx.prepare(&format!(
-            "SELECT q.id, a.id, a.tool, p.key
+            "SELECT q.id, a.id, a.tool, p.key, q.context_id
              FROM run q JOIN agent a ON a.id = q.agent_id JOIN project p ON p.id = q.project_id
              WHERE q.status = 'queued' AND a.placement = 'worker'
                AND a.tool IN (SELECT name FROM worker_tools WHERE worker_id = ?1 AND status = 'ok')
-               AND (q.context_id IS NULL OR NOT EXISTS (
-                     SELECT 1 FROM agent_context c
-                     WHERE c.id = q.context_id AND c.worker_id IS NOT NULL
-                       AND c.worker_id <> ?1))
                AND {CONTEXT_FREE} AND {NOT_HELD_AND_AGENT_FREE} AND {waiting}
              ORDER BY q.queued_at, q.id"
         ))?;
         let rows = stmt.query_map([worker_id], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+            ))
         })?;
         rows.collect::<Result<_, _>>()?
     };
     let can_start_at = starts_at_revision(tx, worker_id)?;
-    for (run_id, agent_id, tool, project) in candidates {
-        if !may_take(tx, worker_id, &settings, agent_id, &project, &tool)? {
+    for (run_id, agent_id, tool, project, context) in candidates {
+        if session_worker(tx, context, agent_id, &project)?.is_some_and(|id| id != worker_id)
+            || !may_take(tx, worker_id, &settings, agent_id, &project, &tool)?
+        {
             continue;
         }
         // An older program would ignore the revision and start from the base.
@@ -1080,20 +1084,48 @@ pub(crate) fn extend_after_restart(tx: &Transaction<'_>, now: i64) -> Result<(),
     crate::remote_base_builds::extend_after_restart(tx, now)
 }
 
+/// The worker a run of this context has to wait for: the one its session is
+/// on. Not a gone worker's when the session is Aurora's own, because the run
+/// then gets a new thread (see [`crate::threads`]).
+fn session_worker(
+    conn: &Connection,
+    context: Option<i64>,
+    agent_id: i64,
+    project: &str,
+) -> Result<Option<i64>, StoreError> {
+    let Some(context) = context else {
+        return Ok(None);
+    };
+    let found: Option<(Option<i64>, bool)> = conn
+        .query_row(
+            "SELECT worker_id, project_owned FROM agent_context WHERE id = ?1",
+            [context],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let Some((Some(worker), owned)) = found else {
+        return Ok(None);
+    };
+    if owned && workers::gone(conn, worker, agent_id, project)?.is_some() {
+        return Ok(None);
+    }
+    Ok(Some(worker))
+}
+
 /// Why a queued run of a worker-placed agent is not claimed, in words for the
 /// queue view: `no online worker with codex`, `all workers with claude are
 /// busy`, `worker PC paused`, and the like. A worker has a tool only when it
 /// reported it working; a missing or broken one counts as none.
 pub fn wait_reason(conn: &Connection, now: i64, run_id: i64) -> Result<String, StoreError> {
-    let (agent_id, tool, project, context_worker): (i64, Option<String>, String, Option<i64>) =
-        conn.query_row(
-            "SELECT a.id, a.tool, p.key, c.worker_id
+    let (agent_id, tool, project, context): (i64, Option<String>, String, Option<i64>) = conn
+        .query_row(
+            "SELECT a.id, a.tool, p.key, r.context_id
              FROM run r JOIN agent a ON a.id = r.agent_id JOIN project p ON p.id = r.project_id
-             LEFT JOIN agent_context c ON c.id = r.context_id
              WHERE r.id = ?1",
             [run_id],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )?;
+    let context_worker = session_worker(conn, context, agent_id, &project)?;
     let Some(tool) = tool else {
         return Ok("its agent names no tool".to_string());
     };

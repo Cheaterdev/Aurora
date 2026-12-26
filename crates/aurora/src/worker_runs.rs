@@ -160,8 +160,9 @@ struct RunSpec {
     /// The base's folder (under `base-folders`) a forked thread without a
     /// working copy runs in, instead of the context's own.
     thread_folder: Option<String>,
-    /// The commit of the base about to be forked: the worker adds to the
-    /// message what changed in its copy since.
+    /// The commit the session knows the code at (the forked base's, or the one
+    /// a resumed thread saw last): the worker adds to the message what changed
+    /// in its copy since.
     changes_since: Option<String>,
     /// What the program prints when `extra_args` name a session it cannot
     /// continue: the worker then asks for a new start.
@@ -266,6 +267,9 @@ fn session_start(
     let Some(context) = context else {
         return Ok(start);
     };
+    let edited: bool = tx.query_row("SELECT edited FROM run WHERE id = ?1", [run_id], |row| {
+        row.get(0)
+    })?;
     if folder_needed {
         start.thread_folder = threads::folder(tx, context)?;
     }
@@ -275,13 +279,10 @@ fn session_start(
     if resumed {
         if let Some(session) = contexts::context_config(tx, context)?.session_ref {
             start.extra_args = provider.resume_args(&session);
+            start.changes_since = threads::seen_commit(tx, context)?.filter(|_| !edited);
         }
     } else if let Some(fork) = threads::pending_fork(tx, context)? {
         start.extra_args = provider.fork_args(&fork.session);
-        let edited: bool =
-            tx.query_row("SELECT edited FROM run WHERE id = ?1", [run_id], |row| {
-                row.get(0)
-            })?;
         start.changes_since = fork.commit.filter(|_| !edited);
     }
     start.gone = (!start.extra_args.is_empty()).then_some(provider.gone_text);

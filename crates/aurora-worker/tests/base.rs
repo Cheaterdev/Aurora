@@ -395,6 +395,11 @@ async fn a_worker_forks_the_base_resumes_the_fork_and_starts_over_when_it_is_gon
     );
     assert!(!args.contains("--fork-session"), "{args}");
     assert!(last(&said, "CWD: ").contains("/worktrees/"), "{said}");
+    // Told by the worker what changed since the commit the thread saw.
+    let message = again["message"].as_str().unwrap();
+    for said in ["new working copy", "has not changed since commit"] {
+        assert!(message.contains(said), "{said}: {message}");
+    }
 
     // Neither the thread's session nor the base can be continued: the base is
     // forked again, and then the run starts fresh.

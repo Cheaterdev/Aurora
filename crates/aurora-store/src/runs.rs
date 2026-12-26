@@ -2784,6 +2784,9 @@ fn apply_worktree_end(
     if changed == 0 {
         return Ok(false);
     }
+    if let Some(found) = &end.evidence {
+        crate::threads::note_seen(tx, run_id, &found.head)?;
+    }
     // Before the revision: what reads it expects the check done.
     crate::write_limit::record_outside(tx, run_id, &end.files)?;
     changes::record_run_end(tx, run_id, end)?;

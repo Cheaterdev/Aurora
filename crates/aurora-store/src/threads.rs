@@ -7,8 +7,9 @@
 //! runner calls [`attach`] when a run starts, for programs that can continue a
 //! session. A run whose context a person or a rule chose keeps that context.
 //!
-//! A thread that cannot be continued, because what the team is run with changed
-//! or it was made on another machine, is replaced by a new one.
+//! A thread that cannot be continued, because what the team is run with changed,
+//! it was made on another machine, or its worker was removed or no longer takes
+//! the team's work, is replaced by a new one.
 //!
 //! A thread without a session yet starts as a fork of the team's base in use
 //! (see [`crate::team_base`]) when there is a usable one on the run's machine.
@@ -20,7 +21,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::json;
 
 use crate::StoreError;
-use crate::{agents, project_contexts, team_base};
+use crate::{agents, contexts, project_contexts, team_base, workers};
 
 const ENGINE_CHANGED: &str = "the team's engine changed";
 const OTHER_MACHINE: &str = "the team's thread on this card was made on another machine";
@@ -32,6 +33,7 @@ struct Run {
     model: Option<String>,
     effort: Option<String>,
     worker_id: Option<i64>,
+    project: String,
 }
 
 struct Thread {
@@ -49,8 +51,9 @@ struct Thread {
 /// changed since it was queued (that run is refused when it starts).
 pub fn attach(tx: &Transaction<'_>, now: i64, run_id: i64) -> Result<(), StoreError> {
     let run = tx.query_row(
-        "SELECT agent_id, issue_id, context_id, context_model, context_effort, worker_id
-         FROM run WHERE id = ?1",
+        "SELECT r.agent_id, r.issue_id, r.context_id, r.context_model, r.context_effort,
+                r.worker_id, p.key
+         FROM run r JOIN project p ON p.id = r.project_id WHERE r.id = ?1",
         [run_id],
         |row| {
             Ok(Run {
@@ -60,6 +63,7 @@ pub fn attach(tx: &Transaction<'_>, now: i64, run_id: i64) -> Result<(), StoreEr
                 model: row.get(3)?,
                 effort: row.get(4)?,
                 worker_id: row.get(5)?,
+                project: row.get(6)?,
             })
         },
     )?;
@@ -72,9 +76,18 @@ pub fn attach(tx: &Transaction<'_>, now: i64, run_id: i64) -> Result<(), StoreEr
             [context],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
+        // A run queued with the team's own thread is looked at again, so that
+        // one that can no longer be continued is replaced.
+        let own: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM card_thread
+             WHERE session_id = ?1 AND issue_id = ?2 AND agent_id = ?3)",
+            [context, run.issue_id, run.agent_id],
+            |row| row.get(0),
+        )?;
         if !owned
-            || is_thread(tx, context)?
-            || !project_contexts::launch_matches(tx, context, &agent)?
+            || (!own
+                && (is_thread(tx, context)?
+                    || !project_contexts::launch_matches(tx, context, &agent)?))
         {
             return Ok(());
         }
@@ -117,11 +130,12 @@ pub fn attach(tx: &Transaction<'_>, now: i64, run_id: i64) -> Result<(), StoreEr
         }
         earlier => {
             // A thread that never held a session passes its reason on.
-            let replaced = earlier.and_then(|thread| match thread.session_ref {
-                None => thread.replaced,
-                Some(_) if same_engine(&thread) => Some(OTHER_MACHINE.to_string()),
-                Some(_) => Some(ENGINE_CHANGED.to_string()),
-            });
+            let replaced = match earlier {
+                None => None,
+                Some(thread) if thread.session_ref.is_none() => thread.replaced,
+                Some(thread) if !same_engine(&thread) => Some(ENGINE_CHANGED.to_string()),
+                Some(thread) => Some(left_behind(tx, thread.worker_id, &run)?),
+            };
             tx.execute(
                 "INSERT INTO agent_context (agent_id, name, created_by, created, updated,
                      instructions, instructions_by, instructions_approved_version,
@@ -145,6 +159,60 @@ pub fn attach(tx: &Transaction<'_>, now: i64, run_id: i64) -> Result<(), StoreEr
     )?;
     choose_base(tx, session_id, run_id)?;
     Ok(())
+}
+
+/// Why a thread made on `worker_id` is not continued by this run.
+fn left_behind(conn: &Connection, worker_id: Option<i64>, run: &Run) -> Result<String, StoreError> {
+    let Some(id) = worker_id else {
+        return Ok(OTHER_MACHINE.to_string());
+    };
+    let Some(gone) = workers::gone(conn, id, run.agent_id, &run.project)? else {
+        return Ok(OTHER_MACHINE.to_string());
+    };
+    let name = workers::get_worker(conn, id)?.name;
+    let made = format!("the worker {name}, which the team's thread on this card was made on,");
+    Ok(match gone {
+        workers::Gone::Removed => format!("{made} was removed"),
+        workers::Gone::NotTaking => {
+            format!("{made} no longer takes this team's work in this project")
+        }
+    })
+}
+
+/// Keeps `commit` as the code a run's thread last saw. Not for a run that left
+/// the saved session alone.
+pub(crate) fn note_seen(tx: &Transaction<'_>, run_id: i64, commit: &str) -> Result<(), StoreError> {
+    let context: Option<i64> = tx
+        .query_row(
+            "SELECT context_id FROM run WHERE id = ?1 AND status = 'succeeded'",
+            [run_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
+    let Some(context) = context else {
+        return Ok(());
+    };
+    if commit.is_empty() || contexts::sits_out(tx, context, run_id)? {
+        return Ok(());
+    }
+    tx.execute(
+        "UPDATE card_thread SET seen_commit = ?2 WHERE session_id = ?1",
+        params![context, commit],
+    )?;
+    Ok(())
+}
+
+/// The commit of the code a thread's session last saw.
+pub fn seen_commit(conn: &Connection, context_id: i64) -> Result<Option<String>, StoreError> {
+    Ok(conn
+        .query_row(
+            "SELECT seen_commit FROM card_thread WHERE session_id = ?1",
+            [context_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten())
 }
 
 /// Picks what a thread without a session starts from: a fork of the base in

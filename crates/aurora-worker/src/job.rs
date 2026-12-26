@@ -70,7 +70,7 @@ struct RunSpec {
 struct Session {
     /// The base's folder a forked thread runs in.
     thread_folder: Option<String>,
-    /// The commit of the base about to be forked.
+    /// The commit the forked or resumed session knows the code at.
     changes_since: Option<String>,
     /// What the program prints when it cannot continue the session.
     gone: Option<String>,
@@ -90,8 +90,8 @@ impl Session {
     }
 }
 
-/// Adds to the message what changed in the code since the base it forks, and
-/// returns that text for the server.
+/// Adds to the message what changed in the code since the session last knew it,
+/// and returns that text for the server.
 async fn tell_changes(spec: &mut RunSpec, code: Option<&Path>) -> Option<String> {
     let commit = spec.session.changes_since.take()?;
     let changes = Git::system().changes_since(code?, &commit).await;

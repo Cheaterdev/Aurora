@@ -337,26 +337,18 @@ fn moved(
             Some("the team runs on a worker now, and this base was made on this computer".into())
         }
         None => None,
-        Some(id) if workers::get_worker(conn, id)?.is_revoked() => Some(format!(
-            "the worker {name}, which this base was made on, was removed"
-        )),
-        Some(_) if !on_worker => Some(format!(
-            "the team runs on this computer now, and this base was made on worker {name}"
-        )),
-        Some(id) => {
-            let settings = workers::settings(conn, id)?.settings;
-            let takes = settings
-                .agents
-                .as_ref()
-                .is_none_or(|ids| ids.contains(&target.agent_id))
-                && settings
-                    .projects
-                    .as_ref()
-                    .is_none_or(|keys| keys.contains(&target.project));
-            (!takes).then(|| {
-                format!("the worker {name} no longer takes this team's work in this project")
-            })
-        }
+        Some(id) => match workers::gone(conn, id, target.agent_id, &target.project)? {
+            Some(workers::Gone::Removed) => Some(format!(
+                "the worker {name}, which this base was made on, was removed"
+            )),
+            _ if !on_worker => Some(format!(
+                "the team runs on this computer now, and this base was made on worker {name}"
+            )),
+            Some(workers::Gone::NotTaking) => Some(format!(
+                "the worker {name} no longer takes this team's work in this project"
+            )),
+            None => None,
+        },
     };
     Ok(why.map(|why| format!("{why}; build a new one")))
 }

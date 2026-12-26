@@ -504,6 +504,34 @@ pub fn settings(conn: &Connection, worker_id: i64) -> Result<SettingsVersion, St
     .ok_or_else(|| not_found("worker"))
 }
 
+/// Why a worker is no longer one a team's saved session can be continued on.
+/// Being offline or paused is not: the worker is expected back.
+pub(crate) enum Gone {
+    Removed,
+    NotTaking,
+}
+
+pub(crate) fn gone(
+    conn: &Connection,
+    worker_id: i64,
+    agent_id: i64,
+    project: &str,
+) -> Result<Option<Gone>, StoreError> {
+    if get_worker(conn, worker_id)?.is_revoked() {
+        return Ok(Some(Gone::Removed));
+    }
+    let settings = settings(conn, worker_id)?.settings;
+    let takes = settings
+        .agents
+        .as_ref()
+        .is_none_or(|ids| ids.contains(&agent_id))
+        && settings
+            .projects
+            .as_ref()
+            .is_none_or(|keys| keys.iter().any(|key| key == project));
+    Ok((!takes).then_some(Gone::NotTaking))
+}
+
 /// Every version of the worker's settings, newest first.
 pub fn settings_history(
     conn: &Connection,

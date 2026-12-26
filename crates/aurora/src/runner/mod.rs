@@ -765,6 +765,24 @@ fn with_fork_note(conn: &Connection, context_id: i64, text: String) -> Result<St
     ))
 }
 
+/// `text`, and for a resumed thread in a new working copy that it is one:
+/// what the session remembers are the paths of earlier copies.
+fn with_resume_note(
+    conn: &Connection,
+    context_id: i64,
+    run: &runs::Run,
+    text: String,
+) -> Result<String, StoreError> {
+    if run.worktree_state != WorktreeState::Created || !threads::is_thread(conn, context_id)? {
+        return Ok(text);
+    }
+    Ok(format!(
+        "{}\n\n## Your working copy\nThis run has its own new working copy: the folder you are \
+         started in. Paths you remember from earlier runs point at old copies; do not use them.",
+        text.trim_end()
+    ))
+}
+
 /// What a run whose session could not be continued or forked is started with.
 pub(crate) struct StartOver {
     pub message: String,
@@ -1000,7 +1018,10 @@ pub(crate) fn render_first_message(
                 Some((context, plan)) if !plan.resume => {
                     with_fork_note(tx, context.id, rendered.text.clone())?
                 }
-                _ => rendered.text.clone(),
+                Some((context, _)) => {
+                    with_resume_note(tx, context.id, &created.run, rendered.text.clone())?
+                }
+                None => rendered.text.clone(),
             };
             runs::set_message(
                 tx,
@@ -1768,7 +1789,7 @@ impl Runner {
         control: &Control,
     ) -> Option<(Outcome, Option<i64>)> {
         let fail = |text: String| Some((Outcome::new(RunStatus::Failed).error(text), None));
-        let (detail, agent, context, build_key, pending, base_folder) = match self
+        let (detail, agent, context, build_key, pending, base_folder, seen) = match self
             .inner
             .store
             .read(move |c| {
@@ -1792,7 +1813,11 @@ impl Runner {
                     Some(id) => (threads::pending_fork(c, id)?, threads::folder(c, id)?),
                     None => (None, None),
                 };
-                Ok((detail, agent, context, build_key, pending, base_folder))
+                let seen = match detail.run.context_id {
+                    Some(id) => threads::seen_commit(c, id)?,
+                    None => None,
+                };
+                Ok((detail, agent, context, build_key, pending, base_folder, seen))
             })
             .await
         {
@@ -1868,9 +1893,15 @@ impl Runner {
             .as_ref()
             .map(|(path, _)| path.clone())
             .or_else(|| private.work_dir.as_ref().map(PathBuf::from));
+        // What the session knows the code at: its base's commit, or for a
+        // resumed one the commit it saw last.
+        let known = match &fork {
+            Some(fork) => fork.commit.clone(),
+            None => seen.filter(|_| resume.is_some()),
+        };
         if !started_run.edited
             && let Some(changes) = self
-                .tell_changes(run_id, code_dir.as_deref(), fork.as_ref())
+                .tell_changes(run_id, code_dir.as_deref(), known.as_deref())
                 .await
         {
             first_message = changes;
@@ -2165,7 +2196,11 @@ impl Runner {
                         let mut message = next.message;
                         if !started_run.edited
                             && let Some(changed) = self
-                                .tell_changes(run_id, code_dir.as_deref(), fork.as_ref())
+                                .tell_changes(
+                                    run_id,
+                                    code_dir.as_deref(),
+                                    fork.as_ref().and_then(|fork| fork.commit.as_deref()),
+                                )
                                 .await
                         {
                             message = changed;
@@ -2397,16 +2432,16 @@ impl Runner {
         self.inner.config.data_dir.join("base-folders").join(name)
     }
 
-    /// Tells a session about to be forked what changed in the code since its
-    /// base was made: the run's first message with that added, `None` when
-    /// there is nothing to add.
+    /// Tells a forked or resumed session what changed in the code since
+    /// `commit`: the run's first message with that added, `None` when there is
+    /// nothing to add.
     async fn tell_changes(
         &self,
         run_id: i64,
         code: Option<&Path>,
-        fork: Option<&threads::PendingFork>,
+        commit: Option<&str>,
     ) -> Option<String> {
-        let commit = fork?.commit.as_deref()?;
+        let commit = commit?;
         let changes = self.inner.git.changes_since(code?, commit).await;
         let written = self
             .inner
@@ -2419,7 +2454,7 @@ impl Runner {
         match written {
             Ok(message) => Some(message),
             Err(err) => {
-                tracing::warn!(run = run_id, error = %err, "could not tell a run what changed since its base");
+                tracing::warn!(run = run_id, error = %err, "could not tell a run what changed in the code");
                 None
             }
         }

@@ -546,7 +546,7 @@ async fn a_new_thread_forks_the_approved_base_and_later_runs_resume_the_fork() {
     for said in [
         "forked from your team's base",
         "have not changed",
-        "Code since your base",
+        "Code since commit",
         "src/log.txt",
     ] {
         assert!(message.contains(said), "{said}: {message}");
@@ -558,7 +558,19 @@ async fn a_new_thread_forks_the_approved_base_and_later_runs_resume_the_fork() {
             .contains("src/log.txt")
     );
 
+    commit_in(&s.repo, "docs", 2);
     let again = s.run_on(agent, 2).await;
+    let message = again["message"].as_str().unwrap();
+    for said in [
+        "new working copy",
+        "Code since commit",
+        "work",
+        "docs/log.txt",
+    ] {
+        assert!(message.contains(said), "{said}: {message}");
+    }
+    // Only what it has not seen.
+    assert!(!message.contains("src/log.txt"), "{message}");
     let (args, again_cwd) = started_as(&again);
     let own = format!("forked-session-{}", first["id"]);
     assert!(args.contains(&format!("--resume|{own}")), "{args}");

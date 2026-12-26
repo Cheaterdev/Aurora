@@ -1094,3 +1094,59 @@ async fn the_previous_schema_migrates_and_every_agent_stays_on_the_server() {
         .await;
     assert!(refused.is_err(), "the placement is checked by the schema");
 }
+
+#[tokio::test]
+async fn a_thread_of_a_gone_worker_is_replaced_and_its_run_does_not_wait() {
+    let w = world().await;
+    let a = worker(&w.store, "pc-a").await;
+    let b = worker(&w.store, "pc-b").await;
+    let first = queue(&w, 1).await;
+    w.store
+        .write(move |tx| crate::threads::attach(tx, NOW, first))
+        .await
+        .unwrap();
+    // The thread saved its session on worker a, and a run queued with it.
+    let thread: i64 = w
+        .store
+        .write(move |tx| {
+            let thread =
+                tx.query_row("SELECT context_id FROM run WHERE id = ?1", [first], |r| {
+                    r.get(0)
+                })?;
+            tx.execute(
+                "UPDATE agent_context SET session_ref = 's', worker_id = ?1 WHERE id = ?2",
+                [a, thread],
+            )?;
+            Ok(thread)
+        })
+        .await
+        .unwrap();
+    assert!(claim(&w.store, b, NOW).await.is_none(), "a is only offline");
+
+    w.store
+        .write(move |tx| {
+            let who = owner(tx);
+            workers::revoke(tx, NOW, &who, a)
+        })
+        .await
+        .unwrap();
+    let claimed = claim(&w.store, b, NOW).await.unwrap();
+    assert_eq!(claimed.promotion.created.run.id, first);
+    let (next, why): (i64, Option<String>) = w
+        .store
+        .write(move |tx| {
+            crate::threads::attach(tx, NOW, first)?;
+            let next = tx.query_row("SELECT context_id FROM run WHERE id = ?1", [first], |r| {
+                r.get(0)
+            })?;
+            Ok((next, crate::threads::replaced(tx, next)?))
+        })
+        .await
+        .unwrap();
+    assert_ne!(next, thread);
+    assert_eq!(
+        why.as_deref(),
+        Some("the worker pc-a, which the team's thread on this card was made on, was removed")
+    );
+    checks_green(&w.store).await;
+}

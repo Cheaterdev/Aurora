@@ -1374,7 +1374,11 @@ pub fn plan_start(context: &Context) -> StartPlan {
 
 /// Whether the run leaves the saved session alone: a review does, unless the
 /// session is its team's thread on the card and no work was done in it.
-fn sits_out(conn: &Connection, context_id: i64, run_id: i64) -> Result<bool, StoreError> {
+pub(crate) fn sits_out(
+    conn: &Connection,
+    context_id: i64,
+    run_id: i64,
+) -> Result<bool, StoreError> {
     Ok(is_review(conn, run_id)? && crate::threads::worked(conn, context_id)?.unwrap_or(true))
 }
 

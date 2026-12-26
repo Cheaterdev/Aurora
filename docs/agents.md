@@ -803,9 +803,17 @@ later run of itself orders without a person seeing them.
 each have one, and a later run of the same team on the same card continues it.
 A card's area (when the team has one) supplies the instructions, sent again after
 they change. A thread is replaced by a new one, with the card's latest handoffs,
-when the team's engine changed, the saved session is gone, or it was made on
-another machine; the run says so. A run shows `thread_first_run`, the first run
+when the team's engine changed, the saved session is gone, it was made on
+another machine, or its worker was removed or no longer takes the team's work in
+the project (a run does not wait for such a worker; an offline or paused one is
+expected back); the run says so. A run shows `thread_first_run`, the first run
 of its thread. Threads are not listed with the agent's contexts.
+
+**What changed since.** A resumed thread's first message names the commits and
+files (capped) that differ from the commit the thread last saw: the one checked
+out when its latest successful run ended. It also says that the run has a new
+working copy. A run with no working copy of Aurora's (a fixed `work_dir`) records
+no commit, so is told nothing about the code.
 
 **Forked from the base.** When the team has an approved base, a new thread, or
 one that replaces a lost or changed one, forks it (`--resume <base>

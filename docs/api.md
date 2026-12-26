@@ -841,8 +841,9 @@ arguments for a saved session: resume it, or fork the team's base; MCP is at
 `<server_url>/mcp`. The program starts in the run's working copy. Only for a run
 without one are `context_id` and, for a thread forked from the base,
 `thread_folder` set: they name the folder it starts in (`contexts/<id>`, or one
-under the worker's `base-folders`). `changes_since`, set only for the run that
-forks, is the commit the base was made at. `gone` is the text the program prints
+under the worker's `base-folders`). `changes_since` is the commit the session
+knows the code at: for the run that forks, the one the base was made at; for a
+run that resumes a thread, the one it saw last. `gone` is the text the program prints
 when the session to continue does not exist.
 
 A run gets a working copy when the agent has no fixed `work_dir` and the project
