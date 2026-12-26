@@ -34,6 +34,7 @@ use crate::prompt::base;
 use crate::settings;
 use crate::team_base_build::{self, Build};
 use crate::teams::{self, Brief, Member, Named};
+use crate::workers;
 
 pub const MAX_SESSION_REF_CHARS: usize = 1000;
 pub const MAX_MAP_CHARS: usize = 200_000;
@@ -78,6 +79,8 @@ pub struct NewBase {
     pub standing_mark: String,
     pub tokens: i64,
     pub computer: String,
+    /// The worker that holds the session; `None` for this computer.
+    pub worker_id: Option<i64>,
     pub folder: String,
     /// [`engine`] as it was when the build started.
     pub engine: Engine,
@@ -282,13 +285,14 @@ pub fn engine(conn: &Connection, project: &str, team: &Named) -> Result<Engine, 
 }
 
 const SELECT: &str = "SELECT b.id, b.session_ref, b.map, b.commit_id, b.standing_mark, b.tokens,
-        b.computer, b.folder, m.id, m.name, b.made_at, a.id, a.name, b.approved_at, b.engine
+        b.computer, b.folder, m.id, m.name, b.made_at, a.id, a.name, b.approved_at, b.engine,
+        b.worker_id
      FROM team_base b
      JOIN user m ON m.id = b.made_by
      LEFT JOIN user a ON a.id = b.approved_by
      WHERE b.team_user_id = ?1 AND b.project_id = ?2 AND b.slot = ?3";
 
-fn base_row(row: &Row<'_>) -> rusqlite::Result<(Base, String)> {
+fn base_row(row: &Row<'_>) -> rusqlite::Result<(Base, String, Option<i64>)> {
     let approved_by = match row.get::<_, Option<i64>>(11)? {
         Some(user_id) => Some(Member {
             user_id,
@@ -315,7 +319,46 @@ fn base_row(row: &Row<'_>) -> rusqlite::Result<(Base, String)> {
         unusable: None,
         freshness: None,
     };
-    Ok((base, row.get(14)?))
+    Ok((base, row.get(14)?, row.get(15)?))
+}
+
+/// Why the machine holding a base's session is no longer the team's.
+fn moved(
+    conn: &Connection,
+    target: &Target,
+    base: &Base,
+    worker_id: Option<i64>,
+) -> Result<Option<String>, StoreError> {
+    let on_worker =
+        agents::agent_config(conn, target.agent_id)?.placement == agents::PLACEMENT_WORKER;
+    let name = &base.computer;
+    let why = match worker_id {
+        None if on_worker => {
+            Some("the team runs on a worker now, and this base was made on this computer".into())
+        }
+        None => None,
+        Some(id) if workers::get_worker(conn, id)?.is_revoked() => Some(format!(
+            "the worker {name}, which this base was made on, was removed"
+        )),
+        Some(_) if !on_worker => Some(format!(
+            "the team runs on this computer now, and this base was made on worker {name}"
+        )),
+        Some(id) => {
+            let settings = workers::settings(conn, id)?.settings;
+            let takes = settings
+                .agents
+                .as_ref()
+                .is_none_or(|ids| ids.contains(&target.agent_id))
+                && settings
+                    .projects
+                    .as_ref()
+                    .is_none_or(|keys| keys.contains(&target.project));
+            (!takes).then(|| {
+                format!("the worker {name} no longer takes this team's work in this project")
+            })
+        }
+    };
+    Ok(why.map(|why| format!("{why}; build a new one")))
 }
 
 fn slot(
@@ -331,14 +374,15 @@ fn slot(
             base_row,
         )
         .optional()?;
-    let Some((mut base, made)) = found else {
+    let Some((mut base, made, worker_id)) = found else {
         return Ok(None);
     };
     let changed = match serde_json::from_str::<Engine>(&made) {
         Ok(made) => now.changed_since(&made),
         Err(_) => vec!["record"],
     };
-    if !changed.is_empty() {
+    base.unusable = moved(conn, target, &base, worker_id)?;
+    if base.unusable.is_none() && !changed.is_empty() {
         base.unusable = Some(format!(
             "the team's engine changed since this base was made ({}); build a new one",
             changed.join(", ")
@@ -468,8 +512,8 @@ pub fn store(
     let engine = serde_json::to_string(&new.engine)?;
     tx.execute(
         "INSERT INTO team_base (team_user_id, project_id, slot, session_ref, map, commit_id,
-             standing_mark, tokens, computer, folder, engine, made_by, made_at)
-         VALUES (?1, ?2, 'waiting', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+             standing_mark, tokens, computer, folder, engine, made_by, made_at, worker_id)
+         VALUES (?1, ?2, 'waiting', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         params![
             target.team.user_id,
             target.project_id,
@@ -482,7 +526,8 @@ pub fn store(
             new.folder,
             engine,
             actor.user_id,
-            now
+            now,
+            new.worker_id
         ],
     )?;
     let id = tx.last_insert_rowid();

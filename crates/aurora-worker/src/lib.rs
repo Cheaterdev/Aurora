@@ -15,6 +15,7 @@
 //! command ([`service::setup`]).
 
 pub mod address;
+mod base;
 mod client;
 pub mod config;
 pub mod copies;

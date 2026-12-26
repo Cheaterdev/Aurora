@@ -296,6 +296,9 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | POST | `/worker/runs/{id}/started` | Worker key only | - |
 | POST | `/worker/runs/{id}/finish` | Worker key only | - |
 | POST | `/worker/runs/{id}/output` | Worker key only | - |
+| POST | `/worker/builds/{id}/started` | Worker key only | - |
+| POST | `/worker/builds/{id}/finish` | Worker key only | - |
+| POST | `/worker/builds/{id}/output` | Worker key only | - |
 
 ### Projects, columns, issue types and labels
 
@@ -924,6 +927,43 @@ to stop the run. The worker learns this from `cancel_requested` here and from
 `cancel` in its next poll. A batch is at most 1 MiB (`422` otherwise). The
 answer is `409` when the worker does not hold the run under that lease, when
 the run has not started or has ended, and for a revoked worker.
+
+### Builds of team bases
+
+A team placed on a worker has its base built there (see Teams), and the build
+goes like a run. A poll that says `"builds_bases": true` may be handed one, in
+`build` (at most one of `offer` and `build` per answer), and lists those it
+holds in `"builds": [{"build_id", "lease_id"}]`; a worker that does not say so
+is given none. A build takes one of the worker's slots. The answer's
+`cancel_builds` are builds the server ended (a person canceled, or the cost
+passed the team's limit): stop them and report the end, which records what they
+cost. `abandon_builds` are no longer held: stop them and report nothing. A lease
+that runs out, and a revoked worker, end the build `interrupted`.
+
+`build` is `{build_id, lease_id, lease_until, project, tool, command, args,
+mcp, message, where_note, folder, clone_url, base_branch, timeout_seconds,
+max_run_seconds, server_url}`. The worker fetches its clone, checks out the
+current commit of `base_branch`, runs the program in the folder `folder` (kept,
+so the session stays) on `message` followed by `where_note` with `{commit}` and
+`{checkout}` filled in, and removes the checkout before reporting the end. No
+key is given. A repeated request answers `build` as `{build_id, lease_id,
+lease_until, replayed, note}`.
+
+### `POST /api/v1/worker/builds/{id}/started`
+
+Body `{"lease_id", "commit", "folder"}`: the program started on a checkout of
+`commit`, and its session is in `folder` on the worker. `200` `{"running"}`.
+
+### `POST /api/v1/worker/builds/{id}/finish`
+
+Body `{"lease_id", "end", "exit_code"?, "error"?}` with `end` as for a run. The
+server reads the session id, the map, the size and the cost from the output, and
+stores the base as waiting, or fails the build and says why. `200`
+`{"changed"}`; `changed` is `false` for a build the server had already ended.
+
+### `POST /api/v1/worker/builds/{id}/output`
+
+Body as for the output of a run, placed by the same rules; `200` `{"offset"}`.
 
 ## Projects
 
@@ -3191,7 +3231,9 @@ slot is `null` or `{id, map, commit, standing_mark, tokens, computer, folder,
 made_by, made_at, approved_by, approved_at, unusable}`. `waiting` is a newer
 base no person has approved yet; `in_use` stays until one is. `unusable` says
 why a base cannot be used (the team's program, arguments, model, effort or fixed
-folder changed since it was made), else `null`. The agent program's session id
+folder changed since it was made, the team moved to another machine, or its
+worker was removed or no longer takes the team's work), else `null`. `computer`
+is where the session is: `this computer` or a worker's name. The agent program's session id
 is never returned. One base per team and project, whatever areas the team owns;
 a team of people has none (`422`).
 
@@ -3218,9 +3260,13 @@ back to 20. `200` with the settings, `403`, `422`. A change writes
 
 For a person; nothing else ever starts a build. Answers `202` with the build:
 `{id, state, reason, commit, tokens, cost_micros, input_tokens, output_tokens,
-duration_ms, exit_code, base_id, started_by, started_at, finished_at}`. `state`
-is `running`, then `succeeded`, `failed`, `canceled` or `interrupted` (the server
-stopped); `reason` says why it did not succeed.
+duration_ms, exit_code, base_id, started_by, started_at, finished_at, worker,
+waiting}`. `state` is `running`, then `succeeded`, `failed`, `canceled` or
+`interrupted` (the server stopped, or the worker was lost); `reason` says why it
+did not succeed. For a team placed on a worker it is first `queued` until a
+worker claims it (see Remote runs), `worker` names that worker, and `waiting`
+(only while queued) says why none has: no online worker, all busy, or an
+`aurora-worker` too old to build a base, which is to be updated.
 
 The team's program is told the base message (below) in a folder of its own, with
 a checkout of the project's current commit that is removed afterwards, and gets
@@ -3231,9 +3277,10 @@ lines. The team's timeout and budgets apply, and a build counts against the
 limits of runs at once.
 
 `409` while a build of this team in this project is going, or no run can start
-now. `422` for a team of people, a team turned off, on a worker or with another
-program than Claude Code, and a project without a repository path. `503` without
-the runner.
+now (a worker's limits are checked when it claims). `422` for a team of people,
+a team turned off or with another program than Claude Code, a project without a
+repository path, and for a team on a worker a project without a clone address or
+a server without a public URL. `503` without the runner.
 
 ### `GET /api/v1/projects/{key}/teams/{team}/base/build/{id}`
 

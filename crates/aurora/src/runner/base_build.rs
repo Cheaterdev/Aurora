@@ -12,6 +12,7 @@ use aurora_exec::platform;
 use aurora_exec::vcs::{Provider, RevisionId};
 use aurora_store::auth::Principal;
 use aurora_store::projects::Rejection;
+use aurora_store::remote_base_builds;
 use aurora_store::runs::{OUTPUT_TAIL_BYTES, Usage};
 use aurora_store::rusqlite::Transaction;
 use aurora_store::team_base_build::{self as builds, Build, End, Plan};
@@ -27,6 +28,14 @@ use crate::gitwork::{self, Git};
 use crate::transcript::{self, Scrubber, Stream, TranscriptWriter};
 
 const FINISH_ATTEMPTS: u32 = 5;
+
+/// What a build is told after its message about where its checkout is;
+/// `{commit}` and `{checkout}` are filled in by whoever makes the checkout.
+pub(crate) fn where_note() -> &'static str {
+    "\n## Where the project is\nA checkout of the project at commit {commit} is in \
+     `{checkout}`. It is removed after this session, so name folders in your map relative to \
+     it.\n"
+}
 
 /// Where the transcript of a build is kept.
 pub(crate) fn transcript_path(data_dir: &Path, id: i64) -> PathBuf {
@@ -64,7 +73,7 @@ impl Runner {
         actor: &Principal,
         project: &str,
         team: &Named,
-    ) -> Result<(Build, Plan), StoreError> {
+    ) -> Result<(Build, Option<Plan>), StoreError> {
         let (build, plan) = builds::begin(
             tx,
             now,
@@ -74,8 +83,22 @@ impl Runner {
             &self.inner.boot_id,
             &self.limits(),
         )?;
-        let claude = plan.agent.private.as_ref().is_some_and(|private| {
-            adapter::for_agent(plan.agent.tool.as_deref(), &private.command)
+        let agent = match &plan {
+            Some(plan) => plan.agent.clone(),
+            None => {
+                if self.inner.store.public_url().is_none() {
+                    return Err(Rejection::Invalid(
+                        "this server has no public URL (--public-url), so it hands no work to \
+                         workers"
+                            .into(),
+                    )
+                    .into());
+                }
+                remote_base_builds::agent_and_folder(tx, build.id)?.0
+            }
+        };
+        let claude = agent.private.as_ref().is_some_and(|private| {
+            adapter::for_agent(agent.tool.as_deref(), &private.command)
                 .is_some_and(|found| found.name == adapter::claude::ADAPTER.name)
         });
         if !claude {
@@ -276,11 +299,11 @@ impl Runner {
             .join("base-folders")
             .join(format!("{}-{}", plan.team_user_id, plan.project_id));
         let message = format!(
-            "{}\n## Where the project is\nA checkout of the project at commit {commit} is in \
-             `{}`. It is removed after this session, so name folders in your map relative to \
-             it.\n",
+            "{}{}",
             plan.message,
-            checkout.display()
+            where_note()
+                .replace("{commit}", commit)
+                .replace("{checkout}", &checkout.display().to_string())
         );
         let prepared = {
             let (command, project) = (private.command.clone(), plan.project.clone());

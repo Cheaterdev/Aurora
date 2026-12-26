@@ -1445,10 +1445,21 @@ fn local_running(conn: &Connection) -> Result<i64, StoreError> {
     Ok(conn.query_row(
         "SELECT (SELECT COUNT(*) FROM run
                  WHERE status IN ('starting', 'running') AND worker_id IS NULL)
-              + (SELECT COUNT(*) FROM team_base_build WHERE state = 'running')",
+              + (SELECT COUNT(*) FROM team_base_build
+                 WHERE state = 'running' AND on_worker = 0)",
         [],
         |row| row.get(0),
     )?)
+}
+
+/// Whether the agent is below its limit of runs at once.
+pub(crate) fn agent_has_room(conn: &Connection, agent_id: i64) -> Result<bool, StoreError> {
+    let full: bool = conn.query_row(
+        &format!("SELECT {} FROM agent a WHERE a.id = ?1", agent_full!()),
+        [agent_id],
+        |row| row.get(0),
+    )?;
+    Ok(!full)
 }
 
 /// A condition on a queued run `q` with its agent `a`: no paused workflow or

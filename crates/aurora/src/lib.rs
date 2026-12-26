@@ -55,6 +55,7 @@ mod validation;
 mod validation_policy;
 pub mod webhooks;
 mod why_blocked;
+mod worker_builds;
 mod worker_output;
 mod worker_runs;
 mod workers;

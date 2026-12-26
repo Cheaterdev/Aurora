@@ -284,7 +284,7 @@ pub(crate) async fn build_base(
     let (slot, starter) = (planned.clone(), runner.clone());
     let response = idem::json(&store, StatusCode::ACCEPTED, move |tx| {
         let (build, plan) = starter.begin_base_build(tx, now_millis(), &actor, &project, &team)?;
-        *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some((build.id, plan));
+        *slot.lock().unwrap_or_else(PoisonError::into_inner) = plan.map(|plan| (build.id, plan));
         Ok(build)
     })
     .await?;

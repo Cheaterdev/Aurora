@@ -388,7 +388,7 @@ fn millis(duration: Duration) -> i64 {
 }
 
 /// What a usage-limit end says on the run (and in the transcript's end marker).
-fn limit_text(seen: Option<&limit::Seen>) -> String {
+pub(crate) fn limit_text(seen: Option<&limit::Seen>) -> String {
     match seen.and_then(|seen| seen.reset_at) {
         Some(at) => format!(
             "usage limit reached; the provider says it resets at {}",

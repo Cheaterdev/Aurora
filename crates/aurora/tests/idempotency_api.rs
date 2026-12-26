@@ -244,7 +244,8 @@ impl Server {
                             WHERE state IN ('queued', 'running'))
                          + (SELECT COUNT(*) FROM team_base_build b
                             JOIN user u ON u.id = b.team_user_id
-                            WHERE b.state = 'running' AND u.name <> 'holder')",
+                            WHERE b.state = 'running' AND b.on_worker = 0
+                              AND u.name <> 'holder')",
                         [held],
                         |r| r.get(0),
                     )?)
@@ -395,6 +396,7 @@ struct World {
     team_base: i64,
     /// A base build of INT that is still going.
     held_build: i64,
+    remote_build: (String, i64, String),
 }
 
 /// An agent team of TRK with one built base waiting for approval.
@@ -420,6 +422,7 @@ async fn waiting_base(s: &Server) -> i64 {
                 standing_mark: "mark".into(),
                 tokens: 1,
                 computer: "desk".into(),
+                worker_id: None,
                 folder: "/work/trk".into(),
                 engine: team_base::engine(tx, "TRK", &team)?,
             };
@@ -604,6 +607,99 @@ async fn base_build_world(s: &Server) -> i64 {
         tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     }
     panic!("the build never started");
+}
+
+/// A team placed on a worker, and a worker that claimed a build of its base,
+/// in project RMB. Returns the worker's key, the build's id and its lease.
+async fn remote_build_world(s: &Server) -> (String, i64, String) {
+    s.ok(
+        "POST",
+        "/api/v1/projects",
+        Some(json!({"key": "RMB", "name": "Remote base"})),
+    )
+    .await;
+    s.ok(
+        "POST",
+        "/api/v1/teams",
+        Some(
+            json!({"sort": "agent", "name": "remote-builder", "command": "claude",
+                    "projects": ["RMB"]}),
+        ),
+    )
+    .await;
+    let agent: i64 = s
+        .store
+        .read(|c| {
+            Ok(c.query_row(
+                "SELECT id FROM user WHERE name = 'remote-builder'",
+                [],
+                |r| r.get(0),
+            )?)
+        })
+        .await
+        .unwrap();
+    let code = s.ok("POST", "/api/v1/workers/pairing-codes", None).await;
+    let paired = s
+        .send(
+            "",
+            "POST",
+            "/api/v1/worker/pair",
+            Some(&json!({"code": code["code"], "name": "BASE-PC"})),
+            None,
+        )
+        .await;
+    assert_eq!(paired.status, 201, "{}", paired.body);
+    let worker = paired.json()["worker"]["id"].as_i64().unwrap();
+    let key = paired.json()["key"].as_str().unwrap().to_string();
+    s.store
+        .write(move |tx| {
+            let owner = Principal {
+                user_id: 1,
+                role: Role::Owner,
+                scope: Scope::Write,
+            };
+            tx.execute(
+                "UPDATE agent SET placement = 'worker', tool = 'claude' WHERE user_id = ?1",
+                [agent],
+            )?;
+            let mut settings = aurora_store::workers::settings(tx, worker)?.settings;
+            settings.lease_secs = aurora_store::workers::MAX_LEASE_SECS;
+            settings
+                .clone_urls
+                .insert("RMB".into(), "https://example.invalid/rmb.git".into());
+            aurora_store::workers::update_settings(
+                tx,
+                aurora_store::now_millis(),
+                &owner,
+                worker,
+                None,
+                &settings,
+            )
+            .map(drop)
+        })
+        .await
+        .unwrap();
+    s.ok(
+        "POST",
+        "/api/v1/projects/RMB/teams/remote-builder/base/build",
+        None,
+    )
+    .await;
+    let tools = json!([{"name": "claude", "version": "1.0", "path": "claude",
+                        "status": "ok", "signed_in": "unknown"}]);
+    let answer = s
+        .send(
+            &key,
+            "POST",
+            "/api/v1/worker/poll",
+            Some(&json!({"runs": [], "tools": tools, "builds_bases": true})),
+            None,
+        )
+        .await;
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    let build = answer.json()["build"].clone();
+    let lease = build["lease_id"].as_str().unwrap().to_string();
+    (key, build["build_id"].as_i64().unwrap(), lease)
 }
 
 /// Project CPY with a finished run whose working copy is still in the data
@@ -1338,9 +1434,11 @@ async fn build_world(s: &Server) -> World {
         .unwrap();
     let team_base = waiting_base(s).await;
     let held_build = base_build_world(s).await;
+    let remote_build = remote_build_world(s).await;
     World {
         team_base,
         held_build,
+        remote_build,
         cycle,
         card_cycle,
         _copy_repo: copy_repo,
@@ -1893,6 +1991,41 @@ fn samples(w: &World) -> Vec<Sample> {
             json!({"lease_id": w.remote_finish.1, "end": "exited", "exit_code": 1}),
         )
         .by_worker(&w.worker_key),
+        sample(
+            "POST",
+            "/worker/builds/{id}/started",
+            &format!("/worker/builds/{}/started", w.remote_build.1),
+            200,
+        )
+        .body(
+            json!({"lease_id": w.remote_build.2, "commit": "a".repeat(40), "folder": "/base"}),
+            json!({"lease_id": w.remote_build.2, "commit": "b".repeat(40), "folder": "/base"}),
+        )
+        .by_worker(&w.remote_build.0),
+        sample(
+            "POST",
+            "/worker/builds/{id}/output",
+            &format!("/worker/builds/{}/output", w.remote_build.1),
+            200,
+        )
+        .body(
+            json!({"lease_id": w.remote_build.2, "offset": 0, "stream": "o",
+                   "data": "hello\n"}),
+            json!({"lease_id": w.remote_build.2, "offset": 0, "stream": "o",
+                   "data": "other\n"}),
+        )
+        .by_worker(&w.remote_build.0),
+        sample(
+            "POST",
+            "/worker/builds/{id}/finish",
+            &format!("/worker/builds/{}/finish", w.remote_build.1),
+            200,
+        )
+        .body(
+            json!({"lease_id": w.remote_build.2, "end": "exited", "exit_code": 0}),
+            json!({"lease_id": w.remote_build.2, "end": "exited", "exit_code": 1}),
+        )
+        .by_worker(&w.remote_build.0),
         sample("POST", "/extensions", "/extensions", 201)
             .body(
                 json!({"name": "ext-new", "version": "1.0.0", "api_version": 1, "permissions": []}),

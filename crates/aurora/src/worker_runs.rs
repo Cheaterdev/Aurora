@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 use aurora_store::agents;
 use aurora_store::contexts;
 use aurora_store::outcome::RepoEvidence;
+use aurora_store::remote_base_builds;
 use aurora_store::remote_runs::{self, Beat, Held, MadeCopy};
 use aurora_store::request_log::{self, Reply};
 use aurora_store::run_continue;
@@ -41,6 +42,7 @@ use crate::idem;
 use crate::routes::{ApiError, ApiJson, ApiResult};
 use crate::runner::{adapter, render_first_message, settle_context, spawn};
 use crate::shield::Guard;
+use crate::worker_builds::{self, BuildSpec, HeldBuild};
 use crate::worker_output::Outputs;
 
 /// The longest a poll is held.
@@ -110,6 +112,13 @@ pub(crate) struct PollBody {
     /// not say so is given no run that needs it.
     #[serde(default)]
     starts_at_revision: bool,
+    /// The builds of team bases the worker holds.
+    #[serde(default)]
+    builds: Vec<HeldBuild>,
+    /// The worker can build a team's base. One that does not say so is given
+    /// none.
+    #[serde(default)]
+    builds_bases: bool,
     /// Hold the answer up to this long (at most 25 s) while there is nothing
     /// to say; only when the worker has a free slot.
     #[serde(default)]
@@ -210,6 +219,10 @@ struct PollAnswer {
     beat: Beat,
     free_slots: i64,
     offer: Option<RunSpec>,
+    /// A build of a team's base to make; at most one of this and `offer`.
+    build: Option<BuildSpec>,
+    #[serde(flatten)]
+    builds: remote_base_builds::Beat,
     #[serde(skip_serializing_if = "Option::is_none")]
     notice: Option<&'static str>,
 }
@@ -338,11 +351,23 @@ fn poll_pass(
     }
     remote_runs::record_start_support(tx, worker_id, body.starts_at_revision)?;
     let beat = remote_runs::heartbeat(tx, now, worker_id, Some(address), &body.held())?;
-    let (offer, notice) = match server_url {
-        Some(url) => (claim_one(tx, now, worker_id, url)?, None),
-        None => (None, Some(NO_PUBLIC_URL)),
+    remote_base_builds::record_support(tx, worker_id, body.builds_bases)?;
+    let builds =
+        remote_base_builds::heartbeat(tx, now, worker_id, &worker_builds::held(&body.builds))?;
+    // A build before a run: a person is waiting for it.
+    let (build, offer, notice) = match server_url {
+        Some(url) => match worker_builds::claim(tx, now, worker_id, url)? {
+            Some(build) => (Some(build), None, None),
+            None => (None, claim_one(tx, now, worker_id, url)?, None),
+        },
+        None => (None, None, Some(NO_PUBLIC_URL)),
     };
-    let news = offer.is_some() || !beat.abandon.is_empty() || !beat.cancel.is_empty();
+    let news = offer.is_some()
+        || build.is_some()
+        || !beat.abandon.is_empty()
+        || !beat.cancel.is_empty()
+        || !builds.abandon_builds.is_empty()
+        || !builds.cancel_builds.is_empty();
     if !news && !last {
         return Ok(None);
     }
@@ -351,6 +376,8 @@ fn poll_pass(
         free_slots: remote_runs::free_slots(tx, worker_id)?,
         beat,
         offer,
+        build,
+        builds,
         notice,
     }))
 }
@@ -360,17 +387,26 @@ fn poll_pass(
 /// lease and says the spec was shown once.
 fn poll_reply(answer: &PollAnswer) -> Result<Reply, StoreError> {
     let body = serde_json::to_string(answer)?;
-    if answer.offer.is_none() {
+    if answer.offer.is_none() && answer.build.is_none() {
         return Ok(Reply::new(StatusCode::OK.as_u16(), body));
     }
     let mut stored = serde_json::to_value(answer)?;
-    if let Some(offer) = stored.get_mut("offer") {
+    if let Some(offer) = stored.get_mut("offer").filter(|offer| !offer.is_null()) {
         *offer = json!({
             "run_id": offer["run_id"],
             "lease_id": offer["lease_id"],
             "lease_until": offer["lease_until"],
             "replayed": true,
             "note": "this request was already answered; the run's spec and key were shown once",
+        });
+    }
+    if let Some(build) = stored.get_mut("build").filter(|build| !build.is_null()) {
+        *build = json!({
+            "build_id": build["build_id"],
+            "lease_id": build["lease_id"],
+            "lease_until": build["lease_until"],
+            "replayed": true,
+            "note": "this request was already answered; the build's spec was shown once",
         });
     }
     Ok(Reply {
@@ -449,8 +485,13 @@ pub(crate) async fn poll(
                 _ = stop.changed() => {}
             }
             let held = body.held();
+            let builds = worker_builds::held(&body.builds);
             let worth = store
-                .read(move |c| remote_runs::worth_polling(c, now_millis(), worker_id, &held))
+                .read(move |c| {
+                    let now = now_millis();
+                    Ok(remote_runs::worth_polling(c, now, worker_id, &held)?
+                        || remote_base_builds::worth_polling(c, now, worker_id, &builds)?)
+                })
                 .await?;
             if worth {
                 break;

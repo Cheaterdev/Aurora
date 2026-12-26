@@ -24,11 +24,11 @@ use crate::run::{
 /// The most text one output request carries.
 const BATCH_BYTES: usize = 256 * 1024;
 /// How long a clone or fetch may take.
-const SYNC_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+pub(crate) const SYNC_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 /// How long the pipes may stay open after the process tree ended.
-const READER_GRACE: Duration = Duration::from_secs(3);
+pub(crate) const READER_GRACE: Duration = Duration::from_secs(3);
 /// How long a stopped process may take to be gone.
-const KILL_WAIT: Duration = Duration::from_secs(10);
+pub(crate) const KILL_WAIT: Duration = Duration::from_secs(10);
 const REPORT_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How the process ended, as `finish` says it.
@@ -115,15 +115,18 @@ impl RunSpec {
     }
 }
 
-/// Reports on one run, each with its own request id, repeated until answered.
-struct Reporter {
-    shared: Arc<Shared>,
-    run_id: i64,
-    lease_id: String,
-    stop: Arc<watch::Sender<Stop>>,
+/// Reports on one run or one build of a base, each with its own request id,
+/// repeated until answered.
+pub(crate) struct Reporter {
+    pub(crate) shared: Arc<Shared>,
+    /// `run` or `build`.
+    pub(crate) kind: &'static str,
+    pub(crate) id: i64,
+    pub(crate) lease_id: String,
+    pub(crate) stop: Arc<watch::Sender<Stop>>,
 }
 
-enum Reported {
+pub(crate) enum Reported {
     /// The server answered with this status and body.
     Answered(u16, Value),
     /// The lease is gone (stop said so, or the server did).
@@ -131,10 +134,14 @@ enum Reported {
 }
 
 impl Reporter {
-    fn log(&self, text: &str) {
+    pub(crate) fn log(&self, text: &str) {
         self.shared
             .log
-            .line(&format!("run {}: {text}", self.run_id));
+            .line(&format!("{} {}: {text}", self.kind, self.id));
+    }
+
+    fn path(&self, route: &str) -> String {
+        format!("/api/v1/worker/{}s/{}/{route}", self.kind, self.id)
     }
 
     fn abandoned(&self) -> bool {
@@ -154,7 +161,7 @@ impl Reporter {
     /// answers, with one request id for every try.
     async fn report(&self, route: &str, mut body: Value) -> Reported {
         body["lease_id"] = json!(self.lease_id);
-        let path = format!("/api/v1/worker/runs/{}/{route}", self.run_id);
+        let path = self.path(route);
         let id = request_id(route);
         let mut tries = 0_u32;
         loop {
@@ -186,11 +193,7 @@ impl Reporter {
     }
 
     /// `started`; `false` when the run is not this worker's any more.
-    async fn started(&self, pid: u32, made: Option<&Made>) -> bool {
-        let mut body = json!({"pid": pid});
-        if let Some(made) = made {
-            body["worktree"] = copies::started_report(made);
-        }
+    async fn started(&self, body: Value) -> bool {
         match self.report("started", body).await {
             Reported::Answered(200, _) => true,
             Reported::Answered(status, answer) => {
@@ -204,15 +207,19 @@ impl Reporter {
         }
     }
 
-    async fn finish(&self, body: Value) {
+    pub(crate) async fn finish(&self, body: Value) {
         match self.report("finish", body).await {
             Reported::Answered(200, answer) => {
                 let run = &answer["run"];
-                self.log(&format!(
-                    "finished: {} {}",
-                    run["status"].as_str().unwrap_or("?"),
-                    run["error"].as_str().unwrap_or("")
-                ));
+                if run.is_null() {
+                    self.log("reported its end");
+                } else {
+                    self.log(&format!(
+                        "finished: {} {}",
+                        run["status"].as_str().unwrap_or("?"),
+                        run["error"].as_str().unwrap_or("")
+                    ));
+                }
             }
             Reported::Answered(status, answer) => self.log(&format!(
                 "the server refused finish (HTTP {status}): {}",
@@ -237,7 +244,8 @@ pub(crate) async fn run(
     let run_id = offer["run_id"].as_i64().unwrap_or_default();
     let reporter = Reporter {
         shared: shared.clone(),
-        run_id,
+        kind: "run",
+        id: run_id,
         lease_id: offer["lease_id"].as_str().unwrap_or_default().to_string(),
         stop,
     };
@@ -364,10 +372,13 @@ async fn drive(
         )));
     }
     let (closed, closed_watch) = watch::channel(false);
+    let mut started = json!({"pid": pid});
+    if let Some(made) = made.as_ref() {
+        started["worktree"] = copies::started_report(made);
+    }
     let sender = send_output(
         reporter,
-        pid,
-        made.as_ref(),
+        started,
         spool.clone(),
         closed_watch,
         watch.clone(),
@@ -434,7 +445,7 @@ async fn end_of_copy(made: Option<&Made>) -> Option<Value> {
     }
 }
 
-async fn sleep_until(deadline: Option<Instant>) {
+pub(crate) async fn sleep_until(deadline: Option<Instant>) {
     match deadline {
         Some(at) => tokio::time::sleep_until(at).await,
         None => std::future::pending().await,
@@ -489,7 +500,7 @@ async fn start(
 }
 
 /// Reads one pipe to its end into the spool.
-async fn pump<R: AsyncRead + Unpin>(
+pub(crate) async fn pump<R: AsyncRead + Unpin>(
     mut reader: R,
     mut feed: Feed,
     spool: Arc<Mutex<Spool>>,
@@ -512,18 +523,17 @@ async fn pump<R: AsyncRead + Unpin>(
 
 /// Says `started`, then sends the output in order until the process ended
 /// and everything is delivered (`true`), or the lease is lost (`false`).
-async fn send_output(
+pub(crate) async fn send_output(
     reporter: &Reporter,
-    pid: u32,
-    made: Option<&Made>,
+    started: Value,
     spool: Arc<Mutex<Spool>>,
     mut closed: watch::Receiver<bool>,
     mut stop: watch::Receiver<Stop>,
 ) -> bool {
-    if !reporter.started(pid, made).await {
+    if !reporter.started(started).await {
         return false;
     }
-    let path = format!("/api/v1/worker/runs/{}/output", reporter.run_id);
+    let path = reporter.path("output");
     let every = reporter.shared.options.batch_every;
     // A batch keeps its request id until the server answers it.
     let mut pending: Option<(crate::output::Batch, String)> = None;

@@ -214,17 +214,21 @@ fn lease_ms(settings: &Settings) -> i64 {
     i64::from(settings.lease_secs) * 1000
 }
 
-fn new_lease_id() -> Result<String, StoreError> {
+pub(crate) fn new_lease_id() -> Result<String, StoreError> {
     let mut bytes = [0_u8; 16];
     getrandom::fill(&mut bytes).map_err(|_| StoreError::Random)?;
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
 fn active_on(conn: &Connection, worker_id: i64, tool: Option<&str>) -> Result<i64, StoreError> {
+    // A build of a team's base takes a slot like a run.
     Ok(conn.query_row(
-        "SELECT COUNT(*) FROM run r JOIN agent a ON a.id = r.agent_id
-         WHERE r.worker_id = ?1 AND r.status IN ('starting', 'running')
-           AND (?2 IS NULL OR a.tool = ?2)",
+        "SELECT (SELECT COUNT(*) FROM run r JOIN agent a ON a.id = r.agent_id
+                 WHERE r.worker_id = ?1 AND r.status IN ('starting', 'running')
+                   AND (?2 IS NULL OR a.tool = ?2))
+              + (SELECT COUNT(*) FROM team_base_build b JOIN agent a ON a.id = b.agent_id
+                 WHERE b.worker_id = ?1 AND b.state = 'running'
+                   AND (?2 IS NULL OR a.tool = ?2))",
         params![worker_id, tool],
         |row| row.get(0),
     )?)
@@ -232,7 +236,7 @@ fn active_on(conn: &Connection, worker_id: i64, tool: Option<&str>) -> Result<i6
 
 /// Whether the worker's settings let it take a run of this agent and project,
 /// and it has a free slot overall and for the tool.
-fn may_take(
+pub(crate) fn may_take(
     conn: &Connection,
     worker_id: i64,
     settings: &Settings,
@@ -1001,14 +1005,19 @@ pub fn expire_leases(tx: &Transaction<'_>, now: i64) -> Result<Vec<i64>, StoreEr
             done.push(id);
         }
     }
+    crate::remote_base_builds::expire(tx, now)?;
     Ok(done)
 }
 
-/// When the next lease runs out, if any run is leased.
+/// When the next lease runs out, if any run or base build is leased.
 pub fn next_expiry(conn: &Connection) -> Result<Option<i64>, StoreError> {
     Ok(conn.query_row(
-        "SELECT MIN(lease_until) FROM run
-         WHERE status IN ('starting', 'running') AND worker_id IS NOT NULL",
+        "SELECT MIN(lease_until) FROM (
+             SELECT lease_until FROM run
+             WHERE status IN ('starting', 'running') AND worker_id IS NOT NULL
+             UNION ALL
+             SELECT lease_until FROM team_base_build
+             WHERE state = 'running' AND worker_id IS NOT NULL)",
         [],
         |row| row.get(0),
     )?)
@@ -1045,6 +1054,7 @@ pub fn end_worker_leases(
             done.push(id);
         }
     }
+    crate::remote_base_builds::end_worker(tx, now, worker_id)?;
     Ok(done)
 }
 
@@ -1067,7 +1077,7 @@ pub(crate) fn extend_after_restart(tx: &Transaction<'_>, now: i64) -> Result<(),
             params![until, run_id],
         )?;
     }
-    Ok(())
+    crate::remote_base_builds::extend_after_restart(tx, now)
 }
 
 /// Why a queued run of a worker-placed agent is not claimed, in words for the

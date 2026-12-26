@@ -103,6 +103,7 @@ impl Server {
                     standing_mark: "mark".into(),
                     tokens: 12_000,
                     computer: "desk".into(),
+                    worker_id: None,
                     folder: "/work/trk".into(),
                     engine: team_base::engine(tx, "TRK", &team)?,
                 };

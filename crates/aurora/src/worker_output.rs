@@ -26,6 +26,7 @@
 //! next poll answer (and in this answer, `cancel_requested`).
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -46,6 +47,7 @@ use crate::auth::{Access, no_store};
 use crate::idem;
 use crate::routes::{ApiError, ApiJson, ApiResult};
 use crate::runner::adapter::{self, Adapter};
+use crate::runner::base_build;
 use crate::runner::usage::Feed;
 use crate::transcript::{self, Scrubber, Stream, TranscriptWriter};
 
@@ -53,7 +55,7 @@ use crate::transcript::{self, Scrubber, Stream, TranscriptWriter};
 pub const MAX_BATCH_BYTES: usize = 1024 * 1024;
 
 /// The open transcript of a remote run.
-struct Open {
+pub(crate) struct Open {
     writer: TranscriptWriter,
     /// The file's length after the last sync.
     len: u64,
@@ -62,12 +64,29 @@ struct Open {
 
 type Slot = Arc<tokio::sync::Mutex<Option<Open>>>;
 
-/// The remote runs' open transcripts, one lock per run so that two batches
-/// of a run never interleave. Cheap to clone.
+/// Whose transcript: a run's, or a team base build's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Of {
+    Run(i64),
+    Build(i64),
+}
+
+impl Of {
+    fn path(self, store: &Store) -> PathBuf {
+        let dir = transcript::data_dir(store);
+        match self {
+            Of::Run(id) => runs::transcript_path(&dir, id),
+            Of::Build(id) => base_build::transcript_path(&dir, id),
+        }
+    }
+}
+
+/// The open transcripts of what workers do, one lock each so that two batches
+/// never interleave. Cheap to clone.
 #[derive(Clone)]
 pub struct Outputs {
     cap: u64,
-    runs: Arc<Mutex<HashMap<i64, Slot>>>,
+    runs: Arc<Mutex<HashMap<Of, Slot>>>,
 }
 
 impl Outputs {
@@ -79,18 +98,18 @@ impl Outputs {
         }
     }
 
-    fn map(&self) -> MutexGuard<'_, HashMap<i64, Slot>> {
+    fn map(&self) -> MutexGuard<'_, HashMap<Of, Slot>> {
         self.runs
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn slot(&self, run_id: i64) -> Slot {
-        self.map().entry(run_id).or_default().clone()
+    pub(crate) fn slot(&self, of: Of) -> Slot {
+        self.map().entry(of).or_default().clone()
     }
 
-    fn forget(&self, run_id: i64) {
-        self.map().remove(&run_id);
+    pub(crate) fn forget(&self, of: Of) {
+        self.map().remove(&of);
     }
 
     /// Closes the transcript of a run the worker is about to finish and says
@@ -104,7 +123,7 @@ impl Outputs {
         run_id: i64,
         lease_id: &str,
     ) -> Result<Option<TranscriptEnd>, ApiError> {
-        let slot = self.slot(run_id);
+        let slot = self.slot(Of::Run(run_id));
         let mut open = slot.lock().await;
         let lease = lease_id.to_string();
         let recorded = store
@@ -118,10 +137,24 @@ impl Outputs {
         let Some(recorded) = recorded else {
             return Ok(None);
         };
+        self.seal(store, Of::Run(run_id), &mut open, recorded.file_bytes)
+            .await
+            .map(Some)
+    }
+
+    /// Cuts the transcript to the `file_bytes` the store recorded and syncs
+    /// it. `open` is the locked slot of `of`.
+    pub(crate) async fn seal(
+        &self,
+        store: &Store,
+        of: Of,
+        open: &mut Option<Open>,
+        file_bytes: i64,
+    ) -> Result<TranscriptEnd, ApiError> {
         let truncated = open.take().is_some_and(|open| open.writer.truncated());
-        self.forget(run_id);
-        let path = runs::transcript_path(&transcript::data_dir(store), run_id);
-        let keep = u64::try_from(recorded.file_bytes).unwrap_or(0);
+        self.forget(of);
+        let path = of.path(store);
+        let keep = u64::try_from(file_bytes).unwrap_or(0);
         let end = tokio::task::spawn_blocking(move || -> std::io::Result<TranscriptEnd> {
             let file = std::fs::OpenOptions::new().write(true).open(&path)?;
             if file.metadata()?.len() > keep {
@@ -138,7 +171,7 @@ impl Outputs {
         .await
         .map_err(io_failed)?
         .map_err(io_failed)?;
-        Ok(Some(end))
+        Ok(end)
     }
 }
 
@@ -151,7 +184,7 @@ fn io_failed(err: impl std::fmt::Display) -> ApiError {
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
-enum StreamCode {
+pub(crate) enum StreamCode {
     #[serde(rename = "o")]
     Out,
     #[serde(rename = "e")]
@@ -161,13 +194,132 @@ enum StreamCode {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct OutputBody {
-    lease_id: String,
+    pub(crate) lease_id: String,
     /// Where `data` starts in the worker's output, in bytes.
-    offset: i64,
+    pub(crate) offset: i64,
     /// `o` standard output, `e` standard error.
-    stream: StreamCode,
+    pub(crate) stream: StreamCode,
     /// The text; offsets count its UTF-8 bytes.
-    data: String,
+    pub(crate) data: String,
+}
+
+/// Where the transcript stands before a batch.
+pub(crate) struct Before {
+    pub(crate) offset: i64,
+    pub(crate) file_bytes: i64,
+    /// When the program started, milliseconds.
+    pub(crate) started: Option<i64>,
+    pub(crate) adapter: Option<&'static Adapter>,
+}
+
+/// A batch placed in the transcript.
+pub(crate) struct Placed {
+    /// The offset and the file's length to record.
+    pub(crate) end: i64,
+    pub(crate) file_bytes: i64,
+    pub(crate) accepted: usize,
+}
+
+/// Appends what is new of a batch to the transcript of `of` and syncs it.
+/// `Err` is the answer to send instead. `open` is the locked slot of `of`.
+pub(crate) async fn place(
+    store: &Store,
+    outputs: &Outputs,
+    of: Of,
+    open: &mut Option<Open>,
+    before: Before,
+    body: &OutputBody,
+) -> ApiResult<Result<Placed, Response>> {
+    let len = i64::try_from(body.data.len()).unwrap_or(i64::MAX);
+    if body.offset > before.offset {
+        return Ok(Err(gap(before.offset)));
+    }
+    let skip = usize::try_from(before.offset - body.offset).unwrap_or(usize::MAX);
+    let fresh = if skip >= body.data.len() {
+        ""
+    } else if body.data.is_char_boundary(skip) {
+        &body.data[skip..]
+    } else {
+        return Err(invalid(
+            "the part of the batch already received ends inside a character",
+        ));
+    };
+    let end = before.offset.max(body.offset.saturating_add(len));
+
+    let mut file_bytes = before.file_bytes;
+    if !fresh.is_empty() {
+        // A writer that does not match what the store recorded (a refused
+        // record, a restart) is made again, which cuts off what was never
+        // recorded.
+        let stale = open
+            .as_ref()
+            .is_none_or(|o| i64::try_from(o.len).ok() != Some(before.file_bytes));
+        let text = fresh.to_string();
+        let stream = body.stream;
+        let adapter = before.adapter;
+        let taken = if stale { None } else { open.take() };
+        let path = of.path(store);
+        let cap = outputs.cap;
+        let elapsed = Duration::from_millis(
+            before
+                .started
+                .map_or(0, |started| now_millis().saturating_sub(started).max(0))
+                .unsigned_abs(),
+        );
+        let keep = u64::try_from(before.file_bytes).unwrap_or(0);
+        let written = tokio::task::spawn_blocking(move || -> std::io::Result<Open> {
+            let mut open = match taken {
+                Some(open) => open,
+                None => Open {
+                    writer: TranscriptWriter::resume(&path, cap, Scrubber::new(), keep, elapsed)?,
+                    len: keep,
+                    feed: Feed::new(adapter),
+                },
+            };
+            let bytes = text.as_bytes();
+            match stream {
+                StreamCode::Out => {
+                    open.feed.push(bytes);
+                    open.writer.push(Stream::Out, bytes);
+                }
+                StreamCode::Err => open.writer.push(Stream::Err, bytes),
+            }
+            open.len = open.writer.sync()?;
+            Ok(open)
+        })
+        .await
+        .map_err(io_failed)?;
+        match written {
+            Ok(written) => {
+                file_bytes = i64::try_from(written.len).unwrap_or(i64::MAX);
+                *open = Some(written);
+            }
+            Err(err) => {
+                *open = None;
+                return Err(io_failed(err));
+            }
+        }
+    }
+    Ok(Ok(Placed {
+        end,
+        file_bytes,
+        accepted: fresh_len(skip, body.data.len()),
+    }))
+}
+
+/// The cost the program reported in what was streamed so far.
+pub(crate) fn cost_of(open: Option<&Open>) -> Option<i64> {
+    open.and_then(|o| o.feed.cost())
+}
+
+pub(crate) fn check_batch(body: &OutputBody) -> ApiResult<()> {
+    if body.offset < 0 {
+        return Err(invalid("offset is never negative"));
+    }
+    if body.data.len() > MAX_BATCH_BYTES {
+        return Err(invalid("a batch carries at most 1 MiB of text"));
+    }
+    Ok(())
 }
 
 /// What the first transaction found.
@@ -195,14 +347,9 @@ pub(crate) async fn output(
         ))
         .into());
     };
-    if body.offset < 0 {
-        return Err(invalid("offset is never negative"));
-    }
-    if body.data.len() > MAX_BATCH_BYTES {
-        return Err(invalid("a batch carries at most 1 MiB of text"));
-    }
+    check_batch(&body)?;
     let key = idem::request_key();
-    let slot = outputs.slot(run_id);
+    let slot = outputs.slot(Of::Run(run_id));
     let mut open = slot.lock().await;
 
     let lease = body.lease_id.clone();
@@ -239,81 +386,27 @@ pub(crate) async fn output(
         Err(err) => {
             if matches!(err, StoreError::Rejected(Rejection::Conflict(_))) {
                 *open = None;
-                outputs.forget(run_id);
+                outputs.forget(Of::Run(run_id));
             }
             return Err(err.into());
         }
     };
 
-    let len = i64::try_from(body.data.len()).unwrap_or(i64::MAX);
-    if body.offset > at.offset {
-        return Ok(gap(at.offset));
-    }
-    let skip = usize::try_from(at.offset - body.offset).unwrap_or(usize::MAX);
-    let fresh = if skip >= body.data.len() {
-        ""
-    } else if body.data.is_char_boundary(skip) {
-        &body.data[skip..]
-    } else {
-        return Err(invalid(
-            "the part of the batch already received ends inside a character",
-        ));
+    let before = Before {
+        offset: at.offset,
+        file_bytes: at.file_bytes,
+        started: at.started,
+        adapter,
     };
-    let end = at.offset.max(body.offset.saturating_add(len));
-
-    let mut file_bytes = at.file_bytes;
-    if !fresh.is_empty() {
-        // A writer that does not match what the store recorded (a refused
-        // record, a restart) is made again, which cuts off what was never
-        // recorded.
-        let stale = open
-            .as_ref()
-            .is_none_or(|o| i64::try_from(o.len).ok() != Some(at.file_bytes));
-        let text = fresh.to_string();
-        let stream = body.stream;
-        let taken = if stale { None } else { open.take() };
-        let path = runs::transcript_path(&transcript::data_dir(&store), run_id);
-        let cap = outputs.cap;
-        let elapsed = Duration::from_millis(
-            at.started
-                .map_or(0, |started| now_millis().saturating_sub(started).max(0))
-                .unsigned_abs(),
-        );
-        let keep = u64::try_from(at.file_bytes).unwrap_or(0);
-        let written = tokio::task::spawn_blocking(move || -> std::io::Result<Open> {
-            let mut open = match taken {
-                Some(open) => open,
-                None => Open {
-                    writer: TranscriptWriter::resume(&path, cap, Scrubber::new(), keep, elapsed)?,
-                    len: keep,
-                    feed: Feed::new(adapter),
-                },
-            };
-            let bytes = text.as_bytes();
-            match stream {
-                StreamCode::Out => {
-                    open.feed.push(bytes);
-                    open.writer.push(Stream::Out, bytes);
-                }
-                StreamCode::Err => open.writer.push(Stream::Err, bytes),
-            }
-            open.len = open.writer.sync()?;
-            Ok(open)
-        })
-        .await
-        .map_err(io_failed)?;
-        match written {
-            Ok(written) => {
-                file_bytes = i64::try_from(written.len).unwrap_or(i64::MAX);
-                *open = Some(written);
-            }
-            Err(err) => {
-                *open = None;
-                return Err(io_failed(err));
-            }
-        }
-    }
-    let cost = open.as_ref().and_then(|o| o.feed.cost());
+    let Placed {
+        end,
+        file_bytes,
+        accepted,
+    } = match place(&store, &outputs, Of::Run(run_id), &mut open, before, &body).await? {
+        Ok(placed) => placed,
+        Err(answer) => return Ok(answer),
+    };
+    let cost = cost_of(open.as_ref());
     let cap = i64::try_from(outputs.cap).unwrap_or(i64::MAX);
     let lease = body.lease_id.clone();
     let answer = idem::json(&store, StatusCode::OK, move |tx| {
@@ -338,7 +431,7 @@ pub(crate) async fn output(
         let cancel_requested = runs::get_run(tx, run_id)?.run.cancel_requested.is_some();
         Ok(json!({
             "offset": end,
-            "accepted": i64::try_from(fresh_len(skip, body.data.len())).unwrap_or(0),
+            "accepted": i64::try_from(accepted).unwrap_or(0),
             "cancel_requested": cancel_requested,
         }))
     })

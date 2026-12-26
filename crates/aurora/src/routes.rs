@@ -132,6 +132,21 @@ fn api_tables() -> (Table, Table) {
             post(crate::worker_output::output),
         )
         .route(
+            "/worker/builds/{id}/started",
+            &["POST"],
+            post(crate::worker_builds::started),
+        )
+        .route(
+            "/worker/builds/{id}/finish",
+            &["POST"],
+            post(crate::worker_builds::finish),
+        )
+        .route(
+            "/worker/builds/{id}/output",
+            &["POST"],
+            post(crate::worker_builds::output),
+        )
+        .route(
             "/users",
             &["GET", "POST"],
             get(auth::list_users).post(auth::create_user),

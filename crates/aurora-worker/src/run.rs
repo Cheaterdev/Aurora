@@ -262,6 +262,8 @@ pub(crate) fn error_of(answer: &Value) -> String {
 pub struct Worker {
     shared: Arc<Shared>,
     runs: HashMap<i64, Held>,
+    /// The builds of team bases it holds, by build id.
+    builds: HashMap<i64, Held>,
     settings: Option<Settings>,
     checked: Option<Checked>,
     checking: Option<(Wanted, JoinHandle<Vec<Found>>)>,
@@ -288,6 +290,7 @@ impl Worker {
                 options,
             }),
             runs: HashMap::new(),
+            builds: HashMap::new(),
             settings: None,
             checked: None,
             checking: None,
@@ -363,17 +366,17 @@ impl Worker {
                 Ending::CancelRuns => {
                     log.line(&format!(
                         "asked to stop: canceling {} run(s) and reporting them, then ending",
-                        self.runs.len()
+                        self.runs.len() + self.builds.len()
                     ));
                     (Ok(()), Some(Stop::Cancel))
                 }
             }
         };
         if let Some(end) = end_runs {
-            for held in self.runs.values() {
+            for held in self.runs.values().chain(self.builds.values()) {
                 held.stop.send_replace(end);
             }
-            for (_, held) in self.runs.drain() {
+            for (_, held) in self.runs.drain().chain(self.builds.drain()) {
                 let _ = held.task.await;
             }
         }
@@ -385,6 +388,7 @@ impl Worker {
         let mut failures = 0_u32;
         loop {
             self.runs.retain(|_, held| !held.task.is_finished());
+            self.builds.retain(|_, held| !held.task.is_finished());
             self.tend_tools().await;
             let wait = self.wait();
             let tools = self
@@ -397,8 +401,14 @@ impl Worker {
                 .iter()
                 .map(|(id, held)| json!({"run_id": id, "lease_id": held.lease_id}))
                 .collect();
+            let builds: Vec<Value> = self
+                .builds
+                .iter()
+                .map(|(id, held)| json!({"build_id": id, "lease_id": held.lease_id}))
+                .collect();
             let mut body = json!({"runs": held, "wait_secs": wait.as_secs(),
-                                  "starts_at_revision": true});
+                                  "starts_at_revision": true,
+                                  "builds": builds, "builds_bases": true});
             if send_tools {
                 body["tools"] = tools.clone().unwrap_or(Value::Null);
             }
@@ -460,7 +470,8 @@ impl Worker {
         let Some(settings) = &self.settings else {
             return Duration::ZERO;
         };
-        let free = settings.enabled && (self.runs.len() as i64) < settings.max_runs;
+        let held = self.runs.len() + self.builds.len();
+        let free = settings.enabled && (held as i64) < settings.max_runs;
         // Until the tools are checked for the current settings the server
         // cannot match runs to this worker; a held poll would only delay
         // the report.
@@ -495,6 +506,8 @@ impl Worker {
         }
         if first {
             settle_leftovers(&self.work_dir(), &self.shared.log);
+            let left = crate::base::leftovers(&self.work_dir());
+            tokio::spawn(crate::base::remove_leftovers(self.shared.log.clone(), left));
         }
         let notice = answer
             .get("notice")
@@ -524,12 +537,66 @@ impl Worker {
                 }
             }
         }
+        for (list, stop) in [
+            ("abandon_builds", Stop::Abandon),
+            ("cancel_builds", Stop::Cancel),
+        ] {
+            for id in ids(answer, list) {
+                if let Some(held) = self.builds.get(&id) {
+                    news = true;
+                    if held.stop.send_replace(stop) != stop {
+                        self.shared
+                            .log
+                            .line(&format!("build {id}: the server ended it; stopping it"));
+                    }
+                }
+            }
+        }
         let offer = &answer["offer"];
         if offer.is_object() {
             news = true;
             self.start(offer);
         }
+        let build = &answer["build"];
+        if build.is_object() {
+            news = true;
+            self.start_build(build);
+        }
         news
+    }
+
+    fn start_build(&mut self, offer: &Value) {
+        let (Some(build_id), Some(lease_id), false) = (
+            offer["build_id"].as_i64(),
+            offer["lease_id"].as_str().map(str::to_string),
+            // A replayed answer: the server ends the build with its lease.
+            offer.get("message").is_none(),
+        ) else {
+            self.shared
+                .log
+                .line("the server offered a build without its spec; ignored");
+            return;
+        };
+        let work_dir = self.work_dir();
+        let tool_path = offer["tool"].as_str().and_then(|tool| self.tool_path(tool));
+        let (stop, watch) = watch::channel(Stop::No);
+        let stop = Arc::new(stop);
+        let task = tokio::spawn(crate::base::run(
+            self.shared.clone(),
+            work_dir,
+            tool_path,
+            offer.clone(),
+            stop.clone(),
+            watch,
+        ));
+        self.builds.insert(
+            build_id,
+            Held {
+                lease_id,
+                stop,
+                task,
+            },
+        );
     }
 
     fn start(&mut self, offer: &Value) {

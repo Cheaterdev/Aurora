@@ -6,11 +6,15 @@
 //! Success and the new waiting base are written in one transaction
 //! ([`finish`]); every other end leaves the team's bases as they were.
 //!
+//! A team placed on a worker has its base built there: the record waits
+//! `queued` until a worker claims it ([`crate::remote_base_builds`]).
+//!
 //! # Events
 //!
 //! Entity kind `team`, as in [`crate::team_base`]:
 //!
 //! * `team.base_build_started` `{build}`
+//! * `team.base_build_claimed` `{build, state}`
 //! * `team.base_build_ended` `{build, state}`
 
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
@@ -32,8 +36,14 @@ const MAX_REASON_CHARS: usize = 1000;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Build {
     pub id: i64,
-    /// `running`, `succeeded`, `failed`, `canceled` or `interrupted`.
+    /// `queued` (for a worker), `running`, `succeeded`, `failed`, `canceled`
+    /// or `interrupted`.
     pub state: String,
+    /// The worker that claimed it; `None` for this computer.
+    pub worker: Option<String>,
+    /// Why a queued build has not been claimed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<String>,
     /// Why it did not succeed.
     pub reason: Option<String>,
     pub commit: Option<String>,
@@ -94,8 +104,9 @@ pub enum End {
 
 const SELECT: &str = "SELECT b.id, b.state, b.reason, b.commit_id, b.tokens, b.cost_micros,
         b.input_tokens, b.output_tokens, b.duration_ms, b.exit_code, b.base_id, u.id, u.name,
-        b.started_at, b.finished_at
-     FROM team_base_build b JOIN user u ON u.id = b.started_by";
+        b.started_at, b.finished_at, w.name
+     FROM team_base_build b JOIN user u ON u.id = b.started_by
+     LEFT JOIN workers w ON w.id = b.worker_id";
 
 fn build_row(row: &Row<'_>) -> rusqlite::Result<Build> {
     Ok(Build {
@@ -116,25 +127,40 @@ fn build_row(row: &Row<'_>) -> rusqlite::Result<Build> {
         },
         started_at: row.get(13)?,
         finished_at: row.get(14)?,
+        worker: row.get(15)?,
+        waiting: None,
     })
 }
 
-fn by_id(conn: &Connection, id: i64) -> Result<Build, StoreError> {
-    Ok(conn.query_row(&format!("{SELECT} WHERE b.id = ?1"), [id], build_row)?)
+fn explained(conn: &Connection, mut build: Build) -> Result<Build, StoreError> {
+    if build.state == "queued" {
+        build.waiting = Some(crate::remote_base_builds::waiting(
+            conn,
+            crate::now_millis(),
+            build.id,
+        )?);
+    }
+    Ok(build)
+}
+
+pub(crate) fn by_id(conn: &Connection, id: i64) -> Result<Build, StoreError> {
+    let build = conn.query_row(&format!("{SELECT} WHERE b.id = ?1"), [id], build_row)?;
+    explained(conn, build)
 }
 
 /// The newest build of the team in the project.
 pub(crate) fn latest(conn: &Connection, target: &Target) -> Result<Option<Build>, StoreError> {
-    Ok(conn
-        .query_row(
-            &format!(
-                "{SELECT} WHERE b.team_user_id = ?1 AND b.project_id = ?2
-                 ORDER BY b.id DESC LIMIT 1"
-            ),
-            [target.team.user_id, target.project_id],
-            build_row,
-        )
-        .optional()?)
+    conn.query_row(
+        &format!(
+            "{SELECT} WHERE b.team_user_id = ?1 AND b.project_id = ?2
+             ORDER BY b.id DESC LIMIT 1"
+        ),
+        [target.team.user_id, target.project_id],
+        build_row,
+    )
+    .optional()?
+    .map(|build| explained(conn, build))
+    .transpose()
 }
 
 fn of_target(conn: &Connection, target: &Target, id: i64) -> Result<Build, StoreError> {
@@ -145,6 +171,7 @@ fn of_target(conn: &Connection, target: &Target, id: i64) -> Result<Build, Store
     )
     .optional()?
     .ok_or_else(|| projects::not_found("build"))
+    .and_then(|build| explained(conn, build))
 }
 
 pub fn get(
@@ -158,7 +185,7 @@ pub fn get(
     of_target(conn, &team_base::target(conn, project, team)?, id)
 }
 
-fn emit(
+pub(crate) fn emit(
     tx: &Transaction<'_>,
     now: i64,
     actor: Option<i64>,
@@ -182,9 +209,10 @@ fn emit(
     )
 }
 
-/// Records a new build. Refuses with what to do when it cannot be done here.
+/// Records a new build. Refuses with what to do when it cannot be done.
 /// Whether the team's program can be built from at all is for the caller,
-/// which knows the program adapters, to refuse in the same transaction.
+/// which knows the program adapters, to refuse in the same transaction. The
+/// plan is `None` when a worker is to build it: the record waits `queued`.
 pub fn begin(
     tx: &Transaction<'_>,
     now: i64,
@@ -193,7 +221,7 @@ pub fn begin(
     team: &Named,
     boot_id: &str,
     limits: &Limits,
-) -> Result<(Build, Plan), StoreError> {
+) -> Result<(Build, Option<Plan>), StoreError> {
     team_base::require_person(actor)?;
     let message = team_base::message(tx, actor, project, team)?;
     let target = team_base::target(tx, project, team)?;
@@ -201,22 +229,25 @@ pub fn begin(
     if !agent.enabled {
         return Err(invalid("the team is turned off; turn it on first"));
     }
-    if agent.placement == "worker" {
-        return Err(invalid(
-            "the team runs on a worker, and a base can only be built on this computer for now; \
-             place the team on this computer to build one",
-        ));
-    }
+    let on_worker = agent.placement == agents::PLACEMENT_WORKER;
     let project_row = projects::get_project(tx, &target.project)?;
-    let Some(repo) = project_row.repo_path.clone() else {
+    let repo = project_row.repo_path.clone();
+    if on_worker {
+        if !crate::remote_base_builds::has_clone_address(tx, &target.project)? {
+            return Err(invalid(
+                "the project has no repository address for a worker to clone; set it in the \
+                 project's settings first",
+            ));
+        }
+    } else if repo.is_none() {
         return Err(invalid(
             "the project has no repository on this computer; set its repository path in the \
              project's settings first",
         ));
-    };
+    }
     let running: bool = tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM team_base_build
-         WHERE team_user_id = ?1 AND project_id = ?2 AND state = 'running')",
+         WHERE team_user_id = ?1 AND project_id = ?2 AND state IN ('queued', 'running'))",
         [target.team.user_id, target.project_id],
         |row| row.get(0),
     )?;
@@ -225,7 +256,8 @@ pub fn begin(
             "a base of this team is already being built in this project; wait for it or cancel it",
         ));
     }
-    if !runs::has_capacity(tx, now, target.agent_id, limits)? {
+    // A worker's limits are its own, and are checked when it claims.
+    if !on_worker && !runs::has_capacity(tx, now, target.agent_id, limits)? {
         return Err(conflict(
             "no run can start now: the limit of runs at once is reached; try again when one ends",
         ));
@@ -233,8 +265,8 @@ pub fn begin(
     let engine = team_base::engine_of(tx, &target)?;
     tx.execute(
         "INSERT INTO team_base_build (team_user_id, project_id, agent_id, state, message,
-             standing_mark, engine, boot_id, started_by, started_at)
-         VALUES (?1, ?2, ?3, 'running', ?4, ?5, ?6, ?7, ?8, ?9)",
+             standing_mark, engine, boot_id, started_by, started_at, on_worker)
+         VALUES (?1, ?2, ?3, ?10, ?4, ?5, ?6, ?7, ?8, ?9, ?11)",
         params![
             target.team.user_id,
             target.project_id,
@@ -244,27 +276,38 @@ pub fn begin(
             serde_json::to_string(&engine)?,
             boot_id,
             actor.user_id,
-            now
+            now,
+            if on_worker { "queued" } else { "running" },
+            on_worker
         ],
     )?;
     let id = tx.last_insert_rowid();
     emit(tx, now, Some(actor.user_id), id, "team.base_build_started")?;
-    let agree = |column: &str| -> Result<Option<String>, StoreError> {
-        let mut values = team_base::overrides(tx, &target, column)?;
-        Ok((values.len() == 1).then(|| values.remove(0)))
-    };
-    let plan = Plan {
-        model: agree("model")?,
-        effort: agree("effort")?,
-        agent,
-        team_user_id: target.team.user_id,
-        project_id: target.project_id,
-        project: target.project,
-        repo,
-        base_branch: project_row.base_branch,
-        message: message.text,
+    let plan = match repo {
+        Some(repo) if !on_worker => Some(Plan {
+            model: agreed(tx, &target, "model")?,
+            effort: agreed(tx, &target, "effort")?,
+            agent,
+            team_user_id: target.team.user_id,
+            project_id: target.project_id,
+            project: target.project,
+            repo,
+            base_branch: project_row.base_branch,
+            message: message.text,
+        }),
+        _ => None,
     };
     Ok((by_id(tx, id)?, plan))
+}
+
+/// The team's override on its areas (`column`), when they all agree.
+pub(crate) fn agreed(
+    conn: &Connection,
+    target: &Target,
+    column: &str,
+) -> Result<Option<String>, StoreError> {
+    let mut values = team_base::overrides(conn, target, column)?;
+    Ok((values.len() == 1).then(|| values.remove(0)))
 }
 
 pub fn set_commit(tx: &Transaction<'_>, id: i64, commit: &str) -> Result<(), StoreError> {
@@ -290,7 +333,7 @@ pub fn set_process(
     )? == 1)
 }
 
-fn close(
+pub(crate) fn close(
     tx: &Transaction<'_>,
     now: i64,
     actor: Option<i64>,
@@ -301,7 +344,7 @@ fn close(
     let reason: Option<String> = reason.map(|text| text.chars().take(MAX_REASON_CHARS).collect());
     let closed = tx.execute(
         "UPDATE team_base_build SET state = ?2, reason = ?3, finished_at = ?4
-         WHERE id = ?1 AND state = 'running'",
+         WHERE id = ?1 AND state IN ('queued', 'running')",
         params![id, state, reason, now],
     )? == 1;
     if closed {
@@ -336,7 +379,10 @@ pub fn cancel(
 /// Ends the builds of a team that stops being one.
 pub(crate) fn forget(tx: &Transaction<'_>, now: i64, team_user_id: i64) -> Result<(), StoreError> {
     let ids: Vec<i64> = tx
-        .prepare("SELECT id FROM team_base_build WHERE team_user_id = ?1 AND state = 'running'")?
+        .prepare(
+            "SELECT id FROM team_base_build
+             WHERE team_user_id = ?1 AND state IN ('queued', 'running')",
+        )?
         .query_map([team_user_id], |row| row.get(0))?
         .collect::<Result<_, _>>()?;
     for id in ids {
@@ -456,6 +502,13 @@ fn keep(
             ))
         },
     )?;
+    let (worker_id, computer): (Option<i64>, Option<String>) = tx.query_row(
+        "SELECT w.id, w.name FROM team_base_build b
+         LEFT JOIN workers w ON w.id = b.worker_id WHERE b.id = ?1",
+        [id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    let computer = computer.unwrap_or_else(|| LOCAL_COMPUTER.to_string());
     let engine: Engine = serde_json::from_str(&engine)?;
     // A person started it; `store` refuses agents only.
     let actor = Principal {
@@ -475,7 +528,8 @@ fn keep(
             commit,
             standing_mark: mark,
             tokens,
-            computer: LOCAL_COMPUTER.to_string(),
+            computer,
+            worker_id,
             folder,
             engine,
         },
@@ -493,7 +547,7 @@ pub fn leftovers(conn: &Connection, boot_id: &str) -> Result<Vec<Leftover>, Stor
     Ok(conn
         .prepare(
             "SELECT id, pid, pid_started_at FROM team_base_build
-             WHERE state = 'running' AND boot_id <> ?1 ORDER BY id",
+             WHERE state = 'running' AND on_worker = 0 AND boot_id <> ?1 ORDER BY id",
         )?
         .query_map([boot_id], |row| {
             Ok(Leftover {
@@ -516,7 +570,7 @@ pub fn interrupt(
     let ids: Vec<i64> = tx
         .prepare(
             "SELECT id FROM team_base_build
-             WHERE state = 'running' AND (boot_id = ?1) = ?2 ORDER BY id",
+             WHERE state = 'running' AND on_worker = 0 AND (boot_id = ?1) = ?2 ORDER BY id",
         )?
         .query_map(params![boot_id, own], |row| row.get(0))?
         .collect::<Result<_, _>>()?;

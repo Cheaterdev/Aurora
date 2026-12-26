@@ -379,7 +379,7 @@ async fn a_build_that_cannot_be_done_is_refused_with_what_to_do() {
         json!({"command": "claude", "placement": "worker", "tool": "claude"}),
     )
     .await;
-    refused("runs on a worker").await;
+    refused("repository address for a worker").await;
 
     s.ok(
         "PATCH",

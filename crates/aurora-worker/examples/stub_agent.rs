@@ -7,6 +7,8 @@
 //! * `--lines <n>`       print `LINE <i>` n times on standard output
 //! * `--err-lines <n>`   print `ERR <i>` n times on standard error
 //! * `--line-ms <ms>`    wait between those lines (default 0)
+//! * `--say <text>`      print the text on a line of standard output; may be
+//!   given several times, printed in order
 //! * `--echo-key`        print `KEY=<the run's key>`, to prove it is scrubbed
 //! * `--wait-file <f>`   wait until file `f` exists (at most two minutes)
 //! * `--sleep-ms <ms>`   wait this long
@@ -52,6 +54,10 @@ fn main() {
         let _ = err.write_all(format!("ERR {i}\n").as_bytes());
         let _ = err.flush();
         std::thread::sleep(pause);
+    }
+    for pair in args.windows(2).filter(|pair| pair[0] == "--say") {
+        let _ = writeln!(out, "{}", pair[1]);
+        let _ = out.flush();
     }
     if args.iter().any(|a| a == "--echo-key") {
         let key = std::env::var("AURORA_API_KEY").unwrap_or_default();
