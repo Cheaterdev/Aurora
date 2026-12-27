@@ -480,6 +480,11 @@ pub fn set_card_cycle(
     if current == cycle {
         return Ok(card);
     }
+    if cycle.is_some()
+        && let Some(why) = crate::idea_state::refusal(tx, card_id)?
+    {
+        return Err(conflict(why));
+    }
     let joins_open = match cycle {
         Some(id) => find(tx, project.id, id)?.state == CycleState::Open,
         None => false,

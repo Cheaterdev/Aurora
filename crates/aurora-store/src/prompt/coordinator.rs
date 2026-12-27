@@ -184,7 +184,14 @@ pub(crate) fn project_layers(
             let (state, count) = row?;
             counted.insert(state, count);
         }
-        for state in ["backlog", "unstarted", "started", "completed", "canceled"] {
+        for state in [
+            "idea",
+            "backlog",
+            "unstarted",
+            "started",
+            "completed",
+            "canceled",
+        ] {
             layers.counts.push(json!({
                 "state_type": state,
                 "count": counted.get(state).copied().unwrap_or(0),

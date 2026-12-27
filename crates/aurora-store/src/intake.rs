@@ -222,8 +222,15 @@ fn wanted_column(
         WANTED_COLUMN_NAME,
         StateType::Backlog,
     )?;
-    let order: Vec<i64> = std::iter::once(made.id)
-        .chain(columns.iter().map(|c| c.id))
+    // First of the columns work moves through: ideas stay before it.
+    let (ideas, rest): (Vec<_>, Vec<_>) = columns
+        .iter()
+        .partition(|c| c.state_type == StateType::Idea);
+    let order: Vec<i64> = ideas
+        .iter()
+        .map(|c| c.id)
+        .chain(std::iter::once(made.id))
+        .chain(rest.iter().map(|c| c.id))
         .collect();
     projects::reorder_columns(tx, now, actor, &project.key, &order)?;
     Ok(made.id)

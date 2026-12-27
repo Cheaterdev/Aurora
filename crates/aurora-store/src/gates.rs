@@ -79,6 +79,7 @@ pub static REGISTRY: &[&dyn Gate] = &[
     &crate::review_gate::ReviewApproval,
     &crate::validation_gate::ValidationRequired,
     &crate::write_limit::PathLimit,
+    &crate::idea_state::IdeaHold,
 ];
 
 /// What is about to happen.

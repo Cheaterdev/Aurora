@@ -431,6 +431,7 @@ fn general(shell: &Shell, switches: Option<Switches>) -> Markup {
 
 fn state_word(state: StateType) -> &'static str {
     match state {
+        StateType::Idea => "Idea",
         StateType::Backlog => "Backlog",
         StateType::Unstarted => "Not started",
         StateType::Started => "Started",
@@ -439,7 +440,8 @@ fn state_word(state: StateType) -> &'static str {
     }
 }
 
-const STATES: [StateType; 5] = [
+const STATES: [StateType; 6] = [
+    StateType::Idea,
     StateType::Backlog,
     StateType::Unstarted,
     StateType::Started,

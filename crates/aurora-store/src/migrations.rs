@@ -662,6 +662,11 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         name: "worker_gone_folders",
         sql: include_str!("../migrations/0130_worker_gone_folders.sql"),
     },
+    Migration {
+        version: 131,
+        name: "idea_state",
+        sql: include_str!("../migrations/0131_idea_state.sql"),
+    },
 ];
 
 /// Needs code besides its SQL: see [`crate::idea_conversion`].

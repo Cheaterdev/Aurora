@@ -186,9 +186,14 @@ pub fn values(field: &str, choices: &Choices) -> Vec<(String, String)> {
             "needs_person",
             "limit_reached",
         ]),
-        "state_type" | "from_state_type" | "to_state_type" => {
-            words(&["backlog", "unstarted", "started", "completed", "canceled"])
-        }
+        "state_type" | "from_state_type" | "to_state_type" => words(&[
+            "idea",
+            "backlog",
+            "unstarted",
+            "started",
+            "completed",
+            "canceled",
+        ]),
         "priority" => {
             let mut all = words(&["urgent", "high", "medium", "low"]);
             all.push(("null".into(), "none".into()));

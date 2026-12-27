@@ -60,6 +60,8 @@ pub(crate) fn refusal(err: rusqlite::Error, reason: impl FnOnce() -> String) -> 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum StateType {
+    /// Only talked about and planned; see [`crate::idea_state`].
+    Idea,
     Backlog,
     Unstarted,
     Started,
@@ -70,6 +72,7 @@ pub enum StateType {
 impl StateType {
     pub fn as_str(self) -> &'static str {
         match self {
+            StateType::Idea => "idea",
             StateType::Backlog => "backlog",
             StateType::Unstarted => "unstarted",
             StateType::Started => "started",
@@ -80,6 +83,7 @@ impl StateType {
 
     pub fn parse(text: &str) -> Option<StateType> {
         Some(match text {
+            "idea" => StateType::Idea,
             "backlog" => StateType::Backlog,
             "unstarted" => StateType::Unstarted,
             "started" => StateType::Started,

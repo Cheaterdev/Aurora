@@ -1806,3 +1806,60 @@ async fn an_attachment_over_the_size_limit_is_refused_and_a_plain_key_cannot_att
         .await;
     assert!(why.contains("running agent run"), "{why}");
 }
+
+#[tokio::test]
+async fn an_idea_is_neither_started_nor_moved_out_by_an_agent() {
+    let server = Server::start().await;
+    server.project().await;
+    let idea = server
+        .rest(
+            "POST",
+            "/projects/TRK/columns",
+            Some(json!({"name": "Idea", "state_type": "idea"})),
+        )
+        .await["id"]
+        .as_i64()
+        .unwrap();
+    for issue in [
+        json!({"title": "idea", "column_id": idea}),
+        json!({"title": "task", "parent": 1}),
+    ] {
+        server
+            .rest("POST", "/projects/TRK/issues", Some(issue))
+            .await;
+    }
+    let bot = server
+        .rest(
+            "POST",
+            "/agents",
+            Some(json!({"name": "bot", "command": "x", "projects": ["TRK"],
+                        "create_key": true})),
+        )
+        .await;
+    let key = bot["key"].as_str().unwrap().to_string();
+
+    let out = json!({"issue": "TRK-1", "state_type": "backlog"});
+    let refused = server.err_as(&key, "move_issue", out).await;
+    assert!(refused.contains("only a person"), "{refused}");
+    let work = json!({"issue": "TRK-2", "state_type": "started"});
+    let refused = server.err_as(&key, "move_issue", work).await;
+    assert!(refused.contains("still an idea"), "{refused}");
+
+    let done = server
+        .rest("GET", "/projects/TRK/columns", None)
+        .await
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["state_type"] == "started")
+        .unwrap()["id"]
+        .as_i64()
+        .unwrap();
+    let path = "/api/v1/projects/TRK/issues/2/move";
+    let body = json!({"column_id": done}).to_string();
+    let raw = server
+        .http("POST", path, Some(&server.owner), &[], &body)
+        .await;
+    assert_eq!(raw.status, 409, "{}", raw.body);
+    assert!(raw.body.contains("still an idea"), "{}", raw.body);
+}

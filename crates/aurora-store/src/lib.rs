@@ -50,6 +50,7 @@ pub mod idea_evaluation;
 pub mod idea_planner;
 pub mod idea_planning;
 pub mod idea_replanning;
+mod idea_state;
 pub mod idea_tracing;
 pub mod ideas;
 pub mod import;
@@ -1320,6 +1321,8 @@ mod tests_idea_initiative;
 mod tests_idea_planning;
 #[cfg(test)]
 mod tests_idea_replanning;
+#[cfg(test)]
+mod tests_idea_state;
 #[cfg(test)]
 mod tests_idea_tracing;
 #[cfg(test)]

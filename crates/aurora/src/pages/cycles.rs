@@ -139,8 +139,9 @@ fn load_cycle(
         StateType::Started => 0,
         StateType::Unstarted => 1,
         StateType::Backlog => 2,
-        StateType::Completed => 3,
-        StateType::Canceled => 4,
+        StateType::Idea => 3,
+        StateType::Completed => 4,
+        StateType::Canceled => 5,
     });
     let offers = if user.role == Role::Owner && entry.cycle.state != CycleState::Closed {
         Some(Offers {
@@ -796,7 +797,12 @@ fn other_cards<'a>(cycle: &Cycle, offers: &'a Offers) -> Vec<&'a Issue> {
 }
 
 fn card_buttons(cycle: &Cycle, offers: &Offers) -> Markup {
-    let column = offers.columns.first().filter(|_| !offers.types.is_empty());
+    // A card in the idea state cannot join a cycle.
+    let column = offers
+        .columns
+        .iter()
+        .find(|c| c.state_type != StateType::Idea)
+        .filter(|_| !offers.types.is_empty());
     html! {
         @if let Some(column) = column {
             button.btn data-variant="outline" data-size="sm" type="button" data-action="new-issue"

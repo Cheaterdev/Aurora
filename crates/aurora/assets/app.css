@@ -1500,6 +1500,11 @@ main {
   stroke-dasharray: 2.4 2.3;
 }
 
+.state-icon[data-state="idea"] .ring {
+  stroke-dasharray: 0.8 3.4;
+  stroke-linecap: round;
+}
+
 .state-icon[data-state="started"] {
   color: var(--primary);
 }

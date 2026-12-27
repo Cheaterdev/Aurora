@@ -283,6 +283,7 @@ fn state_of(node: &GraphNode) -> (&'static str, &'static str) {
         StateType::Started => ("started", "Started"),
         StateType::Backlog | StateType::Unstarted if node.ready => ("ready", "Ready"),
         StateType::Backlog | StateType::Unstarted => ("blocked", "Blocked"),
+        StateType::Idea => ("blocked", "Idea"),
     }
 }
 

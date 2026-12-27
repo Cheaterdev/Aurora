@@ -1137,6 +1137,12 @@ fn create(
     {
         return Err(conflict(why));
     }
+    // A question's run only reads and answers: that is talking about the card.
+    if question_id.is_none()
+        && let Some(why) = crate::idea_state::refusal(tx, issue_id)?
+    {
+        return Err(conflict(why));
+    }
     let identifier = format!("{}-{}", new.project, new.number);
     let trigger = new.trigger_event_id;
     if new.failed.is_none()
@@ -1749,6 +1755,11 @@ pub(crate) fn queued_problem(tx: &Transaction<'_>, id: i64) -> Result<Option<Str
         |row| row.get(0),
     )?;
     if does_the_card && let Some(why) = crate::teams::kept_for_people(tx, issue_id, agent_id)? {
+        return Ok(Some(why));
+    }
+    if !crate::questions::is_question(tx, id)?
+        && let Some(why) = crate::idea_state::refusal(tx, issue_id)?
+    {
         return Ok(Some(why));
     }
     let archived: bool = tx.query_row(

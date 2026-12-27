@@ -785,6 +785,7 @@ fn create(
         check_initiative(tx, &project, id)?;
     }
     let labels = resolve_labels(tx, &project, &new.labels)?;
+    crate::idea_state::check_create(tx, parent_id, column_id)?;
     let refused = crate::move_rules::refusing(
         tx,
         project.id,
@@ -920,7 +921,8 @@ fn default_column(conn: &Connection, project: &Project) -> Result<i64, StoreErro
         return Ok(id);
     }
     conn.query_row(
-        "SELECT id FROM \"column\" WHERE project_id = ?1 ORDER BY position, id LIMIT 1",
+        "SELECT id FROM \"column\" WHERE project_id = ?1
+         ORDER BY state_type = 'idea', position, id LIMIT 1",
         [project.id],
         |row| row.get(0),
     )
@@ -1019,6 +1021,14 @@ pub fn update_issue(
             .map(|number| check_parent(tx, &project, number, Some(current.id)))
             .transpose()?;
         next.parent = parent;
+        crate::idea_state::check_reparent(
+            tx,
+            actor,
+            current.id,
+            current.parent_id,
+            next.parent_id,
+            current.column_id,
+        )?;
         changed(&mut changes, "parent", json!(current.parent), json!(parent));
     }
     if let Some(context) = patch.context_id
@@ -1295,6 +1305,7 @@ pub(crate) fn move_unreviewed(
     let project = get_project(tx, project_key)?;
     let current = find(tx, &project, number)?;
     check_column(tx, &project, target.column_id)?;
+    crate::idea_state::check_move(tx, actor, current.id, current.column_id, target.column_id)?;
     let policy_note = crate::completion::guard_move(
         tx,
         now,

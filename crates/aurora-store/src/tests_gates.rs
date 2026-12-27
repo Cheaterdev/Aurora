@@ -139,7 +139,8 @@ async fn the_registry_holds_the_moved_rules_and_a_card_without_areas_is_allowed(
             "integration_setting",
             "review_approval",
             "validation_required",
-            "path_limit"
+            "path_limit",
+            "idea_state"
         ]
     );
     for operation in [Operation::StartRun, Operation::FollowLink] {

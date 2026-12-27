@@ -87,7 +87,14 @@ pub struct Field {
     pub groupable: bool,
 }
 
-const STATE_TYPES: &[&str] = &["backlog", "unstarted", "started", "completed", "canceled"];
+const STATE_TYPES: &[&str] = &[
+    "idea",
+    "backlog",
+    "unstarted",
+    "started",
+    "completed",
+    "canceled",
+];
 const PRIORITIES: &[&str] = &["urgent", "high", "medium", "low"];
 const RUN_STATUSES: &[&str] = &[
     "queued",
