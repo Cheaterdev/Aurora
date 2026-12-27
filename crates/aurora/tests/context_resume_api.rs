@@ -1620,6 +1620,66 @@ async fn a_team_that_worked_on_a_card_answers_a_question_from_its_thread() {
 }
 
 #[tokio::test]
+async fn a_workflow_summons_a_team_that_only_answers_and_proposes() {
+    let mut server = Server::boot_as(options(), true).await;
+    let said = "Looks sound.\nPROPOSE: Cover it | No test does. | A test fails without it.";
+    let said = json!({"type": "result", "subtype": "success", "result": said}).to_string();
+    server.agent("checker", &["--say", &said], json!({})).await;
+    server
+        .owner(
+            "POST",
+            "/projects/AA/workflows",
+            Some(json!({"definition": {
+                "name": "advice",
+                "budget": {"max_runs_per_day": 10},
+                "links": [{"key": "ask", "on": "issue.updated", "settle_seconds": 0,
+                           "condition": {"field": "actor_id", "op": "eq", "value": 1},
+                           "action": {"kind": "ask_team", "agent": "checker",
+                                      "question": "Is this sound?"}}],
+            }})),
+        )
+        .await;
+    server
+        .owner("POST", "/projects/AA/workflows/advice/enable", None)
+        .await;
+    let card = server
+        .owner(
+            "PATCH",
+            "/projects/AA/issues/1",
+            Some(json!({"title": "renamed"})),
+        )
+        .await;
+
+    let answers = "SELECT COUNT(*) FROM comment WHERE parent_id IS NOT NULL";
+    let started = Instant::now();
+    while server.sql::<i64>(answers) < 1 {
+        assert!(started.elapsed() < Duration::from_secs(30), "no answer");
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let answer: String = server.sql("SELECT body FROM comment WHERE parent_id IS NOT NULL");
+    assert!(
+        answer.starts_with("(Summoned for advice: this team did not work on this card.)")
+            && answer.contains("Proposed task AA-"),
+        "{answer}"
+    );
+    let run = server.run(server.sql("SELECT MIN(id) FROM run")).await;
+    let message = text(&run, "message");
+    assert!(
+        message.contains("A workflow summoned your team") && message.contains("Is this sound?"),
+        "{message}"
+    );
+    assert_eq!(server.sql::<i64>("SELECT COUNT(*) FROM run"), 1);
+    assert_eq!(server.sql::<i64>("SELECT COUNT(*) FROM comment"), 2);
+    let after = server.owner("GET", "/projects/AA/issues/1", None).await;
+    for field in ["column_id", "assignee_id", "title", "description"] {
+        assert_eq!(after[field], card[field], "{field}");
+    }
+    server.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_team_that_did_not_work_on_a_card_is_summoned_and_only_proposes() {
     let mut server = Server::boot_as(options(), true).await;
     let said = "Looks sound.\n- PROPOSE: Add a dark theme | The card ships light only. | \

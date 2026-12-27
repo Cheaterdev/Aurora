@@ -118,6 +118,7 @@ pub(crate) fn start(
         tx,
         now,
         &StartNode {
+            question: None,
             agent_id,
             project,
             number,

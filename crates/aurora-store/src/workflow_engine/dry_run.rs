@@ -278,6 +278,7 @@ fn try_block(
             };
             let rendered = match &link.action {
                 LinkAction::Comment { text } => Some(fill(text)?),
+                LinkAction::AskTeam { question, .. } => Some(fill(question)?),
                 LinkAction::CreateCard { title, .. } => {
                     Some(fill(&title.replace("{{initiative.name}}", "{initiative}"))?)
                 }

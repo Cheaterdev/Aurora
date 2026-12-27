@@ -271,6 +271,9 @@ team, tagged with its area if it owns exactly one, each waiting for the card it
 came from. Creating them starts no run and no workflow reacts to it: a person
 decides what becomes of them.
 
+A workflow asks a team the same way with an
+[`ask_team` block](workflows.md#asking-a-team).
+
 A **team does not call a team**: a mention in a comment an agent wrote starts
 nothing, unless a workflow wrote it, in an action or from one of its runs. To
 hand work on otherwise, assign the card.

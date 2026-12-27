@@ -564,6 +564,7 @@ pub fn export(
                 ));
             }
             LinkAction::StartAgent { agent, .. } => Some(agent.clone()).filter(|a| a != CARD_TEAM),
+            LinkAction::AskTeam { agent, .. } => Some(agent.clone()),
             LinkAction::RequireTests { issue: Some(_), .. } => {
                 return Err(refused(
                     &format!("links[{i}].action.issue"),
@@ -1085,7 +1086,9 @@ fn block_agent(
             .iter()
             .find(|l| Some(l.key.as_str()) == key);
         match here.map(|l| &l.action) {
-            Some(LinkAction::StartAgent { agent, .. }) if agent != CARD_TEAM => {
+            Some(LinkAction::StartAgent { agent, .. } | LinkAction::AskTeam { agent, .. })
+                if agent != CARD_TEAM =>
+            {
                 return Ok(Some(agent.clone()));
             }
             Some(LinkAction::Assign {

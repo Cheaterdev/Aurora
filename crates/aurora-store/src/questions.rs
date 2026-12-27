@@ -1,5 +1,5 @@
 //! A **question**: a person mentions a team on a card, or replies to what it
-//! wrote there. A team that worked on the card answers from its thread on it. A
+//! wrote there, or a workflow's `ask_team` block asks one. A team that worked on the card answers from its thread on it. A
 //! team that did not is **summoned**: it starts from its base, is told it did
 //! not do the work, and may propose tasks for its area.
 //!
@@ -165,9 +165,19 @@ pub fn message(tx: &Transaction<'_>, comment_id: i64, agent_id: i64) -> Result<S
         },
     )?;
     let summoned = !worked_on(tx, issue_id, agent_id)?;
+    let author: i64 = tx.query_row(
+        "SELECT author_id FROM comment WHERE id = ?1",
+        [comment_id],
+        |row| row.get(0),
+    )?;
+    let asker = if crate::workflow_engine::is_person(tx, author)? {
+        "A person"
+    } else {
+        "A workflow"
+    };
     let mut text = if summoned {
         format!(
-            "A person summoned your team to {project}-{number} \"{title}\" for advice. Your team \
+            "{asker} summoned your team to {project}-{number} \"{title}\" for advice. Your team \
              did not work on this card: say so. Only answer. Change no file, card or code: this \
              run cannot. What you say last is posted as your answer under the question."
         )

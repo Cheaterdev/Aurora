@@ -34,6 +34,7 @@ fn add_revision(tx: &Transaction<'_>, name: &str) -> Result<(), StoreError> {
             trigger_event_id: None,
             actor: None,
             context_name: None,
+            question: None,
             mark: engine::Mark {
                 workflow_id: 0,
                 version: 0,

@@ -203,7 +203,7 @@ by posting the page, and deleting does not ask.
 | `on` | Event kind, the same list as [automation triggers](automations.md) (`initiative.completed` has [its own rules](#completed-initiatives)), or `initiative.approved` or `idea.approved` ([Planning ideas](#planning-ideas)). A label being added is `issue.updated` with a condition. | required, but with `after` |
 | `after` | Key of the [action block](#blocks-after-blocks) this one follows, instead of `on`. | none |
 | `condition` | The [automation condition grammar](automations.md). | `{}` (always) |
-| `action` | `{"kind": "start_node"}`, `{"kind": "delegate"}`, `{"kind": "create_card", "title", "column_id", "description"?, "type_id"?, "in_initiative"?}`, `{"kind": "comment", "text"}`, `{"kind": "move", "column_id"}`, and in [action blocks](#action-blocks) only `{"kind": "assign", "assignee_id"}`, `{"kind": "add_label", "label_id"}`, `{"kind": "remove_label", "label_id"}`, `{"kind": "start_agent", "agent", "context"?, "message"?}`, `{"kind": "send_webhook", "webhook"}`, `{"kind": "run_test", "definition"}`, `{"kind": "require_tests", "definitions", "replace"?, "postpone_to"?, "area"?, "issue"?}` ([Requiring tests](#requiring-tests)). | required |
+| `action` | `{"kind": "start_node"}`, `{"kind": "delegate"}`, `{"kind": "create_card", "title", "column_id", "description"?, "type_id"?, "in_initiative"?}`, `{"kind": "comment", "text"}`, `{"kind": "move", "column_id"}`, and in [action blocks](#action-blocks) only `{"kind": "assign", "assignee_id"}`, `{"kind": "add_label", "label_id"}`, `{"kind": "remove_label", "label_id"}`, `{"kind": "start_agent", "agent", "context"?, "message"?}`, `{"kind": "ask_team", "agent", "question"}`, `{"kind": "send_webhook", "webhook"}`, `{"kind": "run_test", "definition"}`, `{"kind": "require_tests", "definitions", "replace"?, "postpone_to"?, "area"?, "issue"?}` ([Requiring tests](#requiring-tests)). | required |
 | `to` | Target node; required by `start_node` and `delegate`. | none |
 | `requires_confirmation` | A person must confirm before the link acts. | false |
 | `round_limit` | Rounds allowed through this link (1-1000). | none |
@@ -233,6 +233,7 @@ thing, and no node is needed for it.
 | `assign` | Assigns the card to `assignee_id`, a user; `null` (which must be written) unassigns. |
 | `add_label`, `remove_label` | Adds or removes `label_id`, keeping the other labels. |
 | `start_agent` | [Starts a run](#starting-an-agent) of `agent` on the card. |
+| `ask_team` | [Asks](#asking-a-team) the team of `agent` for advice on the card. |
 | `send_webhook` | [Sends](#sending-a-webhook) the card and the trigger to the webhook `webhook`. |
 | `run_test` | [Runs](#running-a-test) the test definition `definition` on the card's revision and goes on by how it ends. |
 | `require_tests` | [Says](#requiring-tests) which tests are due. It does not act by itself. |
@@ -282,6 +283,25 @@ written. What is only decided when a firing is due is not tried: pause, round
 limits, budgets, creation caps, the completion policy, the plan check, the limits
 of a [taken over rule](#blocks-that-took-over-a-rule) and whether a webhook is
 switched on. The agent steps of the workflow are not tried at all.
+
+### Asking a team
+
+```json
+{ "kind": "ask_team", "agent": "security", "question": "Is {issue} safe to release?" }
+```
+
+The block writes the question on the card and the team answers under it, with the
+limits of [a person's question](agents.md#asking-a-team-why): the run only reads,
+and a team that did not work on the card may only propose tasks. `{issue}` and
+the other names of a comment are replaced. Neither the question, the run nor the
+answer sets any link off.
+
+- `agent` is a team by name, registered for the project; `@card` is not taken.
+- The workflow needs a `budget`, and the run counts against it. Blocks applied
+  together start one run: one `ask_team` or one `start_agent`.
+- While the workflow is paused, a question that has to wait in the queue waits.
+- The workflow page shows such a block but cannot add one yet: write it through
+  the [API](api.md) or MCP.
 
 ### Starting an agent
 

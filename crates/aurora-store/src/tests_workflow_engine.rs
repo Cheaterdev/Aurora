@@ -13,6 +13,7 @@ use crate::workflows::{self, Draft};
 use crate::{Store, StoreError, runs};
 
 mod actions;
+mod ask_team;
 mod auto_pause;
 mod batch;
 mod blocks;
@@ -88,7 +89,11 @@ impl NodeStarter for Starter {
         now: i64,
         request: &StartNode<'_>,
     ) -> Result<runs::Created, StoreError> {
-        let created = runs::create_run(
+        let create = |tx: &Transaction<'_>, now, actor, new: runs::NewRun| match request.question {
+            Some(_) => runs::create_question_run(tx, now, actor, new, &crate::contexts::Pick::Auto),
+            None => runs::create_run(tx, now, actor, new),
+        };
+        let created = create(
             tx,
             now,
             request.actor,
@@ -106,7 +111,7 @@ impl NodeStarter for Starter {
                 failed: None,
                 worktree_root: None,
                 base_branch: None,
-                comment_id: None,
+                comment_id: request.question,
                 limits: None,
             },
         )?;

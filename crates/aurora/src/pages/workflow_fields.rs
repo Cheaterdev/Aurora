@@ -203,6 +203,10 @@ pub fn link_group(i: usize, link: &Value, def: &Value, choices: &Choices) -> Gro
         offered.retain(|(v, _)| {
             !matches!(v.as_str(), "require_tests" | "refuse_move") || !chained || kind == v
         });
+        // Written through the API or MCP only; kept as it is here.
+        if kind == "ask_team" {
+            offered.push((kind.to_string(), action_words(kind).to_string()));
+        }
         offered
     } else {
         words(
@@ -679,6 +683,7 @@ fn tidy(def: &mut Value, changed: &[String], choices: &Choices) {
                 "assign" => &["kind", "assignee_id"],
                 "add_label" | "remove_label" => &["kind", "label_id"],
                 "start_agent" => &["kind", "agent", "context", "message"],
+                "ask_team" => &["kind", "agent", "question"],
                 "send_webhook" => &["kind", "webhook"],
                 "run_test" => &["kind", "definition"],
                 "refuse_move" => &["kind", "message"],

@@ -81,6 +81,7 @@ pub fn action_words(kind: &str) -> &str {
         "add_label" => "add a label",
         "remove_label" => "remove a label",
         "start_agent" => "start an agent",
+        "ask_team" => "ask a team",
         "send_webhook" => "send a webhook",
         "run_test" => "run a test",
         "require_tests" => "require tests",
@@ -101,7 +102,7 @@ pub fn is_block(link: &Value) -> bool {
 
 pub fn action_icon(kind: &str) -> &'static str {
     match kind {
-        "start_agent" => listing::ICON_BOT,
+        "start_agent" | "ask_team" => listing::ICON_BOT,
         "create_card" => listing::ICON_PLUS,
         "comment" => listing::ICON_SEND,
         "move" => listing::ICON_FLOW,
@@ -119,6 +120,9 @@ fn block_words(link: &Value) -> String {
         "start_agent" if text(action, "agent") == CARD_TEAM => "start the card's team".to_string(),
         "start_agent" if !text(action, "agent").is_empty() => {
             format!("start {}", text(action, "agent"))
+        }
+        "ask_team" if !text(action, "agent").is_empty() => {
+            format!("ask {}", text(action, "agent"))
         }
         "send_webhook" if !text(action, "webhook").is_empty() => {
             format!("send to {}", text(action, "webhook"))

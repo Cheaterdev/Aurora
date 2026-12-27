@@ -290,6 +290,13 @@ pub enum LinkAction {
         /// What the person or agent refused is told.
         message: String,
     },
+    /// Blocks only: asks a team for advice on the card, as a person's mention
+    /// does. See [`crate::questions`].
+    AskTeam {
+        /// The team's agent, by name.
+        agent: String,
+        question: String,
+    },
     /// Blocks only: starts a run of an agent on the card, with no node.
     StartAgent {
         /// The agent's name, or [`CARD_TEAM`].
@@ -320,7 +327,9 @@ impl LinkAction {
             | LinkAction::SendWebhook { .. }
             | LinkAction::RunTest { .. }
             | LinkAction::RequireTests { .. }
-            | LinkAction::RefuseMove { .. } => None,
+            | LinkAction::RefuseMove { .. }
+            // Its comment sets no link off.
+            | LinkAction::AskTeam { .. } => None,
             LinkAction::CreateCard { .. } => Some("issue.created"),
             LinkAction::Comment { .. } => Some("comment.created"),
             LinkAction::Move { .. } => Some("issue.moved"),
@@ -1053,6 +1062,16 @@ pub fn validate(def: &Definition, world: &World) -> Vec<Problem> {
             }
             // Checked whole above.
             LinkAction::RequireTests { .. } | LinkAction::RefuseMove { .. } => {}
+            LinkAction::AskTeam { agent, question } => {
+                check_block_only(&mut p, &at, link);
+                p.text(format!("{at}.action.question"), question, 1, MAX_TEXT_CHARS);
+                if agent == CARD_TEAM {
+                    p.add(format!("{at}.action.agent"), "name the team to ask");
+                } else {
+                    check_start_agent(&mut p, &at, agent, None, "", world);
+                }
+                check_one_run(&mut p, &at, link, def, trigger);
+            }
             LinkAction::StartAgent {
                 agent,
                 context,
@@ -1060,25 +1079,7 @@ pub fn validate(def: &Definition, world: &World) -> Vec<Problem> {
             } => {
                 check_block_only(&mut p, &at, link);
                 check_start_agent(&mut p, &at, agent, context.as_deref(), message, world);
-                let head = head_of(def, link);
-                if trigger.starts_with("run.")
-                    && head
-                        .and_then(|h| h.round_limit)
-                        .or(def.round_limit)
-                        .is_none()
-                {
-                    p.add(
-                        format!("{at}.round_limit"),
-                        "a cycle without a round limit: this block starts a run whenever any run \
-                         ends",
-                    );
-                }
-                if starts_agent_before(def, link) {
-                    p.add(
-                        format!("{at}.action"),
-                        "a card has one active run: blocks applied together start one agent",
-                    );
-                }
+                check_one_run(&mut p, &at, link, def, trigger);
             }
         }
     }
@@ -1224,7 +1225,10 @@ fn starts_run(action: &LinkAction, world: &World) -> bool {
     let names: Vec<&str> = world.agents.keys().map(String::as_str).collect();
     let mentions = |text: &str| !crate::comments::mention_ranges(text, &names).is_empty();
     match action {
-        LinkAction::StartNode | LinkAction::Delegate | LinkAction::StartAgent { .. } => true,
+        LinkAction::StartNode
+        | LinkAction::Delegate
+        | LinkAction::StartAgent { .. }
+        | LinkAction::AskTeam { .. } => true,
         LinkAction::Assign {
             assignee_id: Some(id),
         } => world.agents.values().any(|a| a.user_id == *id),
@@ -1296,6 +1300,27 @@ fn check_start_agent(
     }
 }
 
+/// What holds for a block that starts a run of its own.
+fn check_one_run(p: &mut Problems, at: &str, link: &Link, def: &Definition, trigger: &str) {
+    if trigger.starts_with("run.")
+        && head_of(def, link)
+            .and_then(|h| h.round_limit)
+            .or(def.round_limit)
+            .is_none()
+    {
+        p.add(
+            format!("{at}.round_limit"),
+            "a cycle without a round limit: this block starts a run whenever any run ends",
+        );
+    }
+    if starts_agent_before(def, link) {
+        p.add(
+            format!("{at}.action"),
+            "a card has one active run: blocks applied together start one agent",
+        );
+    }
+}
+
 /// Whether a block applied together with `link`, earlier in the chain, starts
 /// an agent too.
 fn starts_agent_before(def: &Definition, link: &Link) -> bool {
@@ -1307,7 +1332,10 @@ fn starts_agent_before(def: &Definition, link: &Link) -> bool {
         let Some(before) = def.links.iter().find(|l| Some(&l.key) == at.after.as_ref()) else {
             return false;
         };
-        if matches!(before.action, LinkAction::StartAgent { .. }) {
+        if matches!(
+            before.action,
+            LinkAction::StartAgent { .. } | LinkAction::AskTeam { .. }
+        ) {
             return true;
         }
         at = before;

@@ -104,6 +104,9 @@ pub struct StartNode<'a> {
     /// To be written on the run with [`mark_run`] before its first message is
     /// rendered.
     pub mark: Mark<'a>,
+    /// The comment to answer: the run only advises (see [`crate::questions`]),
+    /// and is to be made with [`runs::create_question_run`].
+    pub question: Option<i64>,
 }
 
 /// Which workflow, node and link started a run.
@@ -244,7 +247,7 @@ fn causing_runs(conn: &Connection, event: &Event, issue_id: i64) -> Result<Vec<i
             "SELECT r.id, r.issue_id = ?3 FROM run r JOIN agent a ON a.id = r.agent_id
              WHERE r.workflow_id IS NOT NULL AND a.user_id = ?1 AND r.created <= ?2
                AND (r.finished IS NULL OR r.finished >= ?2)
-               AND r.workflow_link IS NOT ''
+               AND r.workflow_link IS NOT '' AND r.question_id IS NULL
              ORDER BY r.issue_id = ?3 DESC, r.id DESC LIMIT 20",
         )?;
         let active = stmt
@@ -267,7 +270,7 @@ fn causing_runs(conn: &Connection, event: &Event, issue_id: i64) -> Result<Vec<i
         .query_row(
             "SELECT r.id FROM run r
              WHERE r.workflow_id IS NOT NULL AND r.issue_id = ?1
-               AND r.workflow_link IS NOT '' AND NOT EXISTS (
+               AND r.workflow_link IS NOT '' AND r.question_id IS NULL AND NOT EXISTS (
                  SELECT 1 FROM event e JOIN user u ON u.id = e.actor_id
                  WHERE u.kind = 'human' AND e.entity_kind = 'issue' AND e.entity_id = ?1
                    AND e.id <= ?2 AND e.kind NOT LIKE 'gate.%'
@@ -1213,6 +1216,7 @@ fn comes_from(
             "SELECT r.workflow_node, a.user_id FROM run r
              JOIN agent a ON a.id = r.agent_id JOIN user u ON u.id = a.user_id
              WHERE r.workflow_id = ?1 AND r.issue_id = ?2 AND r.workflow_link IS NOT ''
+               AND r.question_id IS NULL
                AND (EXISTS (SELECT 1 FROM workflow_firing f WHERE f.run_id = r.id)
                     OR EXISTS (SELECT 1 FROM json_each(?3) n
                                WHERE json_extract(n.value, '$.key') = r.workflow_node
@@ -1277,7 +1281,8 @@ fn match_event(
     // A question only answers: neither its run nor its answer sets anything
     // off, and nor does a task an agent proposed.
     if (event.entity_kind == "run" && crate::questions::is_question(tx, event.entity_id)?)
-        || (event.kind == "comment.created" && event.payload["answer"].is_i64())
+        || (event.kind == "comment.created"
+            && (event.payload["answer"].is_i64() || event.payload["asks"].is_string()))
         || (event.kind == "issue.created" && !event.payload["proposal"].is_null())
     {
         return Ok(());
@@ -2622,6 +2627,7 @@ fn act(
             trigger_event_id: Some(due.event_id),
             actor: event.actor,
             context_name: context.as_deref(),
+            question: None,
             mark: Mark {
                 workflow_id: workflow.id,
                 version: due.version,
@@ -2808,6 +2814,7 @@ fn act_completed(
             trigger_event_id: Some(due.event_id),
             actor: event.actor,
             context_name: node.context.as_deref(),
+            question: None,
             mark: Mark {
                 workflow_id: workflow.id,
                 version: due.version,
@@ -2851,7 +2858,12 @@ fn act_block(
     // A rule may name two agents; it is then refused, not broken.
     let starts = body
         .segment()
-        .filter(|l| matches!(l.action, LinkAction::StartAgent { .. }))
+        .filter(|l| {
+            matches!(
+                l.action,
+                LinkAction::StartAgent { .. } | LinkAction::AskTeam { .. }
+            )
+        })
         .count();
     if workflow.unbudgeted() && starts > 1 {
         return refused("a card has one active run: blocks applied together start one agent");
@@ -2964,6 +2976,7 @@ fn act_block(
     let mut created = None;
     let mut cards = 0_i64;
     let mut start = None;
+    let mut ask = None;
     // Always the last of the blocks applied together: what follows it waits.
     let mut test = None;
     // The card the blocks act on: the event's, or the one made for it.
@@ -2981,6 +2994,10 @@ fn act_block(
         }
         if let LinkAction::RunTest { definition } = &link.action {
             test = Some(definition);
+            continue;
+        }
+        if let LinkAction::AskTeam { agent, question } = &link.action {
+            ask = Some((agent, question, on_card));
             continue;
         }
         let done = board_action(
@@ -3049,7 +3066,8 @@ fn act_block(
     }
     // Asked before the run of a `start_agent` block is made: from then on the
     // budget would count it twice.
-    let asked = runs_asked(tx, before)?.saturating_add(i64::from(starting.is_some()));
+    let asked =
+        runs_asked(tx, before)?.saturating_add(i64::from(starting.is_some() || ask.is_some()));
     // A new card's title can bring a mention in that was not there to see.
     if asked > 0 && unbounded {
         return refused("this would start a run, and the workflow has no budget");
@@ -3085,6 +3103,7 @@ fn act_block(
                     event.actor
                 },
                 context_name: context.as_deref(),
+                question: None,
                 mark: Mark {
                     workflow_id: workflow.id,
                     version: due.version,
@@ -3107,6 +3126,59 @@ fn act_block(
             // To a rule, the run another one started for the event is its own.
             return refused("this event already started a run of that agent");
         }
+    }
+    if let Some((agent, question, Some((_, number)))) = ask {
+        let found: Option<(i64, String)> = tx
+            .query_row(
+                "SELECT a.id, u.name FROM agent a JOIN user u ON u.id = a.user_id
+                 WHERE u.name = ?1 COLLATE NOCASE",
+                [agent],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((agent_id, team)) = found else {
+            return refused(&format!("unknown agent {agent:?}"));
+        };
+        let made_card = on_card.map(|(id, _)| id);
+        let question =
+            crate::automations::fill(tx, question, &workflow.definition.name, event, made_card)?;
+        let comment = comments::add_question(
+            tx,
+            now,
+            &actor,
+            &due.project,
+            number,
+            &format!("Asking the {team} team for advice: {question}"),
+            &team,
+        )?;
+        let validated = workflow_plan::validated(tx, workflow.id)?.map(|v| v.version);
+        let made = starter.start_node(
+            tx,
+            now,
+            &StartNode {
+                agent_id,
+                project: &due.project,
+                number,
+                trigger_event_id: Some(due.event_id),
+                actor: event.actor,
+                context_name: None,
+                question: Some(comment),
+                mark: Mark {
+                    workflow_id: workflow.id,
+                    version: due.version,
+                    node: None,
+                    link: &due.link_key,
+                    round: round_of(workflow.id, &body.origin),
+                    message: "",
+                    plan_version: validated.as_deref(),
+                    batch: None,
+                },
+            },
+        )?;
+        if made.duplicate {
+            return refused("this event already started a run of that agent");
+        }
+        run = Some(Box::new(made));
     }
     Ok(Ok(Done::Board {
         created_issue: created,
@@ -3158,7 +3230,7 @@ fn wakes_agent(
         }
     };
     match &link.action {
-        LinkAction::StartAgent { .. } => Ok(true),
+        LinkAction::StartAgent { .. } | LinkAction::AskTeam { .. } => Ok(true),
         LinkAction::Comment { text } => mentions_agent(conn, &filled(text)?),
         LinkAction::CreateCard { description, .. } => {
             mentions_agent(conn, &card_description(description, event))
@@ -3191,6 +3263,7 @@ fn right_needed(action: &LinkAction) -> Option<&'static str> {
         | LinkAction::RunTest { .. }
         | LinkAction::RequireTests { .. }
         | LinkAction::RefuseMove { .. }
+        | LinkAction::AskTeam { .. }
         | LinkAction::StartAgent { .. } => None,
     }
 }
@@ -3327,7 +3400,8 @@ fn board_action(
         | LinkAction::StartAgent { .. }
         | LinkAction::RunTest { .. }
         | LinkAction::RequireTests { .. }
-        | LinkAction::RefuseMove { .. } => {
+        | LinkAction::RefuseMove { .. }
+        | LinkAction::AskTeam { .. } => {
             return Ok(Err(No::Refused("not a board action".into())));
         }
         LinkAction::Delegate => {
@@ -3639,6 +3713,9 @@ fn describe(conn: &Connection, body: &Body) -> Result<String, StoreError> {
                 "start a run of the card's team".to_string()
             }
             LinkAction::StartAgent { agent, .. } => format!("start a run of agent {agent}"),
+            LinkAction::AskTeam { agent, question } => {
+                format!("ask the {agent} team for advice: {question}")
+            }
             LinkAction::RunTest { definition } => format!("run the test {definition}"),
             LinkAction::RequireTests { .. } => "require tests".to_string(),
             LinkAction::RefuseMove { .. } => "refuse a move".to_string(),

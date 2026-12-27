@@ -60,7 +60,8 @@ fn action_of(action: &LinkAction) -> Option<Action> {
         | LinkAction::SendWebhook { .. }
         | LinkAction::RunTest { .. }
         | LinkAction::RequireTests { .. }
-        | LinkAction::RefuseMove { .. } => {
+        | LinkAction::RefuseMove { .. }
+        | LinkAction::AskTeam { .. } => {
             return None;
         }
     })

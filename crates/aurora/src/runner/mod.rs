@@ -446,6 +446,10 @@ impl aurora_store::workflow_engine::NodeStarter for Runner {
         now: i64,
         request: &aurora_store::workflow_engine::StartNode<'_>,
     ) -> Result<Created, StoreError> {
+        let question = request.question;
+        let message = question
+            .map(|comment| aurora_store::questions::message(tx, comment, request.agent_id))
+            .transpose()?;
         self.create_marked(
             tx,
             now,
@@ -453,18 +457,23 @@ impl aurora_store::workflow_engine::NodeStarter for Runner {
                 agent_id: request.agent_id,
                 project: request.project.to_string(),
                 number: request.number,
-                reason: RunReason::Manual,
+                // As a person's mention: asked even where no work may start.
+                reason: if question.is_some() {
+                    RunReason::Mentioned
+                } else {
+                    RunReason::Manual
+                },
                 trigger_event_id: request.trigger_event_id,
-                comment_id: None,
+                comment_id: question,
                 actor: request.actor,
-                message: None,
+                message,
                 base_branch: None,
                 context_id: None,
                 context_name: request.context_name.map(str::to_string),
                 fresh: false,
             },
             Some(&request.mark),
-            false,
+            question.is_some(),
         )
     }
 }
