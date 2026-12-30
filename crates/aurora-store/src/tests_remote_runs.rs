@@ -1150,3 +1150,93 @@ async fn a_thread_of_a_gone_worker_is_replaced_and_its_run_does_not_wait() {
     );
     checks_green(&w.store).await;
 }
+
+#[tokio::test]
+async fn a_first_thread_takes_over_the_session_of_the_teams_last_run_on_the_card() {
+    let w = world().await;
+    let a = worker(&w.store, "pc-a").await;
+    let first = queue(&w, 1).await;
+    let second = queue(&w, 2).await;
+    let agent = w.agent;
+    let (earlier, later) = w
+        .store
+        .write(move |tx| {
+            // A run from when sessions were kept per project context.
+            let config = agents::agent_config(tx, agent)?;
+            let user = config.user_id;
+            tx.execute(
+                "INSERT INTO project_context (id, project_id, name, instructions)
+                 VALUES (1, 1, 'area', '')",
+                [],
+            )?;
+            tx.execute(
+                "INSERT INTO agent_context (id, agent_id, name, created_by, created, updated,
+                     instructions_by, project_owned, session_ref, worker_id)
+                 VALUES (900, ?1, 'area', ?2, 1, 1, ?2, 1, 'saved', ?3)",
+                [agent, user, a],
+            )?;
+            tx.execute(
+                "INSERT INTO project_context_session
+                     (session_id, context_id, agent_id, revision, generation, profile)
+                 VALUES (900, 1, ?1, 1, 0, ?2)",
+                rusqlite::params![agent, crate::project_contexts::launch_profile(&config)],
+            )?;
+            tx.execute(
+                "UPDATE run SET status = 'succeeded', finished = ?2, context_id = 900
+                 WHERE id = ?1",
+                [first, NOW],
+            )?;
+            // The next run of the team is on the same card.
+            tx.execute(
+                "UPDATE run SET issue_id = (SELECT issue_id FROM run WHERE id = ?1),
+                     worker_id = ?3 WHERE id = ?2",
+                [first, second, a],
+            )?;
+            crate::threads::attach(tx, NOW, second)?;
+            let thread = |id: i64| {
+                tx.query_row(
+                    "SELECT c.id, c.session_ref FROM run r
+                     JOIN agent_context c ON c.id = r.context_id WHERE r.id = ?1",
+                    [id],
+                    |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?)),
+                )
+            };
+            Ok((thread(first)?, thread(second)?))
+        })
+        .await
+        .unwrap();
+    assert_ne!(later.0, earlier.0);
+    assert_eq!(later.1.as_deref(), Some("saved"));
+}
+
+#[tokio::test]
+async fn a_queued_question_says_which_team_will_answer_and_that_it_waits_for_a_runner() {
+    let w = world().await;
+    let run = queue(&w, 1).await;
+    let comment = w
+        .store
+        .write(move |tx| {
+            let author = owner(tx).user_id;
+            tx.execute(
+                "INSERT INTO comment (issue_id, author_id, body, created)
+                 SELECT issue_id, ?2, 'why?', 1 FROM run WHERE id = ?1",
+                [run, author],
+            )?;
+            let comment = tx.last_insert_rowid();
+            tx.execute(
+                "UPDATE run SET question_id = ?2 WHERE id = ?1",
+                [run, comment],
+            )?;
+            Ok(comment)
+        })
+        .await
+        .unwrap();
+    let found = w
+        .store
+        .read(|c| crate::questions::on_card(c, NOW, "TRK", 1))
+        .await
+        .unwrap();
+    let pending = &found.pending[&comment][0];
+    assert_eq!((pending.run_id, pending.team.as_str()), (run, "remote"));
+    assert_eq!(pending.waiting.as_deref(), Some("no worker has claude"));
+}

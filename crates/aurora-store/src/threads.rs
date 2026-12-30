@@ -116,6 +116,7 @@ pub fn attach(tx: &Transaction<'_>, now: i64, run_id: i64) -> Result<(), StoreEr
         .optional()?;
     let same_engine = |t: &Thread| t.profile == profile && t.overrides == overrides;
     let here = |t: &Thread| t.session_ref.is_none() || t.worker_id == run.worker_id;
+    let latest_is_none = latest.is_none();
     let session_id = match latest {
         Some(thread) if same_engine(&thread) && here(&thread) => {
             tx.execute(
@@ -144,11 +145,25 @@ pub fn attach(tx: &Transaction<'_>, now: i64, run_id: i64) -> Result<(), StoreEr
                  VALUES (?5, ?1, char(1) || ?5, ?2, ?3, ?3, ?4, ?2, 1, ?2, 1)",
                 params![agent.id, agent.user_id, now, instructions, session],
             )?;
+            // Looked for before this thread exists, so it finds no session of its own.
+            let saved = match latest_is_none {
+                true => saved_session(tx, run_id, &run, &agent, &overrides)?,
+                false => None,
+            };
             tx.execute(
                 "INSERT INTO card_thread (session_id, issue_id, agent_id, profile, overrides, replaced)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![session, run.issue_id, run.agent_id, profile, overrides, replaced],
             )?;
+            if let Some(saved) = saved {
+                tx.execute(
+                    "UPDATE agent_context SET session_ref = ?2, worker_id = ?3 WHERE id = ?1",
+                    params![session, saved.session_ref, run.worker_id],
+                )?;
+                if saved.worked {
+                    note_work(tx, session)?;
+                }
+            }
             session
         }
     };
@@ -158,6 +173,62 @@ pub fn attach(tx: &Transaction<'_>, now: i64, run_id: i64) -> Result<(), StoreEr
     )?;
     choose_base(tx, session_id, run_id)?;
     Ok(())
+}
+
+/// A session from before the team had threads.
+struct Saved {
+    session_ref: String,
+    /// The run it is taken from was no review.
+    worked: bool,
+}
+
+/// The session of the team's last successful run on the card, when that run
+/// used a project context and this run can continue it: same engine, same
+/// machine, and no other thread has taken it.
+fn saved_session(
+    conn: &Connection,
+    run_id: i64,
+    run: &Run,
+    agent: &agents::Agent,
+    overrides: &str,
+) -> Result<Option<Saved>, StoreError> {
+    let found: Option<(i64, i64, Option<String>, Option<String>)> = conn
+        .query_row(
+            "SELECT id, context_id, context_model, context_effort FROM run
+             WHERE issue_id = ?1 AND agent_id = ?2 AND id <> ?3 AND status = 'succeeded'
+               AND chat_id IS NULL AND context_id IS NOT NULL
+             ORDER BY id DESC LIMIT 1",
+            [run.issue_id, run.agent_id, run_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()?;
+    let Some((earlier, context, model, effort)) = found else {
+        return Ok(None);
+    };
+    let session: Option<String> = conn
+        .query_row(
+            "SELECT c.session_ref FROM agent_context c
+             JOIN project_context_session s ON s.session_id = c.id AND s.agent_id = ?2
+             WHERE c.id = ?1 AND c.status = 'active' AND c.worker_id IS ?3
+               AND NOT EXISTS (SELECT 1 FROM card_thread t
+                               JOIN agent_context o ON o.id = t.session_id
+                               WHERE o.session_ref = c.session_ref AND t.agent_id = ?2)",
+            params![context, run.agent_id, run.worker_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
+    let Some(session_ref) = session else {
+        return Ok(None);
+    };
+    let theirs = json!([model, effort]).to_string();
+    if theirs != overrides || !project_contexts::launch_matches(conn, context, agent)? {
+        return Ok(None);
+    }
+    Ok(Some(Saved {
+        session_ref,
+        worked: !contexts::is_review(conn, earlier)?,
+    }))
 }
 
 /// Why a thread made on `worker_id` is not continued by this run.

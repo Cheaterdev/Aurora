@@ -11,6 +11,8 @@
 //! are made by Aurora from the answer, given to their team without starting
 //! it, and set nothing off either.
 
+use std::collections::HashMap;
+
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::StoreError;
@@ -19,7 +21,7 @@ use crate::issues::{self, NewIssue};
 use crate::outcome::MAX_QUESTION_CHARS;
 use crate::prompt;
 use crate::runs::{self, RunStatus};
-use crate::{agents, changes, comments, follow_up, idea_delivery, links, projects};
+use crate::{agents, changes, comments, follow_up, idea_delivery, links, projects, remote_runs};
 
 /// The most of the card's description and of one comment the message repeats.
 const MAX_QUOTED_CHARS: usize = 4 * MAX_QUESTION_CHARS;
@@ -28,6 +30,101 @@ const THREAD_COMMENTS: i64 = 20;
 const MAX_PROPOSALS: usize = 5;
 const MAX_LISTED_FILES: usize = 50;
 const PROPOSE: &str = "PROPOSE";
+/// How every answer is to be written: it becomes the comment as it is.
+const ANSWER_STYLE: &str = "Answer briefly and directly, with the answer only: no preamble, no \
+     retelling of the card or its comments, and nothing about what you changed or did not change. \
+     If you do not know or do not remember, say so in a sentence or two.";
+
+/// What the card page says about a team's answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnswerNote {
+    pub run_id: i64,
+    /// The team had done no work on the card when it was asked.
+    pub summoned: bool,
+    /// The run continued a saved session.
+    pub resumed: bool,
+}
+
+/// A run that is still to answer a question.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pending {
+    pub run_id: i64,
+    pub team: String,
+    /// Why no runner has started it, while it is queued.
+    pub waiting: Option<String>,
+}
+
+/// The questions and answers among a card's comments, by comment id.
+#[derive(Debug, Clone, Default)]
+pub struct CardQuestions {
+    pub answers: HashMap<i64, AnswerNote>,
+    pub pending: HashMap<i64, Vec<Pending>>,
+}
+
+pub fn on_card(
+    conn: &Connection,
+    now: i64,
+    project: &str,
+    number: i64,
+) -> Result<CardQuestions, StoreError> {
+    let mut found = CardQuestions::default();
+    let answers = conn
+        .prepare(
+            "SELECT c.id, r.id, r.context_resumed FROM comment c
+             JOIN issue i ON i.id = c.issue_id JOIN project p ON p.id = i.project_id
+             JOIN run r ON r.id = c.answer_run_id
+             WHERE p.key = ?1 AND i.number = ?2",
+        )?
+        .query_map(params![project, number], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?
+        .collect::<Result<Vec<(i64, i64, bool)>, _>>()?;
+    for (comment, run_id, resumed) in answers {
+        let note = AnswerNote {
+            run_id,
+            summoned: is_summons(conn, run_id)?,
+            resumed,
+        };
+        found.answers.insert(comment, note);
+    }
+    let pending = conn
+        .prepare(
+            "SELECT r.question_id, r.id, u.name, r.status, a.placement, r.not_before
+             FROM run r JOIN issue i ON i.id = r.issue_id JOIN project p ON p.id = i.project_id
+             JOIN agent a ON a.id = r.agent_id JOIN user u ON u.id = a.user_id
+             WHERE p.key = ?1 AND i.number = ?2 AND r.question_id IS NOT NULL
+               AND r.chat_id IS NULL AND r.status IN ('queued', 'starting', 'running')
+             ORDER BY r.id",
+        )?
+        .query_map(params![project, number], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+                row.get(5)?,
+            ))
+        })?
+        .collect::<Result<Vec<(i64, i64, String, RunStatus, String, Option<i64>)>, _>>()?;
+    for (comment, run_id, team, status, placement, not_before) in pending {
+        let waiting = if status != RunStatus::Queued {
+            None
+        } else if not_before.is_some_and(|until| until > now) {
+            Some("the model provider's usage limit has to reset".to_string())
+        } else if placement == agents::PLACEMENT_WORKER {
+            Some(remote_runs::wait_reason(conn, now, run_id)?)
+        } else {
+            Some("the team is busy or the limit of runs is reached".to_string())
+        };
+        found.pending.entry(comment).or_default().push(Pending {
+            run_id,
+            team,
+            waiting,
+        });
+    }
+    Ok(found)
+}
 
 pub fn is_question(conn: &Connection, run_id: i64) -> Result<bool, StoreError> {
     Ok(conn.query_row(
@@ -179,15 +276,14 @@ pub fn message(tx: &Transaction<'_>, comment_id: i64, agent_id: i64) -> Result<S
     let mut text = if summoned {
         format!(
             "{asker} summoned your team to {project}-{number} \"{title}\" for advice. Your team \
-             did not work on this card: say so. Only answer. Change no file, card or code: this \
-             run cannot. What you say last is posted as your answer under the question."
+             did not work on this card. Only answer. Change no file, card or code: this run \
+             cannot. What you say last is posted as your answer under the question. {ANSWER_STYLE}"
         )
     } else {
         format!(
             "You are asked a question about {project}-{number} \"{title}\". Only answer it. \
              Change no file, card or code: this run cannot. What you say last is posted as your \
-             answer under the question. Say what you know and why it was decided; say so when you \
-             did not do the work or do not remember."
+             answer under the question. {ANSWER_STYLE}"
         )
     };
     if let Some(description) = description.filter(|d| !d.trim().is_empty()) {
@@ -438,10 +534,9 @@ pub(crate) fn answer(
     said: Option<&str>,
     error: Option<&str>,
 ) -> Result<(), StoreError> {
-    let found: Option<(i64, i64, i64, bool, String, i64)> = tx
+    let found: Option<(i64, i64, i64, String, i64)> = tx
         .query_row(
-            "SELECT COALESCE(c.parent_id, c.id), r.issue_id, a.user_id, r.context_resumed, p.key,
-                    i.number
+            "SELECT COALESCE(c.parent_id, c.id), r.issue_id, a.user_id, p.key, i.number
              FROM run r JOIN comment c ON c.id = r.question_id
              JOIN issue i ON i.id = r.issue_id
              JOIN agent a ON a.id = r.agent_id JOIN project p ON p.id = r.project_id
@@ -454,12 +549,11 @@ pub(crate) fn answer(
                     row.get(2)?,
                     row.get(3)?,
                     row.get(4)?,
-                    row.get(5)?,
                 ))
             },
         )
         .optional()?;
-    let Some((parent, issue_id, user_id, resumed, project, number)) = found else {
+    let Some((parent, issue_id, user_id, project, number)) = found else {
         return Ok(());
     };
     if status == RunStatus::Canceled && !limit_hit {
@@ -472,6 +566,7 @@ pub(crate) fn answer(
     };
     let summoned = is_summons(tx, run_id)?;
     let said = said.map(str::trim).filter(|text| !text.is_empty());
+    let answered = status == RunStatus::Succeeded && said.is_some();
     let body = match said {
         Some(said) if status == RunStatus::Succeeded && summoned => {
             let asked = Asked {
@@ -481,15 +576,9 @@ pub(crate) fn answer(
                 actor,
             };
             let said = runs::redact_keys(&said.replace('\0', ""));
-            format!(
-                "(Summoned for advice: this team did not work on this card.)\n\n{}",
-                with_proposals(tx, now, &asked, &said)?
-            )
+            with_proposals(tx, now, &asked, &said)?
         }
-        Some(said) if status == RunStatus::Succeeded && resumed => said.to_string(),
-        Some(said) if status == RunStatus::Succeeded => {
-            format!("(Answered without this team's earlier session.)\n\n{said}")
-        }
+        Some(said) if status == RunStatus::Succeeded => said.to_string(),
         None if status == RunStatus::Succeeded => {
             format!("[Aurora] Run {run_id} ended without an answer.")
         }
@@ -503,6 +592,13 @@ pub(crate) fn answer(
         comments::MAX_BODY_CHARS,
     );
     let parent = Some(parent);
-    comments::add_answer(tx, now, &actor, &project, issue_id, parent, &body, run_id)?;
+    let comment = comments::add_answer(tx, now, &actor, &project, issue_id, parent, &body, run_id)?;
+    // What the comment is marked with is read from the run, not written into it.
+    if answered {
+        tx.execute(
+            "UPDATE comment SET answer_run_id = ?2 WHERE id = ?1",
+            [comment, run_id],
+        )?;
+    }
     Ok(())
 }

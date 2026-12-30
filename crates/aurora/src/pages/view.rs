@@ -23,6 +23,7 @@ use aurora_store::issues::{Issue, Priority};
 use aurora_store::links::{Blocker, IssueLinks, LinkedIssue};
 use aurora_store::outcome::RunOutcome;
 use aurora_store::projects::{Column, IssueType, Label, Project, ProjectOverview, StateType};
+use aurora_store::questions::{CardQuestions, Pending};
 use aurora_store::runs::{INSPECTED_CLEAN, Run, RunStatus, UsageTotals, WorktreeState};
 use aurora_store::search::{Hit, Kind, Segment};
 use aurora_store::teams::Team;
@@ -3317,7 +3318,40 @@ fn author_mark(teams: &Teams, author: &CommentAuthor) -> Markup {
     }
 }
 
-fn comment_item(comment: &Comment, viewer: &User, teams: &Teams) -> Markup {
+/// The mark beside an answer's author, leading to the run that wrote it.
+fn answer_badge(key: &str, run_id: i64, word: &str) -> Markup {
+    html! {
+        " " a.badge data-variant="outline" href={ "/p/" (key) "/runs/" (run_id) } { (word) }
+    }
+}
+
+/// How the answer to a question stands while its run has not ended.
+fn pending_answer(key: &str, pending: &Pending) -> Markup {
+    let run = format!("/p/{key}/runs/{}", pending.run_id);
+    html! {
+        @match &pending.waiting {
+            Some(why) => p.meta role="status" {
+                (pending.team) " will answer. Waiting for a runner: " (why) ". "
+                a href=(run) { "Run " (pending.run_id) }
+            },
+            None => p.meta role="status" {
+                (pending.team) " is answering\u{2026} " a href=(run) { "Watch" }
+            },
+        }
+    }
+}
+
+fn comment_item(
+    comment: &Comment,
+    viewer: &User,
+    teams: &Teams,
+    questions: &CardQuestions,
+) -> Markup {
+    let key = comment
+        .issue
+        .identifier
+        .rsplit_once('-')
+        .map_or("", |(key, _)| key);
     let may_change = comment.author.id == viewer.id || viewer.role == Role::Owner;
     let top_level = comment.parent.is_none();
     let deleted = comment.deleted.is_some();
@@ -3330,6 +3364,13 @@ fn comment_item(comment: &Comment, viewer: &User, teams: &Teams) -> Markup {
                     span.badge data-variant="outline" { (team_picker::sort_word(team)) }
                 } @else if comment.author.kind != "human" {
                     span.badge data-variant="outline" { "agent" }
+                }
+                @if let (Some(note), false) = (questions.answers.get(&comment.id), deleted) {
+                    @if note.summoned {
+                        (answer_badge(key, note.run_id, "Summoned for advice"))
+                    } @else if !note.resumed {
+                        (answer_badge(key, note.run_id, "Answered without this team\u{2019}s earlier session"))
+                    }
                 }
                 (when_tag(comment.created))
                 @if let (Some(edited), false) = (comment.edited, deleted) {
@@ -3366,10 +3407,15 @@ fn comment_item(comment: &Comment, viewer: &User, teams: &Teams) -> Markup {
                     (comment_form("edit-comment", "Edit your comment", &comment.body, None, Some(comment.id), "Save"))
                 }
             }
+            @for pending in questions.pending.get(&comment.id).into_iter().flatten() {
+                (pending_answer(key, pending))
+            }
             @if top_level {
                 @if !comment.replies.is_empty() {
                     ol.reply-list {
-                        @for reply in &comment.replies { (comment_item(reply, viewer, teams)) }
+                        @for reply in &comment.replies {
+                            (comment_item(reply, viewer, teams, questions))
+                        }
                     }
                 }
                 @if !deleted {
@@ -3380,7 +3426,12 @@ fn comment_item(comment: &Comment, viewer: &User, teams: &Teams) -> Markup {
     }
 }
 
-fn comments_list(comments: &[Comment], viewer: &User, teams: &Teams) -> Markup {
+fn comments_list(
+    comments: &[Comment],
+    viewer: &User,
+    teams: &Teams,
+    questions: &CardQuestions,
+) -> Markup {
     html! {
         section #comments.comments aria-labelledby="comments-heading"
             data-count=(comment_count(comments)) {
@@ -3390,7 +3441,9 @@ fn comments_list(comments: &[Comment], viewer: &User, teams: &Teams) -> Markup {
                 p.empty { "No comments yet." }
             } @else {
                 ol.comment-list {
-                    @for comment in comments { (comment_item(comment, viewer, teams)) }
+                    @for comment in comments {
+                        (comment_item(comment, viewer, teams, questions))
+                    }
                 }
             }
             (comment_form("add-comment", "Add a comment", "", None, None, "Comment"))
@@ -3423,7 +3476,7 @@ fn conversation(data: &IssueData, lookup: &Lookup<'_>) -> Markup {
                 (tab("activity", "Activity", shown_events(&data.activity).len(), false))
             }
             div role="tabpanel" #panel-comments aria-labelledby="tab-comments" tabindex="-1" {
-                (comments_list(&data.comments, &data.user, &data.teams))
+                (comments_list(&data.comments, &data.user, &data.teams, &data.questions))
             }
             div role="tabpanel" #panel-activity aria-labelledby="tab-activity" tabindex="-1" hidden {
                 (activity_list(&data.activity, lookup, &data.teams, data.detail.issue.assignee_id))
@@ -3433,7 +3486,7 @@ fn conversation(data: &IssueData, lookup: &Lookup<'_>) -> Markup {
 }
 
 pub fn comments_fragment(data: &CommentsData) -> Markup {
-    comments_list(&data.comments, &data.viewer, &data.teams)
+    comments_list(&data.comments, &data.viewer, &data.teams, &data.questions)
 }
 
 pub fn activity_fragment(data: &ActivityData) -> Markup {
@@ -5063,5 +5116,77 @@ fn fields(data: &IssueData, compact: bool) -> Markup {
                 "."
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod answer_tests {
+    use aurora_store::links::IssueRef;
+    use aurora_store::questions::AnswerNote;
+
+    use super::*;
+
+    fn comment(id: i64) -> Comment {
+        Comment {
+            id,
+            issue: IssueRef {
+                number: 1,
+                identifier: "AA-1".into(),
+            },
+            parent: None,
+            author: CommentAuthor {
+                id: 2,
+                name: "UI".into(),
+                kind: "agent".into(),
+            },
+            body: "No.".into(),
+            created: 0,
+            edited: None,
+            deleted: None,
+            mentions: Vec::new(),
+            notices: Vec::new(),
+            replies: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn answers_are_marked_beside_the_author_and_a_waiting_question_says_who_answers() {
+        let viewer = User {
+            id: 1,
+            name: "o".into(),
+            kind: "human".into(),
+            role: Role::Owner,
+            disabled: false,
+        };
+        let mut questions = CardQuestions::default();
+        for (id, summoned, resumed) in [(1, true, false), (2, false, false), (3, false, true)] {
+            let note = AnswerNote {
+                run_id: id + 10,
+                summoned,
+                resumed,
+            };
+            questions.answers.insert(id, note);
+        }
+        let pending = |run_id, waiting: Option<&str>| Pending {
+            run_id,
+            team: "Server".into(),
+            waiting: waiting.map(str::to_string),
+        };
+        questions.pending.insert(
+            4,
+            vec![pending(20, None), pending(21, Some("no worker has claude"))],
+        );
+        let comments: Vec<Comment> = (1..=4).map(comment).collect();
+        let page = comments_list(&comments, &viewer, &Teams::default(), &questions).into_string();
+        for wanted in [
+            r#"href="/p/AA/runs/11">Summoned for advice</a>"#,
+            "href=\"/p/AA/runs/12\">Answered without this team\u{2019}s earlier session</a>",
+            "Server is answering\u{2026}",
+            r#"href="/p/AA/runs/20">Watch</a>"#,
+            "Server will answer. Waiting for a runner: no worker has claude.",
+        ] {
+            assert!(page.contains(wanted), "{wanted} is missing: {page}");
+        }
+        assert!(!page.contains("/p/AA/runs/13"), "{page}");
     }
 }

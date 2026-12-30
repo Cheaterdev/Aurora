@@ -1660,10 +1660,14 @@ async fn a_workflow_summons_a_team_that_only_answers_and_proposes() {
 
     let answer: String = server.sql("SELECT body FROM comment WHERE parent_id IS NOT NULL");
     assert!(
-        answer.starts_with("(Summoned for advice: this team did not work on this card.)")
+        answer.starts_with("Looks sound.")
+            && !answer.contains("Summoned for advice")
             && answer.contains("Not proposed, checker has no right to create tasks: Cover it"),
         "{answer}"
     );
+    // The mark is read from the run the comment was written by.
+    let marked: i64 = server.sql("SELECT answer_run_id FROM comment WHERE parent_id IS NOT NULL");
+    assert_eq!(marked, server.sql::<i64>("SELECT MIN(id) FROM run"));
     assert_eq!(server.sql::<i64>("SELECT COUNT(*) FROM issue"), 4);
     let run = server.run(server.sql("SELECT MIN(id) FROM run")).await;
     let message = text(&run, "message");
@@ -1746,10 +1750,7 @@ async fn a_team_that_did_not_work_on_a_card_is_summoned_and_only_proposes() {
     tokio::time::sleep(Duration::from_millis(500)).await;
 
     let answer: String = server.sql("SELECT body FROM comment ORDER BY id LIMIT 1 OFFSET 1");
-    assert!(
-        answer.starts_with("(Summoned for advice: this team did not work on this card.)"),
-        "{answer}"
-    );
+    assert!(answer.starts_with("Looks sound."), "{answer}");
     let made: i64 = server.sql("SELECT MAX(number) FROM issue");
     assert!(
         answer.contains(&format!(

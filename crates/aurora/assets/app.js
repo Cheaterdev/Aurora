@@ -3838,6 +3838,8 @@
     }
     if (data.entity_kind === 'run') {
       refreshRuns();
+      // The comments say which team is still answering.
+      if (/^run\.(created|started|finished)$/.test(data.kind)) { scheduleCommentsRefresh(); }
     } else if (data.entity_kind === 'issue' && String(data.entity_id) === id) {
       refreshActivity();
       if (typeof data.kind === 'string' && data.kind.indexOf('comment.') === 0) { scheduleCommentsRefresh(); }

@@ -122,7 +122,7 @@ pub fn issue_window(
                     }
                     (part("comments", "Comments", &issue.identifier, html! {
                         (head_text("Comments", html! {}, html! {}))
-                        (comments_list(&data.comments, &data.user, &data.teams))
+                        (comments_list(&data.comments, &data.user, &data.teams, &data.questions))
                     }))
                     (part("activity", "Activity", &issue.identifier, html! {
                         (head_text("Activity", html! { "Everything that happened to this card." }, html! {}))

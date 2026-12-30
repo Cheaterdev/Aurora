@@ -1456,7 +1456,7 @@ pub fn plan_run(
 /// workflow step that calls itself a review or a validation (by its node's key
 /// or role, by the block's key when it has no node, or by how its message
 /// begins). The restart of a review is one too.
-fn is_review(conn: &Connection, run_id: i64) -> Result<bool, StoreError> {
+pub(crate) fn is_review(conn: &Connection, run_id: i64) -> Result<bool, StoreError> {
     let mut id = run_id;
     // A restart carries neither the trigger nor the workflow step over.
     while let Some(original) = conn

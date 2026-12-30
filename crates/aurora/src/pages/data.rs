@@ -15,6 +15,7 @@ use aurora_store::links::{self, Blocker};
 use aurora_store::plans;
 use aurora_store::projects::{self, Column, IssueType, Label, Project};
 use aurora_store::prompt::{self, PromptTemplate, TemplateSource, VariableInfo};
+use aurora_store::questions::{self, CardQuestions};
 use aurora_store::run_list;
 use aurora_store::runs::{self, Run, RunDetail, RunFilter, RunStatus, UsageTotals};
 use aurora_store::rusqlite::Connection;
@@ -83,6 +84,7 @@ pub struct IssueData {
     pub earlier_cycles: Vec<i64>,
     pub activity: Vec<Event>,
     pub comments: Vec<Comment>,
+    pub questions: CardQuestions,
     pub runs: Vec<Run>,
     pub usage: UsageTotals,
     pub areas: aurora_store::areas::IssueAreaCheck,
@@ -981,6 +983,7 @@ pub fn load_issue(
         initiatives: project_initiatives(conn, key)?,
         activity,
         comments: comments::list_comments(conn, key, number)?,
+        questions: questions::on_card(conn, now_millis(), key, number)?,
         runs: issue_runs(conn, key, number)?,
         usage: runs::issue_usage(conn, key, number)?,
         areas,
@@ -1083,6 +1086,7 @@ pub struct CommentsData {
     pub viewer: User,
     pub comments: Vec<Comment>,
     pub teams: Teams,
+    pub questions: CardQuestions,
 }
 
 pub fn load_comments(
@@ -1095,6 +1099,7 @@ pub fn load_comments(
         viewer: auth::get_user(conn, user_id)?,
         comments: comments::list_comments(conn, key, number)?,
         teams: Teams::load(conn, key)?,
+        questions: questions::on_card(conn, now_millis(), key, number)?,
     })
 }
 
