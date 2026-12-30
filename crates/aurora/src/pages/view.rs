@@ -921,7 +921,7 @@ fn unclosed(cycle: &Cycle) -> bool {
     cycle.state != CycleState::Closed
 }
 
-/// Labels, team, initiative and cycle. Ticks in one group widen the match,
+/// Labels, team and cycle. Ticks in one group widen the match,
 /// ticks in different groups narrow it; the script does the matching.
 fn filter_menu(data: &BoardData) -> Markup {
     let holding = data.issues.iter().filter_map(|i| i.assignee_id).collect();
@@ -962,16 +962,6 @@ fn filter_menu(data: &BoardData) -> Markup {
                         (check_item("team", "", menu_nobody("No team")))
                     }
                     hr role="separator";
-                    div role="group" aria-labelledby="filter-initiative" {
-                        div role="heading" #filter-initiative { "Initiative" }
-                        @for initiative in &data.initiatives {
-                            (check_item("initiative", &initiative.id.to_string(), html! {
-                                (shell::icon(ICON_FLAG)) (initiative.name)
-                            }))
-                        }
-                        (check_item("initiative", "", html! { (shell::icon(ICON_FLAG_OFF)) "No initiative" }))
-                    }
-                    hr role="separator";
                     @if data.cycles.iter().any(unclosed) {
                         div role="group" aria-labelledby="filter-cycle" {
                             div role="heading" #filter-cycle { "Cycle" }
@@ -998,7 +988,6 @@ pub(super) struct NewIssue<'a> {
     pub types: &'a [IssueType],
     pub labels: &'a [Label],
     pub teams: &'a Teams,
-    pub initiatives: &'a [Initiative],
     pub initiative: Option<i64>,
 }
 
@@ -1044,13 +1033,6 @@ pub(super) fn new_issue_dialog(data: &NewIssue<'_>) -> Markup {
             },
         ));
     }
-    let mut initiatives = vec![(String::new(), html! { (shell::icon(ICON_FLAG_OFF)) "None" })];
-    initiatives.extend(data.initiatives.iter().map(|i| {
-        (
-            i.id.to_string(),
-            html! { (shell::icon(ICON_FLAG)) (i.name) },
-        )
-    }));
     html! {
         dialog.dialog #new-issue aria-labelledby="new-issue-title" aria-describedby="new-issue-about" {
             form data-form="add-issue" {
@@ -1107,10 +1089,9 @@ pub(super) fn new_issue_dialog(data: &NewIssue<'_>) -> Markup {
                                 }
                             }
                         }
-                        div.field {
-                            label id="ni-initiative-label" { "Initiative" }
-                            (picker_at("ni-initiative", "initiative", &initiatives,
-                                &data.initiative.map(|id| id.to_string()).unwrap_or_default()))
+                        // The initiative's own page starts a card on it.
+                        @if let Some(id) = data.initiative {
+                            input type="hidden" name="initiative" value=(id);
                         }
                         div.field {
                             label for="ni-parent" { "Parent card" }
@@ -1372,7 +1353,6 @@ fn card(issue: &Issue, key: &str, data: &BoardData, lookup: &Lookup<'_>) -> Mark
             data-text=(format!("{} {}", issue.identifier, issue.title).to_lowercase())
             data-labels=(issue.labels.iter().map(i64::to_string).collect::<Vec<_>>().join(" "))
             data-team=(issue.assignee_id.map(|id| id.to_string()).unwrap_or_default())
-            data-initiative=(issue.initiative_id.map(|id| id.to_string()).unwrap_or_default())
             data-cycle=(issue.cycle_id.map(|id| id.to_string()).unwrap_or_default()) {
             a.card-link href={ "/p/" (key) "/" (issue.number) } draggable="false" {
                 span.ident { (issue.identifier) }
@@ -1400,12 +1380,6 @@ fn card(issue: &Issue, key: &str, data: &BoardData, lookup: &Lookup<'_>) -> Mark
                 @for id in &issue.labels {
                     @if let Some(label) = lookup.labels.get(id) {
                         span.chip.chip-label data-color=(label.color) { (label.name) }
-                    }
-                }
-                @if let Some(initiative) = issue.initiative_id {
-                    span.chip.chip-initiative {
-                        span.sr-only { "Initiative: " }
-                        (lookup.initiative(initiative))
                     }
                 }
                 @if let Some(cycle) = issue.cycle_id {
@@ -1442,7 +1416,7 @@ pub fn board_fragment(data: &BoardData) -> Markup {
         &data.types,
         &data.labels,
         &data.users,
-        &data.initiatives,
+        &[],
         &data.cycles,
     );
     let key = data.project.key.as_str();
@@ -1598,7 +1572,6 @@ fn board(data: &BoardData, settings: Option<Markup>) -> Markup {
                         types: &data.types,
                         labels: &data.labels,
                         teams: &data.teams,
-                        initiatives: &data.initiatives,
                         initiative: None,
                     }))
                 }
@@ -4668,7 +4641,6 @@ const ICON_RUN_OK: &str = "M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18z M8.5 12.5l2.5 2.
 const ICON_RUN_FAILED: &str = "M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18z M9 9l6 6 M15 9l-6 6";
 const ICON_RUN_STOPPED: &str = "M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18z M8 12h8";
 pub(super) const ICON_CHEVRON: &str = "M6 9l6 6 6-6";
-const ICON_FLAG_OFF: &str = "M6 21V4 M6 4h12l-3 4 3 4H6 M3 3l18 18";
 const ICON_TYPE: &str = "M5 5h14v14H5z";
 const ICON_FILTER: &str = "M4 5h16l-6 7.5V19l-4-2v-4.5z";
 const ICON_PIN: &str = "M9 4h6l-1 6 3 3H7l3-3z M12 13v7";
@@ -5062,20 +5034,6 @@ fn fields(data: &IssueData, compact: bool) -> Markup {
                     span.label { "Area rules" }
                     p { (area.name) }
                 }
-            }
-            div.field {
-                label for="f-initiative" { "Initiative" }
-                select.select #f-initiative data-field="initiative" {
-                    option value="" selected[issue.initiative_id.is_none()] { "None" }
-                    @for initiative in &data.initiatives {
-                        option value=(initiative.id)
-                            selected[Some(initiative.id) == issue.initiative_id] {
-                            (initiative.name)
-                            " (" (status_name(initiative.status)) ")"
-                        }
-                    }
-                }
-                p.field-msg role="alert" {}
             }
             (cycle_field(data))
             div.field {

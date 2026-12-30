@@ -1380,7 +1380,6 @@ pub(super) fn body(data: &InitiativeData) -> Markup {
                         types: &data.types,
                         labels: &data.labels,
                         teams: &data.teams,
-                        initiatives: &data.others,
                         initiative: Some(data.detail.view.initiative.id),
                     }))
                 }

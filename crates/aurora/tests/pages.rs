@@ -1502,7 +1502,6 @@ async fn a_card_created_from_the_board_can_be_shown_in_the_panel() {
         "type_id",
         "priority",
         "assignee_id",
-        "initiative",
         "parent",
     ] {
         assert!(
@@ -1510,14 +1509,10 @@ async fn a_card_created_from_the_board_can_be_shown_in_the_panel() {
             "the dialog lacks {name}"
         );
     }
-    // The filter matches on team and initiative, and labels once there are any.
-    for rule in ["team", "initiative"] {
-        assert!(
-            board.contains(&format!(r#"data-rule="{rule}""#)),
-            "the filter lacks {rule}"
-        );
-    }
-    assert!(board.contains("data-initiative=") && board.contains("data-team="));
+    assert!(!board.contains(r#"name="initiative""#));
+    // The filter matches on team, and labels once there are any.
+    assert!(board.contains(r#"data-rule="team""#) && board.contains("data-team="));
+    assert!(!board.contains(r#"data-rule="initiative""#));
 
     // What the dialog sends; the answer's number is what the panel opens.
     let (status, made) = server
@@ -2001,53 +1996,28 @@ async fn initiative_page_has_editable_fields_progress_and_its_issues() {
 }
 
 #[tokio::test]
-async fn issue_page_picks_the_initiative_and_the_board_and_activity_show_it() {
+async fn cards_no_longer_show_their_initiative_but_the_activity_still_names_it() {
     let server = Server::start().await;
     let cookie = server.owner_cookie().await;
     let numbers = seed(&server, &cookie).await;
     let id = initiative(&server, &cookie, json!({"name": "Launch <1>"})).await;
-    initiative(&server, &cookie, json!({"name": "Other one"})).await;
-
-    // Unassigned: the select offers none and both initiatives, none selected.
-    let resp = get(server.addr, "/p/WEB/1", Some(&cookie)).await;
-    let body = &resp.body;
-    assert!(body.contains(r#"id="f-initiative""#));
-    assert!(body.contains(r#"data-field="initiative""#));
-    assert!(
-        body.contains(r#"<option value="" selected>None</option>"#),
-        "{body}"
-    );
-    assert!(body.contains(&format!(
-        r#"<option value="{id}">Launch &lt;1&gt; (planned)</option>"#
-    )));
-    assert!(body.contains("Other one (planned)"));
 
     assign(&server, &cookie, numbers[0], id).await;
     let resp = get(server.addr, "/p/WEB/1", Some(&cookie)).await;
-    assert!(
-        resp.body.contains(&format!(
-            r#"<option value="{id}" selected>Launch &lt;1&gt; (planned)</option>"#
-        )),
-        "{}",
-        resp.body
-    );
-    assert!(resp.body.contains(r#"<option value="">None</option>"#));
-    // The activity names the initiative.
+    assert!(!resp.body.contains("f-initiative"), "{}", resp.body);
+    // The history stays.
     assert!(resp.body.contains("initiative: none"), "{}", resp.body);
     assert!(resp.body.contains("Launch &lt;1&gt;"));
     let frag = get(server.addr, "/p/WEB/1/activity", Some(&cookie)).await;
     assert!(frag.body.contains("initiative: none"));
 
-    // The board card carries a chip.
     let board = get(server.addr, "/p/WEB/board", Some(&cookie)).await;
-    assert!(board.body.contains("chip-initiative"), "{}", board.body);
-    assert!(board.body.contains("Launch &lt;1&gt;"));
-    assert_eq!(board.body.matches("chip-initiative").count(), 1);
+    assert!(!board.body.contains("chip-initiative"), "{}", board.body);
+    assert!(!board.body.contains("Launch &lt;1&gt;"));
 
-    // The script saves the field with PATCH and knows the initiative pages.
+    // The script still knows the initiative pages.
     let js = get(server.addr, "/assets/app.js", None).await.body;
     for needle in [
-        "field === 'initiative'",
         "'new-initiative'",
         "delete-initiative",
         "/initiatives",

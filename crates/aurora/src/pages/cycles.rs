@@ -6,7 +6,7 @@ use aurora_store::auth::{self, Principal, Role, User};
 use aurora_store::coordinator;
 use aurora_store::cycle_check;
 use aurora_store::cycles::{self, Cycle, CycleCard, CycleState};
-use aurora_store::initiatives::{Initiative, InitiativeStatus, Progress};
+use aurora_store::initiatives::{InitiativeStatus, Progress};
 use aurora_store::issues::Issue;
 use aurora_store::projects::{self, Column, IssueType, Label, Project, StateType};
 use aurora_store::rusqlite::Connection;
@@ -44,7 +44,6 @@ struct ListData {
     user: User,
     project: Project,
     entries: Vec<Entry>,
-    initiatives: Vec<Initiative>,
     last_event: i64,
 }
 
@@ -56,7 +55,6 @@ struct CycleData {
     other_open: Option<Cycle>,
     /// Agents may start only cards of the open cycle.
     required: bool,
-    initiatives: Vec<Initiative>,
     /// What the dialogs offer a person who may change the cycle.
     offers: Option<Offers>,
     /// What keeps cards of the open cycle from starting; empty otherwise.
@@ -119,7 +117,6 @@ fn load_list(conn: &Connection, principal: &Principal, key: &str) -> Result<List
             .into_iter()
             .map(|cycle| entry(conn, key, cycle))
             .collect::<Result<_, _>>()?,
-        initiatives: data::project_initiatives(conn, key)?,
         last_event,
     })
 }
@@ -171,7 +168,6 @@ fn load_cycle(
             .into_iter()
             .find(|open| open.id != id),
         required: cycles::required(conn, project.id)?,
-        initiatives: data::project_initiatives(conn, key)?,
         project,
         entry,
         offers,
@@ -261,10 +257,9 @@ fn state_button(cycle: &Cycle, to: CycleState, variant: &str, size: Option<&str>
     }
 }
 
-fn fields(id: &str, cycle: Option<&Cycle>, initiatives: &[Initiative]) -> Markup {
+fn fields(id: &str, cycle: Option<&Cycle>) -> Markup {
     let field = |name: &str| format!("{id}-{name}");
     let optional = html! { span.meta { "(optional)" } };
-    let chosen = cycle.and_then(|c| c.initiative_id);
     html! {
         section {
             div.field {
@@ -285,19 +280,6 @@ fn fields(id: &str, cycle: Option<&Cycle>, initiatives: &[Initiative]) -> Markup
                 textarea.textarea id=(field("criteria")) name="criteria" rows="4"
                     placeholder="- One thing that must be true\n- Another one" {
                     @if let Some(c) = cycle { "\n" (c.criteria) }
-                }
-            }
-            @if !initiatives.is_empty() {
-                div.field {
-                    label for=(field("initiative")) { "Initiative " (optional) }
-                    select.select id=(field("initiative")) name="initiative_id" {
-                        option value="" { "None" }
-                        @for initiative in initiatives {
-                            option value=(initiative.id) selected[Some(initiative.id) == chosen] {
-                                (initiative.name)
-                            }
-                        }
-                    }
                 }
             }
             p.field-msg role="alert" {}
@@ -363,14 +345,14 @@ fn new_button() -> Markup {
     open_dialog(NEW, "primary", Some(listing::ICON_PLUS), "New cycle")
 }
 
-fn new_dialog(initiatives: &[Initiative]) -> Markup {
+fn new_dialog() -> Markup {
     listing::dialog(
         NEW,
         false,
         html! {
             form data-form="new-cycle" {
                 (listing::dialog_parts(NEW, "New cycle", "A set of cards with one goal", html! {
-                    (fields(NEW, None, initiatives))
+                    (fields(NEW, None))
                     footer {
                         (listing::cancel())
                         button.btn data-variant="primary" type="submit" { "Create cycle" }
@@ -513,7 +495,7 @@ fn list(data: &ListData) -> Markup {
                             }
                         }
                     }
-                    @if owner { (new_dialog(&data.initiatives)) }
+                    @if owner { (new_dialog()) }
                     (how_dialog())
                 }
             }
@@ -867,11 +849,6 @@ fn cards_card(data: &CycleData, progress: &Progress) -> Markup {
 
 fn details_card(data: &CycleData) -> Markup {
     let cycle = &data.entry.cycle;
-    let key = data.project.key.as_str();
-    let initiative = data
-        .initiatives
-        .iter()
-        .find(|i| Some(i.id) == cycle.initiative_id);
     card(
         "cycle-details-h",
         "Details",
@@ -884,15 +861,6 @@ fn details_card(data: &CycleData) -> Markup {
                     div {
                         dt { "State" }
                         dd.cycle-state { (cycle_icon(cycle.state)) (state_word(cycle.state)) }
-                    }
-                    div {
-                        dt { "Initiative" }
-                        dd {
-                            @match initiative {
-                                Some(i) => a href={ "/p/" (key) "/initiatives/" (i.id) } { (i.name) },
-                                None => "None",
-                            }
-                        }
                     }
                     @if data.required && cycle.state != CycleState::Closed {
                         div {
@@ -917,7 +885,7 @@ fn edit_dialog(data: &CycleData) -> Markup {
         html! {
             form data-form="cycle-edit" {
                 (listing::dialog_parts(EDIT, "Edit cycle", "What it is for and how you know it is done", html! {
-                    (fields(EDIT, Some(&data.entry.cycle), &data.initiatives))
+                    (fields(EDIT, Some(&data.entry.cycle)))
                     footer { (listing::cancel()) button.btn type="submit" { "Save" } }
                 }))
             }
@@ -1025,8 +993,7 @@ fn one(data: &CycleData) -> Markup {
                                 types: &offers.types,
                                 labels: &offers.labels,
                                 teams: &offers.teams,
-                                initiatives: &data.initiatives,
-                                initiative: cycle.initiative_id,
+                                initiative: None,
                             }))
                         }
                         @if !other_cards(cycle, offers).is_empty() { (add_cards_dialog(cycle, offers)) }

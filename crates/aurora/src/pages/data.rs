@@ -44,7 +44,6 @@ pub struct BoardData {
     pub types: Vec<IssueType>,
     pub labels: Vec<Label>,
     pub users: Vec<User>,
-    pub initiatives: Vec<Initiative>,
     pub cycles: Vec<Cycle>,
     /// Open blockers of the blocked issues, by issue id.
     pub blockers: HashMap<i64, Vec<Blocker>>,
@@ -602,7 +601,6 @@ pub fn load_board(conn: &Connection, user_id: i64, key: &str) -> Result<BoardDat
         types: projects::list_issue_types(conn, key)?,
         labels: projects::list_labels(conn, key)?,
         users: auth::list_users(conn)?,
-        initiatives: project_initiatives(conn, key)?,
         cycles: cycles::list_cycles(conn, key, None)?,
         blockers: links::open_blockers(conn, key)?,
         limit_stops: aurora_store::workflow_engine::marked_cards(conn, key)?,

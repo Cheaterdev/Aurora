@@ -864,7 +864,7 @@
     ticked.forEach(function (item) {
       (rules[item.dataset.rule] = rules[item.dataset.rule] || []).push(item.dataset.value);
     });
-    var field = { label: 'labels', team: 'team', initiative: 'initiative', cycle: 'cycle' };
+    var field = { label: 'labels', team: 'team', cycle: 'cycle' };
     $$('.card', board).forEach(function (card) {
       var shown = !words || (card.dataset.text || '').indexOf(words) !== -1;
       Object.keys(rules).forEach(function (rule) {
@@ -2544,8 +2544,6 @@
       var payload = { name: form.elements.name.value.trim() };
       if (form.elements.objective.value.trim()) { payload.objective = form.elements.objective.value; }
       if (form.elements.criteria.value.trim()) { payload.criteria = form.elements.criteria.value; }
-      var initiative = form.elements.initiative_id;
-      if (initiative && initiative.value) { payload.initiative_id = Number(initiative.value); }
       return api('POST', cyclesApi(), payload).then(function (made) {
         location.href = '/p/' + encodeURIComponent(project) + '/cycles/' + made.id;
       });
@@ -2556,8 +2554,6 @@
         objective: form.elements.objective.value,
         criteria: form.elements.criteria.value
       };
-      var initiative = form.elements.initiative_id;
-      if (initiative) { payload.initiative_id = nullableNumber(initiative.value); }
       return api('PATCH', cyclesApi() + '/' + $('#cycle-content').dataset.cycleId, payload).then(showInitiative);
     },
     'cycle-add-cards': function (form) {
@@ -2781,7 +2777,7 @@
       payload.type_id = Number(value);
     } else if (field === 'priority') {
       payload.priority = value === '' ? null : value;
-    } else if (field === 'assignee_id' || field === 'parent' || field === 'initiative') {
+    } else if (field === 'assignee_id' || field === 'parent') {
       payload[field] = nullableNumber(value);
     } else if (field === 'labels') {
       payload.labels = JSON.parse(currentValue(holder));
