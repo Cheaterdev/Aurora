@@ -565,6 +565,8 @@ starts no run. Makes a task for them
 which blocks this one; with `team` it is assigned to that team, and `context_id`
 picks among the areas it owns. Asking again the same with the same title returns
 the open one (`created: false`). See `POST .../follow-ups` in [api.md](api.md).
+An agent team needs the right to create cards, as for `create_issue`: see
+[planning in a chat](api.md#planning-in-a-chat).
 
 ```json
 {"name": "create_follow_up", "arguments": {"issue": "DEMO-12", "context_id": 3, "title": "Add the due date column", "description": "The export needs it.", "done_when": "The date is stored and listed."}}

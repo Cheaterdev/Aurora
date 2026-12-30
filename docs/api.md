@@ -3762,7 +3762,8 @@ request id.
 
 A chat is between one person and one team, belonging to a card and separate
 from its comments. Aurora keeps the messages. Each message of the person starts a
-run that only reads and answers (a read-only key and no working copy); it is not
+run that only reads and answers (a read-only key and no working copy), except
+that a team with `creates_tasks` [plans](#planning-in-a-chat); it is not
 the card's active run and is not held by blockers, cycles or the idea state. A
 run whose saved session has seen the chat is sent what is new, any other run the
 whole conversation. An answer may end with a line starting `COMMENT:`; what
@@ -3772,11 +3773,31 @@ chat it is can read or write it.
 A chat with its messages is `{id, project, number, agent_id, team, person_id,
 created, messages: [{id, from_team, body, comment_id, created}], turn, rules}`.
 `turn` is `null` or `{run_id, status, error}`: the run for the newest message.
+`plans` says whether the team may add subtasks from this chat.
+
+### Planning in a chat
+
+An agent team creates or proposes cards only with the right `creates_tasks`
+(`PATCH /agents/{id}`, owner only). No team has it but the built-in planner.
+Without it, REST, MCP, `create_follow_up`, a triage split and a `PROPOSE` line
+in advice are refused (`403`, or a line saying so in the posted advice). A
+workflow's own create action, and a node run limited to rights the owner gave
+it (`create_cards`, `triage`), do not need it.
+
+The run of a chat with a team that has the right may call `create_issue`,
+`update_issue`, `link_issues` and `unlink_issues` over MCP, although its key
+only reads: cards under the chat's card, at any depth, and nothing else. A new
+subtask needs a `parent` there, takes no column or initiative, and starts
+nothing. An update changes title, description, type, parent, priority and labels.
+A link has both ends under the card.
 
 ### `POST /api/v1/projects/{key}/issues/{number}/chats`
 
 A person only (`403` for an agent's key). Body `{"agent": id}`. `201` with the
-person's chat with that team on the card, made when there is none. `422` when
+person's chat with that team on the card, made when there is none. `{"agent": 0}`
+is the planner: a team with `creates_tasks` working in the project, else the
+built-in `planner`, made or added to the project then (`422` when it is switched
+off). `422` when
 the team is off or does not work in the project. A new chat writes one
 `chat.started` event. Takes a request id.
 

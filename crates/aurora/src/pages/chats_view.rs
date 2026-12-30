@@ -2,6 +2,7 @@
 //! starts one, and one chat (see `aurora_store::card_chats`).
 
 use aurora_store::agents::Agent;
+use aurora_store::card_chats::planning::NEW_PLANNER;
 use aurora_store::card_chats::{Chat, ChatDetail, Message};
 use aurora_store::runs::RunStatus;
 use maud::{Markup, html};
@@ -14,6 +15,9 @@ use crate::markdown;
 pub struct CardChats {
     pub chats: Vec<Chat>,
     pub teams: Vec<Agent>,
+    /// The team planning starts with, on a card that is still an idea; see
+    /// [`aurora_store::card_chats::planning::planner`].
+    pub planner: Option<i64>,
 }
 
 const DIALOG: &str = "card-chat-new";
@@ -43,7 +47,10 @@ pub(super) fn nav(card: &CardChats, shown: &str) -> Markup {
 /// The way into the planning of a card that is still an idea.
 pub(super) fn plan_button(card: &CardChats) -> Markup {
     html! {
-        @if let Some(chat) = card.chats.last() {
+        // Planning goes on with a team that can add the subtasks.
+        @if let Some(chat) = card.chats.iter().rev().find(|chat| {
+            card.teams.iter().any(|team| team.id == chat.agent_id && team.creates_tasks)
+        }) {
             button.btn data-variant="primary" data-size="sm" type="button"
                 data-show=(section_name(chat)) { "Continue planning" }
         } @else {
@@ -61,7 +68,7 @@ pub(super) fn new_dialog(card: &CardChats) -> Markup {
                     h2 #card-chat-new-h { "Ask a team" }
                     p { "It answers in a chat on this card." }
                 }
-                @if card.teams.is_empty() {
+                @if card.teams.is_empty() && card.planner != Some(NEW_PLANNER) {
                     section {
                         p { "No agent team works in this project yet." }
                     }
@@ -76,8 +83,13 @@ pub(super) fn new_dialog(card: &CardChats) -> Markup {
                         section {
                             label.label for="card-chat-team" { "Team" }
                             select.select #card-chat-team name="agent" {
+                                @if card.planner == Some(NEW_PLANNER) {
+                                    option value=(NEW_PLANNER) { "planner" }
+                                }
                                 @for team in &card.teams {
-                                    option value=(team.id) { (team.name) }
+                                    option value=(team.id) selected[card.planner == Some(team.id)] {
+                                        (team.name)
+                                    }
                                 }
                             }
                             p.field-msg role="alert" {}
@@ -180,7 +192,12 @@ pub fn part(detail: &ChatDetail) -> Markup {
                 details {
                     summary { "What " (team) " is told first" }
                     @if detail.rules.is_empty() {
-                        p { "The card, this chat, and that it only answers. " (team) " has no chat rules of its own yet; the owner adds them under Settings \u{203a} Teams." }
+                        p {
+                            "The card, this chat, and that "
+                            @if detail.plans { "it may add subtasks under this card. " }
+                            @else { "it only answers. " }
+                            (team) " has no chat rules of its own yet; the owner adds them under Settings \u{203a} Teams."
+                        }
                     } @else {
                         p.chat-said { (detail.rules) }
                     }
@@ -229,6 +246,7 @@ mod tests {
                 error: None,
             }),
             rules: String::new(),
+            plans: false,
         }
     }
 

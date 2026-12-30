@@ -181,6 +181,14 @@ impl Server {
             )
             .await;
         let key = made["key"].as_str().unwrap().to_string();
+        // So that what these tests make with its key is not refused for that.
+        let id = made["agent"]["id"].as_i64().unwrap();
+        self.owner(
+            "PATCH",
+            &format!("/agents/{id}"),
+            Some(json!({"creates_tasks": true})),
+        )
+        .await;
         (made["agent"].clone(), key)
     }
 }

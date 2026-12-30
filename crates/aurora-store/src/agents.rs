@@ -138,6 +138,9 @@ pub struct Agent {
     /// Whether a run of this agent that ends at the provider's usage limit is
     /// restarted by itself when the limit resets (see [`crate::run_restart`]).
     pub auto_restart: bool,
+    /// The right to create and propose cards. A team without it only gives its
+    /// opinion.
+    pub creates_tasks: bool,
     pub created: i64,
     pub updated: i64,
     /// `None` unless the reader is the owner; then flattened into the object.
@@ -211,6 +214,8 @@ pub struct AgentPatch {
     #[serde(default, deserialize_with = "present")]
     pub tool: Option<Option<String>>,
     pub auto_restart: Option<bool>,
+    /// The right to create and propose cards.
+    pub creates_tasks: Option<bool>,
     pub projects: Option<Vec<String>>,
 }
 
@@ -428,6 +433,7 @@ fn agent_row(row: &Row<'_>) -> rusqlite::Result<Agent> {
         placement: row.get(23)?,
         tool: row.get(24)?,
         auto_restart: row.get(25)?,
+        creates_tasks: false,
         created: row.get(14)?,
         updated: row.get(15)?,
         private: Some(AgentPrivate {
@@ -451,6 +457,12 @@ fn project_keys(conn: &Connection, agent_id: i64) -> Result<Vec<String>, StoreEr
 
 fn with_projects(conn: &Connection, mut agent: Agent) -> Result<Agent, StoreError> {
     agent.projects = project_keys(conn, agent.id)?;
+    // Read apart from the rest: upgrades and their tests read agents on a
+    // schema that does not have the column yet.
+    agent.creates_tasks =
+        conn.query_row("SELECT * FROM agent WHERE id = ?1", [agent.id], |row| {
+            Ok(row.get("creates_tasks").unwrap_or(false))
+        })?;
     Ok(agent)
 }
 
@@ -522,6 +534,15 @@ pub(crate) fn is_registered(conn: &Connection, user_id: i64) -> Result<bool, Sto
 pub(crate) fn is_coordinator(conn: &Connection, user_id: i64) -> Result<bool, StoreError> {
     Ok(conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM agent WHERE user_id = ?1 AND role = 'coordinator')",
+        [user_id],
+        |row| row.get(0),
+    )?)
+}
+
+/// Whether the user is an agent team without the right to create cards.
+pub(crate) fn may_not_create_tasks(conn: &Connection, user_id: i64) -> Result<bool, StoreError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM agent WHERE user_id = ?1 AND creates_tasks = 0)",
         [user_id],
         |row| row.get(0),
     )?)
@@ -920,6 +941,17 @@ pub fn update_agent(
             );
         }
     }
+    if let Some(value) = patch.creates_tasks {
+        next.creates_tasks = value;
+        if value != current.creates_tasks {
+            from_to(
+                &mut changes,
+                "creates_tasks",
+                json!(current.creates_tasks),
+                json!(value),
+            );
+        }
+    }
     check_placement(&next.placement, next.tool.as_deref())?;
     let new_projects = match &patch.projects {
         Some(keys) => Some(resolve_projects(tx, keys)?),
@@ -976,6 +1008,12 @@ pub fn update_agent(
             next.auto_restart
         ],
     )?;
+    if next.creates_tasks != current.creates_tasks {
+        tx.execute(
+            "UPDATE agent SET creates_tasks = ?1 WHERE id = ?2",
+            params![next.creates_tasks, id],
+        )?;
+    }
     if let Some(list) = &new_projects {
         tx.execute("DELETE FROM agent_project WHERE agent_id = ?1", [id])?;
         for (project_id, _) in list {

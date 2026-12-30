@@ -236,13 +236,31 @@ pub(crate) fn statement(
     if others.is_empty() {
         return Ok(None);
     }
+    let assignee: Option<i64> = conn.query_row(
+        "SELECT assignee_id FROM issue WHERE project_id = ?1 AND number = ?2",
+        [project_id, number],
+        |row| row.get(0),
+    )?;
+    let barred = match assignee {
+        Some(team) => crate::agents::may_not_create_tasks(conn, team)?,
+        None => false,
+    };
+    let how = if barred {
+        format!(
+            "If {task} needs a change that belongs to one of them, say in a comment what is \
+             needed and why, and finish what you can without it. Your team creates no tasks."
+        )
+    } else {
+        format!(
+            "If {task} needs a change that belongs to one of them, ask for it: call \
+             `create_follow_up` with issue {task}, that context_id, a title, what is needed and \
+             why as description, and done_when saying how to tell it is done. It makes the task \
+             there, {task} waits on it, and a person decides when it starts. Say so in a comment \
+             and finish what you can without it."
+        )
+    };
     Ok(Some(format!(
-        "## Work in other contexts\nThe other contexts of this project:\n{}\n\
-         If {task} needs a change that belongs to one of them, ask for it: call \
-         `create_follow_up` with issue {task}, that context_id, a title, what is needed and \
-         why as description, and done_when saying how to tell it is done. It makes the task \
-         there, {task} waits on it, and a person decides when it starts. Say so in a comment \
-         and finish what you can without it.",
+        "## Work in other contexts\nThe other contexts of this project:\n{}\n{how}",
         others.join("\n")
     )))
 }

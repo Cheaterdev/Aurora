@@ -3,7 +3,9 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
+use aurora_store::agents::NewAgent;
 use aurora_store::auth::Principal;
+use aurora_store::card_chats::planning;
 use aurora_store::runs::Created;
 use aurora_store::{Store, card_chats, now_millis};
 use axum::extract::{Path, State};
@@ -13,6 +15,7 @@ use axum::{Extension, Json};
 use serde::Deserialize;
 
 use crate::Runner;
+use crate::claude_args::{self, Settings};
 use crate::idem;
 use crate::routes::{ApiError, ApiJson, ApiResult};
 
@@ -40,8 +43,23 @@ pub(crate) async fn open(
     Path((key, number)): Path<(String, i64)>,
     ApiJson(body): ApiJson<OpenBody>,
 ) -> ApiResult<Response> {
+    let defaults = if body.agent == planning::NEW_PLANNER {
+        let args = claude_args::build(&Settings::for_new_agent(), None)
+            .map_err(|why| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, why))?;
+        Some(NewAgent {
+            command: "claude".into(),
+            args,
+            ..NewAgent::default()
+        })
+    } else {
+        None
+    };
     idem::json(&store, StatusCode::CREATED, move |tx| {
-        card_chats::open(tx, now_millis(), &principal, &key, number, body.agent)
+        let now = now_millis();
+        match defaults {
+            Some(defaults) => planning::open_planner(tx, now, &principal, &key, number, defaults),
+            None => card_chats::open(tx, now, &principal, &key, number, body.agent),
+        }
     })
     .await
 }

@@ -633,10 +633,17 @@ async fn a_run_asks_another_context_for_work_once_and_its_task_waits_on_it() {
         json!([call, call, bare]).to_string(),
     )
     .unwrap();
-    let (_, user, _) = server
+    let (agent, user, _) = server
         .agent(
             &fake_agent(),
             &["--calls", &folder.path().display().to_string()],
+        )
+        .await;
+    server
+        .owner(
+            "PATCH",
+            &format!("/agents/{agent}"),
+            Some(json!({"creates_tasks": true})),
         )
         .await;
     server

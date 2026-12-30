@@ -1,7 +1,8 @@
 //! A **question**: a person mentions a team on a card, or replies to what it
 //! wrote there, or a workflow's `ask_team` block asks one. A team that worked on the card answers from its thread on it. A
 //! team that did not is **summoned**: it starts from its base, is told it did
-//! not do the work, and may propose tasks for its area.
+//! not do the work, and gives its opinion. Only a team with the right to create
+//! cards may also propose tasks.
 //!
 //! The run that answers only answers. It has a read-only key and no working
 //! copy, is not the card's active run, is held by nothing that holds work, sets
@@ -223,25 +224,27 @@ pub fn message(tx: &Transaction<'_>, comment_id: i64, agent_id: i64) -> Result<S
     if summoned {
         text.push_str("\n\n");
         text.push_str(&change_block(tx, &project, number)?);
-        text.push_str(&format!(
-            "\n\n## Proposing work\nWork for your area is not done here. To propose a task, write \
-             a line of its own: `{PROPOSE}: title | what is needed and why | how to tell it is \
-             done`. All three are needed. Aurora makes each one a task of your team in the \
-             backlog which waits for this card and starts when a person says so, at most \
-             {MAX_PROPOSALS}."
-        ));
         let user: i64 = tx.query_row(
             "SELECT user_id FROM agent WHERE id = ?1",
             [agent_id],
             |row| row.get(0),
         )?;
-        if agents::is_coordinator(tx, user)? {
+        if !agents::may_not_create_tasks(tx, user)? {
             text.push_str(&format!(
-                "\nAs the coordinator, read the results of all teams on the card (list_comments) \
-                 and propose the follow-ups. Name the team of each and what it came from: \
-                 `{PROPOSE} for <team>: title | what, why, and which result it came from | how \
-                 to tell it is done`."
+                "\n\n## Proposing work\nWork for your area is not done here. To propose a task, \
+                 write a line of its own: `{PROPOSE}: title | what is needed and why | how to \
+                 tell it is done`. All three are needed. Aurora makes each one a task of your \
+                 team in the backlog which waits for this card and starts when a person says so, \
+                 at most {MAX_PROPOSALS}."
             ));
+            if agents::is_coordinator(tx, user)? {
+                text.push_str(&format!(
+                    "\nAs the coordinator, read the results of all teams on the card \
+                     (list_comments) and propose the follow-ups. Name the team of each and what \
+                     it came from: `{PROPOSE} for <team>: title | what, why, and which result it \
+                     came from | how to tell it is done`."
+                ));
+            }
         }
     }
     Ok(text)
@@ -323,6 +326,11 @@ fn propose(
         |row| row.get(0),
     )?;
     let named = team.unwrap_or(&own);
+    if agents::may_not_create_tasks(tx, actor.user_id)? {
+        return Ok(format!(
+            "Not proposed, {own} has no right to create tasks: {title}. {details}"
+        ));
+    }
     let from = format!("Proposed from {project}-{number} ");
     let open: Option<i64> = tx
         .query_row(

@@ -7,6 +7,13 @@
 //!
 //! An answer may end with a line starting `COMMENT:`; what follows is posted to
 //! the card's comments by Aurora, as the team's.
+//!
+//! A team with the right to create cards also **plans** in its chats: its run
+//! may create, edit and link subtasks under the chat's card, and nothing else.
+//! The key stays read-only; the MCP tools that plan check [`Planning`] in the
+//! transaction of their change.
+
+pub mod planning;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::Serialize;
@@ -63,6 +70,8 @@ pub struct ChatDetail {
     pub turn: Option<Turn>,
     /// The team's chat rules as they are now.
     pub rules: String,
+    /// The team may add subtasks under the card from this chat.
+    pub plans: bool,
 }
 
 const CHAT: &str = "SELECT ch.id, p.key, i.number, ch.agent_id, u.name, ch.person_id, ch.created
@@ -149,6 +158,7 @@ pub fn detail(conn: &Connection, person: i64, id: i64) -> Result<ChatDetail, Sto
         messages: messages(conn, id)?,
         turn: turn(conn, id)?,
         rules: rules(conn, chat.agent_id)?,
+        plans: agents::agent_config(conn, chat.agent_id)?.creates_tasks,
         chat,
     })
 }
@@ -391,13 +401,24 @@ pub fn run_message(conn: &Connection, run_id: i64, resumed: bool) -> Result<Stri
             new.join("\n\n")
         ));
     }
+    let may = if agents::agent_config(conn, agent_id)?.creates_tasks {
+        format!(
+            "Change no file and no code. You plan under this card: with the Aurora tools \
+             `create_issue` (with `parent` {project}-{number} or a card under it), `update_issue`, \
+             `link_issues` and `unlink_issues` you may create, edit and link its subtasks, and \
+             nothing outside it. A new subtask starts nothing."
+        )
+    } else {
+        "This run only reads: change no file, card or code, and create no task. Give your \
+         team's opinion."
+            .to_string()
+    };
     let mut text = format!(
         "A person is talking with your team in a chat about {project}-{number} \"{title}\". \
-         Answer their newest message; what you say last is shown to them in the chat. This run \
-         only reads: change no file, card or code.\n\nWhen something is settled, or you have an \
-         opinion the card should keep, end your answer with a line starting `{COMMENT_MARK}` \
-         followed by what the card's comments should say. Aurora posts it there as yours. Leave \
-         it out while you are still asking."
+         Answer their newest message; what you say last is shown to them in the chat. {may}\n\n\
+         When something is settled, or you have an opinion the card should keep, end your answer \
+         with a line starting `{COMMENT_MARK}` followed by what the card's comments should say. \
+         Aurora posts it there as yours. Leave it out while you are still asking."
     );
     let rules = rules(conn, agent_id)?;
     if !rules.is_empty() {

@@ -15,6 +15,7 @@ use std::sync::OnceLock;
 use aurora_store::agents;
 use aurora_store::auth::{self, Principal, Role};
 use aurora_store::automations::{self, NewRule, RulePatch};
+use aurora_store::card_chats::planning;
 use aurora_store::comments::{self, NewComment};
 use aurora_store::contexts::{self, ContextPatch, NewContext};
 use aurora_store::cycle_check;
@@ -2902,6 +2903,43 @@ fn guard(access: &Access, arguments: &Value) -> Result<(), String> {
     Ok(())
 }
 
+const PLANNING_TOOLS: [&str; 4] = [
+    "create_issue",
+    "update_issue",
+    "link_issues",
+    "unlink_issues",
+];
+
+async fn plan_tool(
+    store: &Store,
+    p: Principal,
+    plan: Option<i64>,
+    name: &str,
+    args: Args,
+    key: Option<RequestKey>,
+) -> Outcome {
+    match name {
+        "create_issue" => create_issue(store, p, args, key, plan).await,
+        "update_issue" => update_issue(store, p, args, key, plan).await,
+        "link_issues" => link_issues(store, p, args, key, plan).await,
+        "unlink_issues" => unlink_issues(store, p, args, key, plan).await,
+        _ => Err(format!("tool {name} is not implemented")),
+    }
+}
+
+/// What the planning chat of `run` may change, read in the transaction of the
+/// change. `None` for a call that is not limited to a chat's card.
+fn planning_in(
+    tx: &Transaction<'_>,
+    run: Option<i64>,
+) -> Result<Option<planning::Planning>, StoreError> {
+    run.map(|run| {
+        planning::of_run(tx, run)?
+            .ok_or_else(|| Rejection::Forbidden("this run no longer plans in a chat".into()).into())
+    })
+    .transpose()
+}
+
 /// Runs a tool. `None` means there is no such tool (a protocol error).
 pub async fn call(
     store: &Store,
@@ -2913,10 +2951,23 @@ pub async fn call(
     mut arguments: Value,
 ) -> Option<Value> {
     let spec = specs().iter().find(|s| s.name == name)?;
+    // The run of a planning chat, the one case in which a read-only key changes
+    // something: the planning tools, inside its card.
+    let mut planning = None;
     if !spec.read_only && !principal.scope.allows_writes() {
-        return Some(error_result(&format!(
-            "this key is read-only, so {name} is not available; use a key with write scope"
-        )));
+        if PLANNING_TOOLS.contains(&name)
+            && let Some(run) = attach::current_run_id()
+        {
+            match store.read(move |c| planning::of_run(c, run)).await {
+                Ok(found) => planning = found.map(|_| run),
+                Err(err) => return Some(error_result(&describe(err))),
+            }
+        }
+        if planning.is_none() {
+            return Some(error_result(&format!(
+                "this key is read-only, so {name} is not available; use a key with write scope"
+            )));
+        }
     }
     if let Err(message) = guard(access, &arguments) {
         return Some(error_result(&message));
@@ -2937,6 +2988,9 @@ pub async fn call(
                 || name.ends_with("webhook_deliveries") =>
         {
             run_webhook(store, policy, *principal, name, args, key).await
+        }
+        Ok(args) if planning.is_some() => {
+            plan_tool(store, *principal, planning, name, args, key).await
         }
         Ok(args) => run(store, checks, *principal, access, name, args, key).await,
         Err(message) => Err(message),
@@ -2996,9 +3050,9 @@ async fn run(
         "get_project" => get_project(store, args).await,
         "list_issues" => list_issues(store, args).await,
         "get_issue" => get_issue(store, args).await,
-        "create_issue" => create_issue(store, p, args, key).await,
+        "create_issue" => create_issue(store, p, args, key, None).await,
         "create_follow_up" => create_follow_up(store, p, args, key).await,
-        "update_issue" => update_issue(store, p, args, key).await,
+        "update_issue" => update_issue(store, p, args, key, None).await,
         "move_issue" => move_issue(store, checks, p, args, key).await,
         "triage_issue" => triage_issue(store, p, args, key).await,
         "review_removal" => review_removal(store, p, args, key).await,
@@ -3015,8 +3069,8 @@ async fn run(
         "get_validation_policy" => get_validation_policy(store, args).await,
         "edit_comment" => edit_comment(store, p, args, key).await,
         "delete_comment" => delete_comment(store, p, args, key).await,
-        "link_issues" => link_issues(store, p, args, key).await,
-        "unlink_issues" => unlink_issues(store, p, args, key).await,
+        "link_issues" => link_issues(store, p, args, key, None).await,
+        "unlink_issues" => unlink_issues(store, p, args, key, None).await,
         "get_issue_areas" => get_issue_areas(store, args).await,
         "get_change" => get_change(store, args).await,
         "integrate_change" => integrate_change(store, p, args, key).await,
@@ -3777,6 +3831,7 @@ async fn create_issue(
     p: Principal,
     mut args: Args,
     request: Option<RequestKey>,
+    plan: Option<i64>,
 ) -> Outcome {
     let key = args.req_str("project")?;
     let title = args.req_str("title")?;
@@ -3826,7 +3881,10 @@ async fn create_issue(
             priority,
             labels,
         };
-        let detail = issues::create_issue(tx, now_millis(), &p, &key, new)?;
+        let detail = match planning_in(tx, plan)? {
+            Some(plan) => plan.create(tx, now_millis(), &key, new)?,
+            None => issues::create_issue(tx, now_millis(), &p, &key, new)?,
+        };
         Ok(issue_made("Created", &detail))
     })
     .await
@@ -3916,6 +3974,7 @@ async fn update_issue(
     p: Principal,
     mut args: Args,
     request: Option<RequestKey>,
+    plan: Option<i64>,
 ) -> Outcome {
     let target = take_issue(&mut args)?;
     let (key, number) = (target.key, target.number);
@@ -3983,6 +4042,19 @@ async fn update_issue(
             initiative,
             priority,
             labels,
+        };
+        let p = match planning_in(tx, plan)? {
+            Some(plan) => {
+                if !marks.is_empty() {
+                    return Err(Rejection::Forbidden(
+                        "a planning chat sets no readiness marks".into(),
+                    )
+                    .into());
+                }
+                plan.check_update(tx, &key, number, &patch)?;
+                plan.actor()
+            }
+            None => p,
         };
         let mut detail = issues::update_issue(tx, now_millis(), &p, &key, number, patch)?;
         if !marks.is_empty() {
@@ -4333,6 +4405,7 @@ async fn link_issues(
     p: Principal,
     mut args: Args,
     request: Option<RequestKey>,
+    plan: Option<i64>,
 ) -> Outcome {
     let target = take_issue(&mut args)?;
     let (key, number) = (target.key, target.number);
@@ -4353,6 +4426,13 @@ async fn link_issues(
     };
     write_tool(store, request, move |tx| {
         let now = now_millis();
+        let p = match planning_in(tx, plan)? {
+            Some(plan) => {
+                plan.check_link(tx, &key, number, to)?;
+                plan.actor()
+            }
+            None => p,
+        };
         let link = if blocked_by {
             links::add_blocker(tx, now, &p, &key, number, to)?
         } else {
@@ -5118,11 +5198,19 @@ async fn unlink_issues(
     p: Principal,
     mut args: Args,
     request: Option<RequestKey>,
+    plan: Option<i64>,
 ) -> Outcome {
     let key = take_project_or_issue(&mut args)?;
     let id = args.req_i64("link_id")?;
     args.finish()?;
     write_tool(store, request, move |tx| {
+        let p = match planning_in(tx, plan)? {
+            Some(plan) => {
+                plan.check_unlink(tx, &key, id)?;
+                plan.actor()
+            }
+            None => p,
+        };
         links::remove_link(tx, now_millis(), &p, &key, id)?;
         Ok(made(format!("Removed link {id}"), json!({ "removed": id })))
     })

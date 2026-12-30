@@ -80,7 +80,8 @@ async fn a_block_asks_a_team_that_only_answers_and_proposes() {
     assert_eq!(number(&store, RUNS).await, 1);
     assert_eq!(number(&store, FIRINGS).await, 1);
     assert_eq!(number(&store, "SELECT COUNT(*) FROM comment").await, 2);
-    assert_eq!(number(&store, "SELECT COUNT(*) FROM issue").await, 2);
+    // The helper team may not create cards: its proposal stays words.
+    assert_eq!(number(&store, "SELECT COUNT(*) FROM issue").await, 1);
     assert_eq!(
         number(
             &store,

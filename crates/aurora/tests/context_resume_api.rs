@@ -1661,9 +1661,10 @@ async fn a_workflow_summons_a_team_that_only_answers_and_proposes() {
     let answer: String = server.sql("SELECT body FROM comment WHERE parent_id IS NOT NULL");
     assert!(
         answer.starts_with("(Summoned for advice: this team did not work on this card.)")
-            && answer.contains("Proposed task AA-"),
+            && answer.contains("Not proposed, checker has no right to create tasks: Cover it"),
         "{answer}"
     );
+    assert_eq!(server.sql::<i64>("SELECT COUNT(*) FROM issue"), 4);
     let run = server.run(server.sql("SELECT MIN(id) FROM run")).await;
     let message = text(&run, "message");
     assert!(
@@ -1685,7 +1686,14 @@ async fn a_team_that_did_not_work_on_a_card_is_summoned_and_only_proposes() {
     let said = "Looks sound.\n- PROPOSE: Add a dark theme | The card ships light only. | \
                 Done when: the pages follow the system theme.\n- PROPOSE: Tidy up | It is messy.";
     let said = json!({"type": "result", "subtype": "success", "result": said}).to_string();
-    server.agent("checker", &["--say", &said], json!({})).await;
+    let (checker, _) = server.agent("checker", &["--say", &said], json!({})).await;
+    server
+        .owner(
+            "PATCH",
+            &format!("/agents/{checker}"),
+            Some(json!({"creates_tasks": true})),
+        )
+        .await;
     server
         .owner(
             "POST",
@@ -1904,5 +1912,107 @@ async fn a_chat_on_an_idea_card_goes_on_later_and_posts_to_the_comments() {
         .to_string();
     assert!(comments.contains("Blue was picked."), "{comments}");
     assert!(!comments.contains("Which colour?"), "{comments}");
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn only_the_planner_adds_tasks_from_its_chat_and_only_under_its_card() {
+    let mut server = Server::boot().await;
+    let calls = tempfile::tempdir().unwrap();
+    let new = |title: &str, parent: Option<i64>| {
+        let mut arguments = json!({"project": "AA", "title": title});
+        if let Some(parent) = parent {
+            arguments["parent"] = json!(parent);
+        }
+        json!({"tool": "create_issue", "arguments": arguments})
+    };
+    let rename = |number: i64| {
+        json!({"tool": "update_issue",
+               "arguments": {"issue": format!("AA-{number}"), "title": "renamed"}})
+    };
+    let link = |from: i64, to: i64| {
+        json!({"tool": "link_issues",
+               "arguments": {"issue": format!("AA-{from}"), "to": to, "kind": "blocks"}})
+    };
+    let asked = json!([
+        new("First part", Some(1)),
+        new("Second part", Some(1)),
+        new("Beside the card", None),
+        new("Under another card", Some(2)),
+        rename(1),
+        rename(2),
+        rename(5),
+        link(5, 2),
+        link(5, 6),
+        {"tool": "add_comment", "arguments": {"issue": "AA-1", "body": "by tool"}},
+    ]);
+    std::fs::write(calls.path().join("AA-1.json"), asked.to_string()).unwrap();
+    let folder = calls.path().display().to_string();
+    let column = server
+        .owner(
+            "POST",
+            "/projects/AA/columns",
+            Some(json!({"name": "Idea", "state_type": "idea"})),
+        )
+        .await;
+    server
+        .owner(
+            "POST",
+            "/projects/AA/issues/1/move",
+            Some(json!({"column_id": id_of(&column)})),
+        )
+        .await;
+
+    // A team without the right: nothing is made or changed.
+    let (ui, _) = server.agent("ui", &["--calls", &folder], json!({})).await;
+    let chats = "/projects/AA/issues/1/chats";
+    let ask = async |agent: i64| {
+        let chat = server
+            .owner("POST", chats, Some(json!({"agent": agent})))
+            .await;
+        let say = format!("/chats/{}/messages", id_of(&chat));
+        let sent = server
+            .owner("POST", &say, Some(json!({"body": "plan it"})))
+            .await;
+        let run = sent["turn"]["run_id"].as_i64().unwrap();
+        server.wait_status(run, "succeeded").await
+    };
+    let cards = "SELECT COUNT(*) FROM issue";
+    ask(ui).await;
+    assert_eq!(server.sql::<i64>(cards), 4);
+
+    // The first planning chat makes the planner.
+    let chat = server.owner("POST", chats, Some(json!({"agent": 0}))).await;
+    let planner = chat["agent_id"].as_i64().unwrap();
+    assert_eq!(chat["team"], "planner", "{chat}");
+    let again = server.owner("POST", chats, Some(json!({"agent": 0}))).await;
+    assert_eq!(id_of(&again), id_of(&chat));
+    // It runs the stand-in instead of the real program.
+    server
+        .owner(
+            "PATCH",
+            &format!("/agents/{planner}"),
+            Some(json!({"command": fake_agent().display().to_string(),
+                        "args": ["--session-store", server.sessions(), "--calls", folder]})),
+        )
+        .await;
+    let run = ask(planner).await;
+    assert!(text(&run, "message").contains("create_issue"), "{run}");
+    assert_eq!(
+        server.sql::<i64>("SELECT COUNT(*) FROM issue WHERE parent_id IS NOT NULL"),
+        2
+    );
+    assert_eq!(server.sql::<i64>(cards), 6);
+    assert_eq!(
+        server.sql::<String>("SELECT group_concat(number) FROM issue WHERE title = 'renamed'"),
+        "5"
+    );
+    assert_eq!(server.sql::<i64>("SELECT COUNT(*) FROM issue_link"), 1);
+    assert_eq!(server.sql::<i64>("SELECT COUNT(*) FROM comment"), 0);
+    // Planning starts nothing.
+    assert_eq!(
+        server.sql::<i64>("SELECT COUNT(*) FROM run WHERE chat_id IS NULL"),
+        0
+    );
     server.shutdown().await;
 }

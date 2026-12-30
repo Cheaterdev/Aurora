@@ -2779,7 +2779,7 @@ fn act_completed(
         |r| r.get(0),
     )?;
     let with_name = |text: &str| text.replace("{{initiative.name}}", &name);
-    let made = issues::create_issue(
+    let made = issues::create_for_workflow(
         tx,
         now,
         &actor,
@@ -3347,7 +3347,7 @@ fn board_action(
         };
         let initiative =
             (*in_initiative && event.entity_kind == "initiative").then_some(event.entity_id);
-        let made = issues::create_issue(
+        let made = issues::create_for_workflow(
             tx,
             now,
             actor,

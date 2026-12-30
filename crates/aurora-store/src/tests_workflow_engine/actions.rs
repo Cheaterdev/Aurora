@@ -433,6 +433,7 @@ async fn watch_as_the_runner(store: &Store) {
 async fn agent_makes_a_card(store: &Store, at: i64) {
     store
         .write(move |tx| {
+            tx.execute("UPDATE agent SET creates_tasks = 1 WHERE user_id = 3", [])?;
             let agent = Principal {
                 user_id: 3,
                 role: Role::Agent,

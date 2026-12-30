@@ -262,7 +262,9 @@ wrote in the thread, if that team worked on the card or was asked before.
 
 A team that worked on the card answers from its thread on it. A team that did
 not is **summoned**: it starts from its base, reads the card, the handoffs and
-the change, and its answer says it did not do the work. It may propose tasks
+the change, and its answer says it did not do the work. It gives its opinion.
+Only a team with the right to create cards (`creates_tasks`, see
+[api.md](api.md#planning-in-a-chat)) may also propose tasks
 with lines of the form `PROPOSE: title | what and why | how to tell it is done`
 (a coordinator: `PROPOSE for <team>: ...`). All three parts are needed; a line
 without them, or naming a team that cannot take a card, makes no task and the
@@ -731,9 +733,16 @@ this on.
 
 A person can talk with a team from a card's window: **Ask a team**, or **Start
 planning** on a card that is still an idea. The chat is separate from the
-comments and is kept, so it can be closed and continued later. The team only
-reads and answers. What it decides or thinks, it posts to the card's comments.
-Each message is a run of the team, so it counts toward its limits and costs.
+comments and is kept, so it can be closed and continued later. A team only
+reads and answers, and what it decides or thinks it posts to the card's
+comments. Each message is a run of the team, so it counts toward its limits and
+costs.
+
+**The planner** also adds the card's subtasks from its chat, and can change and
+link them, but nothing outside the card. Under an idea card nothing starts.
+Aurora makes the team `planner` at the first **Start planning**. It is the only
+team that creates cards until the owner gives another the right
+([api.md](api.md#planning-in-a-chat)).
 
 The owner can give a team **chat rules** (Settings › Teams, the team, Chats):
 text added to the first message of every chat with it, for example what to ask

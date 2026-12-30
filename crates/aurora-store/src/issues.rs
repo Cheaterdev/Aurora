@@ -688,8 +688,20 @@ pub fn create_issue(
     create(tx, now, actor, project_key, new, Origin::Direct)
 }
 
-/// A card of an accepted plan. It has its team from the start and waits:
-/// being given it here starts no run.
+/// The card a workflow's own action makes in the name of its node's team. The
+/// owner set the workflow up, so the team needs no right to create cards.
+pub(crate) fn create_for_workflow(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project_key: &str,
+    new: NewIssue,
+) -> Result<IssueDetail, StoreError> {
+    create(tx, now, actor, project_key, new, Origin::Workflow)
+}
+
+/// A card of an accepted plan, or one planned in a chat. It has its team from
+/// the start and waits: being given it here starts no run.
 pub(crate) fn create_planned(
     tx: &Transaction<'_>,
     now: i64,
@@ -704,6 +716,7 @@ enum Origin {
     Direct,
     Proposed(Option<i64>),
     Planned,
+    Workflow,
 }
 
 /// A task an agent proposed, `run_id` being the question whose answer did. A
@@ -728,6 +741,20 @@ fn create(
     new: NewIssue,
     origin: Origin,
 ) -> Result<IssueDetail, StoreError> {
+    // A workflow's action and a limited node run act on rights the owner gave
+    // that node (`create_cards`, `triage`), not on the team's own.
+    if !matches!(origin, Origin::Workflow)
+        && !crate::projects::is_under_limits()
+        && actor.role == Role::Agent
+        && crate::agents::may_not_create_tasks(tx, actor.user_id)?
+    {
+        return Err(Rejection::Forbidden(
+            "this team has no right to create or propose cards; say what is needed in a comment \
+             instead"
+                .into(),
+        )
+        .into());
+    }
     let title = clean_title(&new.title)?;
     let description = new.description.unwrap_or_default();
     check_description(&description)?;
@@ -875,7 +902,7 @@ fn create(
     }
     if let Some(map) = payload.as_object_mut() {
         match origin {
-            Origin::Direct => {}
+            Origin::Direct | Origin::Workflow => {}
             Origin::Proposed(run_id) => {
                 map.insert(
                     "proposal".into(),

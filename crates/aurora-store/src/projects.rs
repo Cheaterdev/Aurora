@@ -442,6 +442,11 @@ impl Drop for UnderLimits {
     }
 }
 
+/// Whether this write job is a call of a limited run.
+pub(crate) fn is_under_limits() -> bool {
+    UNDER.with_borrow(Option::is_some)
+}
+
 /// Whether an event describes history brought in by an import. Consumers that
 /// act on changes (the runner, automations, webhooks) pass over such events.
 pub(crate) fn is_imported(payload: &Value) -> bool {
