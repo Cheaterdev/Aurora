@@ -4,7 +4,6 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::automations::Limits;
-use crate::initiatives::{self, InitiativeStatus, NewInitiative};
 use crate::workflows::Edit;
 
 /// Lets the engine read past what exists, turns off the workflow of [`world`]
@@ -149,73 +148,6 @@ async fn a_workflow_that_took_over_a_rule_needs_no_budget_until_it_is_edited() {
         })
         .await
         .unwrap();
-}
-
-#[tokio::test]
-async fn blocks_act_on_the_card_made_for_a_completed_initiative() {
-    let (_dir, store) = world(0).await;
-    let (todo, started): (i64, i64) = store
-        .read(|c| {
-            let column = |state: &str| {
-                c.query_row(
-                    "SELECT id FROM \"column\" WHERE state_type = ?1 ORDER BY position LIMIT 1",
-                    [state],
-                    |r| r.get(0),
-                )
-            };
-            Ok((column("unstarted")?, column("started")?))
-        })
-        .await
-        .unwrap();
-    // The label of `rules` is the first of the project.
-    rules(
-        &store,
-        json!([
-            {"key": "make", "on": "initiative.completed", "settle_seconds": 0,
-             "action": {"kind": "create_card", "title": "Test {initiative}", "column_id": todo}},
-            {"key": "say", "after": "make", "action": say("{issue} {title}")},
-            {"key": "tag", "after": "say", "action": {"kind": "add_label", "label_id": 1}},
-            {"key": "move", "after": "tag", "action": {"kind": "move", "column_id": started}},
-            {"key": "go", "after": "move", "action": {"kind": "start_agent", "agent": "bot"}},
-        ]),
-    )
-    .await;
-    store
-        .write(|tx| {
-            initiatives::create_initiative(
-                tx,
-                30,
-                &owner(),
-                "TRK",
-                NewInitiative {
-                    name: "Big".into(),
-                    description: None,
-                    status: Some(InitiativeStatus::Completed),
-                    target_date: None,
-                },
-            )?;
-            Ok(())
-        })
-        .await
-        .unwrap();
-    run_engine(&store, 100).await;
-    assert_eq!(
-        outcome(&store, "make").await,
-        [("fired".into(), String::new())]
-    );
-    for done in [
-        "SELECT COUNT(*) FROM issue WHERE number = 2 AND title = 'Test Big'
-           AND initiative_id IS NOT NULL",
-        "SELECT COUNT(*) FROM comment c JOIN issue i ON i.id = c.issue_id
-           WHERE i.number = 2 AND c.body = 'TRK-2 Test Big'",
-        "SELECT COUNT(*) FROM issue_label l JOIN issue i ON i.id = l.issue_id WHERE i.number = 2",
-        "SELECT COUNT(*) FROM issue i JOIN \"column\" c ON c.id = i.column_id
-           WHERE i.number = 2 AND c.state_type = 'started'",
-        "SELECT COUNT(*) FROM run r JOIN issue i ON i.id = r.issue_id
-           WHERE i.number = 2 AND r.workflow_link = 'make'",
-    ] {
-        assert_eq!(number(&store, done).await, 1, "{done}");
-    }
 }
 
 #[tokio::test]

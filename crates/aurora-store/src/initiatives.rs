@@ -739,49 +739,6 @@ pub fn update_initiative(
 
 pub const COMPLETED_KIND: &str = "initiative.completed";
 
-/// Called by the event writer after every event, in its transaction. For an
-/// issue or initiative event, re-checks the initiatives it can affect (the
-/// issue's current one and the one it left) and writes `initiative.completed`
-/// when one has just become complete. The stored `completion_reported` flag
-/// makes it once per completion: it is set with the event and cleared when the
-/// initiative stops being complete, so a later completion reports again.
-pub(crate) fn after_event(
-    conn: &Connection,
-    now: i64,
-    actor_id: Option<i64>,
-    entity_kind: &str,
-    entity_id: i64,
-    kind: &str,
-    payload: &Value,
-) -> Result<(), StoreError> {
-    let mut affected: Vec<i64> = Vec::new();
-    match entity_kind {
-        "initiative" if kind != COMPLETED_KIND && kind != "initiative.deleted" => {
-            affected.push(entity_id)
-        }
-        "issue" => {
-            let current: Option<i64> = conn
-                .query_row(
-                    "SELECT initiative_id FROM issue WHERE id = ?1",
-                    [entity_id],
-                    |row| row.get(0),
-                )
-                .optional()?
-                .flatten();
-            affected.extend(current);
-            if let Some(left) = payload["changes"]["initiative"]["from"].as_i64() {
-                affected.push(left);
-            }
-        }
-        _ => return Ok(()),
-    }
-    affected.dedup();
-    for id in affected {
-        check_completion(conn, now, actor_id, id, true)?;
-    }
-    Ok(())
-}
-
 /// Takes the initiative as it stands: one already complete counts as reported,
 /// and no event is written for it.
 pub(crate) fn settle_completion(conn: &Connection, now: i64, id: i64) -> Result<(), StoreError> {

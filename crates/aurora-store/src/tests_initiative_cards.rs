@@ -337,15 +337,9 @@ async fn the_upgrade_switches_off_what_waited_for_a_finished_initiative() {
             "TRK",
             named("Big", InitiativeStatus::Planned),
         )?;
-        let todo: i64 = tx.query_row(
-            "SELECT id FROM \"column\" WHERE state_type = 'unstarted'",
-            [],
-            |r| r.get(0),
-        )?;
-        let make = serde_json::json!({"kind": "create_card", "title": "Check", "column_id": todo});
         let say = serde_json::json!({"kind": "comment", "text": "Hello"});
         for (name, event, action) in [
-            ("After the initiative", "initiative.completed", make),
+            ("After the initiative", "issue.moved", say.clone()),
             ("On a new card", "issue.created", say),
         ] {
             let rule = NewRule {
@@ -359,6 +353,12 @@ async fn the_upgrade_switches_off_what_waited_for_a_finished_initiative() {
             };
             rule_view::create_rule(tx, 3, actor, "TRK", rule)?;
         }
+        // As a release that still had the trigger stored it.
+        tx.execute(
+            "UPDATE workflow_link SET trigger_kind = 'initiative.completed'
+             WHERE workflow_id = (SELECT id FROM workflow WHERE name = 'After the initiative')",
+            [],
+        )?;
         Ok(())
     })
     .await;

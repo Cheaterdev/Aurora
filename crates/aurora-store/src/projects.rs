@@ -494,8 +494,7 @@ pub(crate) fn emit_as(
         (entity_kind, entity_id),
         kind,
         &payload,
-    )?;
-    crate::initiatives::after_event(conn, now, actor_id, entity_kind, entity_id, kind, &payload)
+    )
 }
 
 /// The row alone, with nothing that follows from it. For a migration which

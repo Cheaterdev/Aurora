@@ -7,8 +7,6 @@
 //! change of any field is checked as before.
 
 use aurora_store::automations::TRIGGERS;
-use aurora_store::idea_planner::INITIATIVE_TRIGGER;
-use aurora_store::initiatives::COMPLETED_KIND;
 use aurora_store::workflows::{DEFAULT_SETTLE_SECONDS, Problem, RIGHTS, Workflow};
 use maud::{Markup, html};
 use serde_json::Value;
@@ -28,7 +26,7 @@ use super::workflow_canvas::{
 use super::workflow_editor::{
     EditorData, ListData, NEEDS_AGENT, NEEDS_CONTENT, NEEDS_NAME, NEEDS_WEBHOOK, Shell,
 };
-use super::workflow_fields::{Field, Kind, hint, is_planner, path_of, shown, workflow_group};
+use super::workflow_fields::{Field, Kind, hint, path_of, shown, workflow_group};
 use super::workflow_import_view::{how_button, how_dialog, new_dialog, tiles};
 use super::workflow_ops::BLOCK_GROUPS;
 use super::workflow_panel::{link_panel, node_panel};
@@ -863,15 +861,8 @@ fn toolbar(data: &EditorData) -> Markup {
                         @for on in TRIGGERS {
                             button role="menuitem" type="submit" name="op"
                                 value={ "add-trigger:" (on) } data-wf-trigger=(on) {
-                                @if *on == COMPLETED_KIND { "An " } @else { "A " }
+                                "A "
                                 (trigger_words(on))
-                            }
-                        }
-                        @if items(&data.base, "nodes").iter().any(is_planner) {
-                            button role="menuitem" type="submit" name="op"
-                                value={ "add-trigger:" (INITIATIVE_TRIGGER) }
-                                data-wf-trigger=(INITIATIVE_TRIGGER) {
-                                "An " (trigger_words(INITIATIVE_TRIGGER))
                             }
                         }
                     }

@@ -39,20 +39,13 @@ A rule:
 
 `issue.created`, `issue.updated`, `issue.moved`, `issue.archived`,
 `issue.unarchived`, `issue.removal_requested`, `comment.created`, `link.added`,
-`link.removed`, the run events `run.finished` and `run.limit_hit`, and
-`initiative.completed`. A rule looks at events of its own project only. Events about automations themselves never trigger a rule, and
+`link.removed`, and the run events `run.finished` and `run.limit_hit`. A rule looks at events of its own project only. Events about automations themselves never trigger a rule, and
 neither does the comment an [agent workflow](workflows.md#limits) writes about a
 limit or a refused link. For a run event the issue fields below describe the
 issue the run works on, so the actions apply to that issue.
 
-`initiative.completed` (see `docs/api.md`) has no card of its own: the issue
-fields below are false for it, and its `payload.title`, `payload.marked` and
-`payload.cards` can be compared instead. Its rules make a card with
-`create_card`, and every action that needs a card (`move`, `assign`,
-`add_label`, `remove_label`, `comment`, `start_agent`) must come after it and
-acts on the new card. A rule that has such an action before its card, more than
-one `create_card`, or a `create_card` on any other trigger is refused when it is
-saved.
+Initiatives are now top cards, so `initiative.completed` is no longer a trigger,
+and `create_card`, which only it could use, is refused.
 
 ## Conditions
 
@@ -95,7 +88,6 @@ match it.
 | `add_label`, `remove_label` | `label_id` |
 | `comment` | `text`, 1-2000 characters; `{issue}`, `{title}`, `{initiative}`, `{actor}` and `{rule}` are replaced |
 | `start_agent` | `agent` (the agent's name), `context` (optional context name) |
-| `create_card` | `initiative.completed` only: `title` (the same words are replaced), `column_id`, `type_id` (needed when the project has several types), `in_initiative` (default `true`: the card joins the initiative) |
 
 `start_agent` starts the agent on the issue of the event through the same path
 an assignment uses: the agent must be enabled and registered for the rule's

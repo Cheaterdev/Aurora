@@ -604,117 +604,17 @@ is worded differently.
 
 ## Completed initiatives
 
-A link `"on": "initiative.completed"` follows an initiative whose last open card
-has been completed. The event has no card, so the link makes one: it has no
-`from`, its action is `create_card`, it names a `to` node (without one it is an
-[action block](#action-blocks), which only makes the card), and its condition may
-compare `payload.title`, `payload.marked` and `payload.cards` but no field of a
-card.
-
-```json
-{ "links": [ { "key": "test-it", "on": "initiative.completed",
-               "action": { "kind": "create_card", "title": "Test the initiative",
-                           "column_id": 3 },
-               "to": "tester" } ] }
-```
-
-- When the firing is due it makes the card in the initiative and starts `to` on
-  it, in one transaction. The card is the firing's card from then on.
-- The firing is skipped as stale when the initiative is gone or is no longer
-  complete by then.
-- The link is the authority: the node does not need the `create_cards` right.
-  The node must not batch and its scope must not be limited to cards or labels;
-  such a link is refused.
-- Pause, the round limit, the run budgets, the creation caps and
-  `requires_confirmation` all apply, in that order of asking. A firing that is
-  refused or stops at a limit has no card to comment on, so nothing is
-  commented: the [activity](#what-shows-where-a-run-came-from) names the
-  initiative in place of a card, and the notification tells the people.
-- A workflow whose [plan](#the-plan) has not been checked refuses the firing
-  with "the plan of the workflow has not been checked". The plan check runs on a
-  card and this card does not exist yet; check the plan first.
-- **Loops.** The new card is in the initiative, and its `issue.created` is on
-  the path of the link. If the work on it completes the initiative again (a card
-  is reopened or added and then completed), the completion is traced back to
-  this link and counts as another round. The round limit therefore ends a
-  complete, reopen, complete cycle, the same way it ends other cycles; without a
-  `round_limit` anywhere in the workflow the limit is 10. Give the link a `round_limit` to stop sooner. A
-  person completing the initiative starts a new path.
+Initiatives are now top cards, so `initiative.completed` is no longer written,
+and a new link or rule cannot start a card from it. To act when a whole result is
+done, use a card moving to a completed column with the condition "Top card with
+subtasks". Upgrading switches off the workflows that waited for an initiative
+and says why. A `require_tests` block on it is still read, but never runs.
 
 ## Planning ideas
 
-A link `"on": "initiative.approved"` starts a planner for the project's sketch
-[initiatives](api.md#initiatives) once they are approved.
-`"on": "idea.approved"` is the same link under its older name, so existing
-workflows work unchanged. It has no `from` and no condition, its action is
-`start_node`, and its node has the right `plan_ideas`, does not batch and names
-no context.
-
-An [idea](api.md#ideas) is an initiative in its sketch stage, and what follows
-calls both an idea. A sketch made as an initiative becomes an idea, with a
-number, when it is approved while a workflow with this link is on. Turning such
-a workflow on does the same for sketches that are already approved, unchanged
-since, `planned` and without cards. For one with cards, use **Plan again**.
-
-```json
-{ "nodes": [ { "key": "plan", "role": "Planner", "agent": "plan-bot",
-               "rights": ["read", "plan_ideas"] } ],
-  "links": [ { "key": "approved", "on": "idea.approved",
-               "action": { "kind": "start_node" }, "to": "plan" } ] }
-```
-
-- The link is followed whenever an idea comes to wait for its planner: it was
-  approved, its last open question was answered, a proposal failed the check or
-  was refused, or a planned idea was edited. If the idea no longer waits when the
-  firing is due, nothing starts.
-- A run needs a card. Each idea gets one **planning card** ("Plan idea n: ..."),
-  made in the name of the person whose action first set the link off, and reused
-  for every later run. No other link sees what happens to it. A new firing waits
-  while the card has an active run.
-- The agent keeps one context per idea, named `idea-KEY-n`. An agent with a
-  single context uses that one for every idea.
-- The first message is the node's `message`, then the idea (initiative id,
-  version, text,
-  requirements), what was wrong with the last proposal, what changed since the
-  planned version, the project's unfinished cards, the teams that can take a
-  task (every task of a proposal names one), the discovery report of this
-  version (or the request to record one first) and how to answer. The
-  project's rules come with the [first-message template](agents.md).
-- Before it proposes, the run records a **discovery report** with
-  `record_idea_discovery`: related functionality that already exists,
-  feasibility, dependencies, alternatives, risks, open questions and a rough
-  size. One per version of the idea, never changed; a new version needs a new
-  one. Every reader of the project sees it on the initiative's page and over the
-  API.
-- The run asks with `ask_idea_questions` or proposes with
-  `propose_idea_breakdown` ([MCP](mcp.md)), or with the
-  [initiative's API calls](api.md#planning-an-initiative). Other agents cannot,
-  and no agent can accept or refuse. Accepting adds the cards to the initiative.
-- A proposal flags **possible duplicates**: a new task whose title is the same
-  as, or shares most of its significant words with, an existing card of the
-  project, and an idea nothing was delivered for yet whose title repeats the
-  name of an initiative that is no idea, or of a delivered idea's. The matching
-  compares words only. The flags are shown on
-  the proposal for the person who decides and fail nothing.
-- Settle time, limits, budgets, confirmation and pauses apply as for any link.
-  The idea's own limit of three failed proposals per version applies too.
-- A run the link started that fails, is interrupted or canceled, or ends without
-  asking or proposing while the idea still waits is recorded on the idea as
-  `planner_attention` (the run, what happened, the run's reason) with an
-  `idea.planner_needs_attention` event, and shown on the initiative's page and
-  in the initiatives list. It is not started again by itself. The owner or an approver uses
-  **Plan again** on the page or [over the API](api.md#ideas), which the link
-  follows like an approval. A run that proposed is not recorded, also when its
-  proposal failed the check: that sends the idea back and the link follows on
-  its own.
-- Turning on a workflow with a planner link asks it to plan every idea of the
-  project that already waits (`idea.planning_requested`), since the engine reads
-  only the events after it was turned on.
-- After delivery an idea gets an **evaluation note** comparing the outcome with
-  its requirements ([API](api.md#post-apiv1projectskeyideasnumberevaluation)).
-  A run whose node has `plan_ideas` may propose one with `evaluate_idea`; it
-  counts once the owner or an approver confirms it. The owner or an approver may
-  also write one on the initiative's page, which is confirmed at once.
+Ideas are now cards, and the planner on `idea.approved` or `initiative.approved`
+no longer has anything to start it. Such links are still read, so that existing
+workflows stay valid.
 
 ## The plan
 

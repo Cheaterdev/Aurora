@@ -293,7 +293,7 @@ async fn a_status_a_person_set_survives() {
         let completed = status == InitiativeStatus::Completed;
         assert_eq!(
             (found.as_str(), reported, completions),
-            (status.as_str(), completed, i64::from(completed))
+            (status.as_str(), completed, 0)
         );
         let idea = store.read(|c| ideas::get_idea(c, "TRK", 7)).await.unwrap();
         assert_eq!(idea.idea.stage, Stage::InDelivery);

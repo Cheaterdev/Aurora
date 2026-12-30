@@ -5,7 +5,6 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::automations::Limits;
-use crate::initiatives::{self, InitiativeStatus, NewInitiative};
 use crate::issues::IssuePatch;
 use crate::links::LinkKind;
 use crate::runs::{Outcome, RunStatus};
@@ -112,17 +111,6 @@ fn end_run(tx: &Transaction<'_>) -> Result<(), StoreError> {
     )?;
     let outcome = Outcome::new(RunStatus::Succeeded);
     runs::finish_run(tx, 50, None, id, outcome)?;
-    Ok(())
-}
-
-fn complete_initiative(tx: &Transaction<'_>) -> Result<(), StoreError> {
-    let new = NewInitiative {
-        name: "Big".into(),
-        description: None,
-        status: Some(InitiativeStatus::Completed),
-        target_date: None,
-    };
-    initiatives::create_initiative(tx, 50, &owner(), "TRK", new)?;
     Ok(())
 }
 
@@ -832,47 +820,6 @@ async fn a_paused_workflow_holds_up_nothing() {
     let waiting = "SELECT COUNT(*) FROM workflow_firing
                    WHERE workflow_name = 'held' AND state = 'pending'";
     assert_eq!(number(&store, waiting).await, 1);
-}
-
-#[tokio::test]
-async fn a_completed_initiative_sets_off_rules_which_make_cards() {
-    let make = json!([
-        {"kind": "create_card", "title": "Test {initiative} ({rule})", "column_id": "$todo"},
-        say("{issue} {title}"),
-        {"kind": "add_label", "label_id": 1},
-        {"kind": "move", "column_id": "$started"},
-        start("bot"),
-    ]);
-    let not_a_card = json!({"not": {"field": "title", "op": "eq", "value": "x"}});
-    leaves(
-        json!([
-            rule("make", "initiative.completed", json!({}), make),
-            rule(
-                "more",
-                "initiative.completed",
-                not_a_card,
-                json!([{"kind": "create_card", "title": "Ship", "column_id": "$todo"}])
-            ),
-        ]),
-        &[complete_initiative],
-        Left {
-            cards: &[
-                "1|one|1|-|0|-",
-                "2|new|1|-|0|-",
-                "3|Test Big (make)|3|-|0|1",
-                "4|Ship|2|-|0|1",
-            ],
-            labels: &["3|1"],
-            comments: &["3|4243|TRK-3 Test Big (make)"],
-            runs: &["3|1|starting"],
-            states: &["make|fired", "more|fired"],
-            log: &[
-                "1|make|initiative.completed|1|create_card,comment,add_label,move,start_agent||fired",
-                "2|more|initiative.completed|1|create_card||fired",
-            ],
-        },
-    )
-    .await;
 }
 
 #[tokio::test]

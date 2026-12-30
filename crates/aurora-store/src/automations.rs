@@ -112,7 +112,6 @@ pub const TRIGGERS: &[&str] = &[
     "link.removed",
     "run.finished",
     "run.limit_hit",
-    crate::initiatives::COMPLETED_KIND,
 ];
 
 /// The trigger whose event has no card of its own: its actions that need a
@@ -371,36 +370,6 @@ fn parse_condition(value: &Value) -> Result<Cond, String> {
 /// reuse it.
 pub(crate) fn check_condition(value: &Value) -> Result<(), String> {
     parse_condition(value).map(|_| ())
-}
-
-/// The first field of `value` that is about a card (`column_id`, `title`,
-/// `labels`...), for definitions whose event has no card. A condition that
-/// cannot be read has none: [`check_condition`] says why.
-pub(crate) fn card_field_in(value: &Value) -> Option<String> {
-    fn walk(cond: &Cond) -> Option<String> {
-        match cond {
-            Cond::All(parts) | Cond::Any(parts) => parts.iter().find_map(walk),
-            Cond::Not(inner) => walk(inner),
-            Cond::Leaf { field, .. } => match field {
-                Field::ColumnId => Some("column_id"),
-                Field::StateType => Some("state_type"),
-                Field::FromColumnId => Some("from_column_id"),
-                Field::ToColumnId => Some("to_column_id"),
-                Field::FromStateType => Some("from_state_type"),
-                Field::ToStateType => Some("to_state_type"),
-                Field::AssigneeId => Some("assignee_id"),
-                Field::TypeId => Some("type_id"),
-                Field::Priority => Some("priority"),
-                Field::Title => Some("title"),
-                Field::Labels => Some("labels"),
-                Field::InOpenCycle => Some("in_open_cycle"),
-                Field::WholeCard => Some("whole_card"),
-                _ => None,
-            }
-            .map(String::from),
-        }
-    }
-    parse_condition(value).ok().as_ref().and_then(walk)
 }
 
 fn parse_node(value: &Value, depth: usize, nodes: &mut usize) -> Result<Cond, String> {

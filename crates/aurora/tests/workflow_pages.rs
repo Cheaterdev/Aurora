@@ -363,7 +363,6 @@ async fn both_planning_triggers_read_as_idea_approved_and_keep_their_name() {
         // Each link keeps its own name behind the one entry it is offered.
         "<option value=\"idea.approved\" selected>Idea approved</option>",
         "<option value=\"initiative.approved\" selected>Idea approved</option>",
-        "data-wf-trigger=\"initiative.approved\">An idea approved</button>",
     ] {
         assert!(editor.body.contains(part), "{part}: {}", editor.body);
     }
@@ -1113,48 +1112,6 @@ async fn the_switch_the_pause_and_the_import_work_from_the_pages() {
         .post(import, &[("template", "starter"), ("roles", &roles)])
         .await;
     assert_eq!(starter.status, 303, "{}", starter.body);
-    server.shutdown().await;
-}
-
-#[tokio::test]
-async fn a_trigger_on_a_completed_initiative_is_a_card_maker_with_no_from() {
-    let server = Server::start().await;
-    let page = "/p/WEB/workflow-new";
-    let text = definition("bot").to_string();
-    let added = server
-        .post(
-            page,
-            &[
-                ("base", &text),
-                ("text", &text),
-                ("op", "add-trigger:initiative.completed"),
-            ],
-        )
-        .await;
-    assert_eq!(added.status, 200, "{}", added.body);
-    let (_, now) = draft_of(&added.body);
-    let link = &now["links"][1];
-    assert_eq!(link["on"], "initiative.completed");
-    assert_eq!(link["action"]["kind"], "create_card");
-    assert_eq!(link["to"], "a");
-    assert!(link.get("from").is_none(), "{link}");
-
-    // The page says it in words, offers the step and the card's fields, has no
-    // "When" step to pick, and carries no inline style or script of its own
-    // for it. The empty title and column are reported before saving.
-    let body = &added.body;
-    for part in [
-        "An initiative completed",
-        "Title of the new card",
-        "Description of the new card",
-        "links.1.to",
-        "initiative completed",
-    ] {
-        assert!(body.contains(part), "{part}");
-    }
-    assert!(!body.contains("name=\"links.1.from\""), "{body}");
-    assert!(body.contains("To correct before it can be saved"));
-    assert!(!body.contains(" onclick="), "{body}");
     server.shutdown().await;
 }
 

@@ -159,7 +159,7 @@ async fn rule_operations_answer_and_refuse_as_they_did_for_rules() {
         first.clone(),
         r#"Conflict("project TRK already has a rule named a/b")"#.into(),
         second("build", false, 20),
-        r#"Invalid("cannot trigger on \"nothing\"; the events are issue.created, issue.updated, issue.moved, issue.archived, issue.unarchived, issue.removal_requested, comment.created, link.added, link.removed, run.finished, run.limit_hit, initiative.completed")"#.into(),
+        r#"Invalid("cannot trigger on \"nothing\"; the events are issue.created, issue.updated, issue.moved, issue.archived, issue.unarchived, issue.removal_requested, comment.created, link.added, link.removed, run.finished, run.limit_hit")"#.into(),
         r#"Invalid("a rule has 1 to 5 actions, found 0")"#.into(),
         r#"Invalid("action 1: column 999 is not a column of project TRK")"#.into(),
         forbidden.clone(),

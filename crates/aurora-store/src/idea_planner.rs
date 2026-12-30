@@ -302,52 +302,6 @@ pub fn plan_again(
     ideas::get_idea(tx, project_key, number)
 }
 
-/// When a workflow with a planner link is turned on: asks it to plan every idea
-/// of the project that already waits, since the engine reads only later events.
-pub(crate) fn request_waiting(
-    tx: &Transaction<'_>,
-    now: i64,
-    actor: &Principal,
-    project: &Project,
-) -> Result<(), StoreError> {
-    let mut stmt = tx.prepare(&format!(
-        "SELECT i.id, i.number, i.version FROM idea i
-         WHERE i.project_id = ?1 AND {WAITING_IDEA} ORDER BY i.number"
-    ))?;
-    let waiting = stmt
-        .query_map([project.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-        .collect::<Result<Vec<(i64, i64, i64)>, _>>()?;
-    for (id, number, version) in waiting {
-        projects::emit(
-            tx,
-            now,
-            actor,
-            project.id,
-            "idea",
-            id,
-            REQUESTED,
-            &json!({ "number": number, "version": version, "why": "workflow_enabled" }),
-        )?;
-    }
-    // Approved sketches that are no idea yet. One with cards has been worked on
-    // by hand and waits for Plan again.
-    let mut stmt = tx.prepare(
-        "SELECT n.id FROM initiative n
-         WHERE n.project_id = ?1 AND n.status = 'planned' AND n.sketch = 0
-           AND n.approved_version = n.version
-           AND NOT EXISTS (SELECT 1 FROM idea_record r WHERE r.initiative_id = n.id)
-           AND NOT EXISTS (SELECT 1 FROM issue i WHERE i.initiative_id = n.id)
-         ORDER BY n.id",
-    )?;
-    let sketches = stmt
-        .query_map([project.id], |r| r.get(0))?
-        .collect::<Result<Vec<i64>, _>>()?;
-    for id in sketches {
-        ideas::adopt(tx, now, actor, project.id, id)?;
-    }
-    Ok(())
-}
-
 pub(crate) fn is_planning_card(conn: &Connection, issue_id: i64) -> Result<bool, StoreError> {
     Ok(conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM idea_planner_card WHERE issue_id = ?1)",
