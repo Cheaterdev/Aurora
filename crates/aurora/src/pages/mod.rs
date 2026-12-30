@@ -87,7 +87,6 @@ mod workflow_panel;
 mod workflows;
 
 use aurora_store::auth::{self as store_auth, Principal};
-use aurora_store::projects::StateType;
 use aurora_store::{Rejection, Store, StoreError, preferences};
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
@@ -1166,8 +1165,7 @@ async fn issue_page(
             let mut plan = None;
             if window {
                 let idea = issue.columns.iter().any(|column| {
-                    column.id == issue.detail.issue.column_id
-                        && column.state_type == StateType::Idea
+                    column.id == issue.detail.issue.column_id && column.state_type.is_held()
                 });
                 if idea || !issue.detail.children.is_empty() {
                     plan = Some(plans_view::CardPlan {

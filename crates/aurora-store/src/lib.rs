@@ -1367,6 +1367,8 @@ mod tests_preferences;
 #[cfg(test)]
 mod tests_prompt;
 #[cfg(test)]
+mod tests_proposal_state;
+#[cfg(test)]
 mod tests_remote_runs;
 #[cfg(test)]
 mod tests_removal;

@@ -188,6 +188,7 @@ pub fn values(field: &str, choices: &Choices) -> Vec<(String, String)> {
         ]),
         "state_type" | "from_state_type" | "to_state_type" => words(&[
             "idea",
+            "proposal",
             "backlog",
             "unstarted",
             "started",

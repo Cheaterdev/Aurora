@@ -1,12 +1,15 @@
 //! Turns every initiative, and with it every idea, into a top card. The
 //! initiative and what hangs on it stay as they are; the card gets the text,
-//! the issues as subtasks, the documents and the links. `initiative_card`
+//! the issues as subtasks, the documents and the links. An idea's proposal that
+//! waits for approval becomes subtasks of a card in the proposal state; its
+//! discovery reports and evaluations become comments. `initiative_card`
 //! remembers what was made, so running it again adds only what is new.
 //!
 //! Every event written here is marked as imported: a moved card must not start
 //! runs, rules or workflows. Rows are written directly because the ordinary
 //! functions refuse some states that already exist, such as work under an idea.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use rusqlite::{OptionalExtension, Transaction, params};
@@ -14,6 +17,12 @@ use serde_json::{Value, json};
 
 use crate::StoreError;
 use crate::auth::{Principal, Role, Scope};
+use crate::comments::MAX_BODY_CHARS;
+use crate::idea_discovery::Report;
+use crate::idea_evaluation::Outcome;
+use crate::idea_planning::{Breakdown, Size};
+use crate::idea_state;
+use crate::ideas::Stage;
 use crate::issues::{self, MAX_DEPTH, MAX_DESCRIPTION_CHARS};
 use crate::projects::{self, ImportedOrigin, StateType, emit_as};
 
@@ -29,6 +38,21 @@ struct Initiative {
     complete: bool,
     created: i64,
     updated: i64,
+}
+
+/// What the initiative's idea adds, if it was one.
+struct IdeaRecord {
+    id: i64,
+    title: Option<String>,
+    /// The newest proposal, while it waits for approval.
+    proposal: Option<OpenProposal>,
+}
+
+struct OpenProposal {
+    breakdown: Breakdown,
+    problems: Vec<String>,
+    author: i64,
+    created: i64,
 }
 
 /// Returns how many cards were made.
@@ -68,8 +92,12 @@ pub fn convert(tx: &Transaction<'_>) -> Result<usize, StoreError> {
         .collect::<Result<Vec<_>, _>>()?;
     let mut made = Vec::new();
     for initiative in &initiatives {
-        let card = create(tx, now, initiative)?;
+        let idea = idea_record(tx, initiative)?;
+        let card = create(tx, now, initiative, idea.as_ref())?;
         adopt(tx, now, initiative, card)?;
+        if let Some(idea) = &idea {
+            history(tx, now, initiative, card, idea)?;
+        }
         documents(tx, now, initiative, card)?;
         made.push(initiative.id);
     }
@@ -91,21 +119,91 @@ fn owner(tx: &Transaction<'_>) -> Result<Principal, StoreError> {
     })
 }
 
-fn column(tx: &Transaction<'_>, now: i64, old: &Initiative) -> Result<i64, StoreError> {
+fn idea_record(tx: &Transaction<'_>, old: &Initiative) -> Result<Option<IdeaRecord>, StoreError> {
+    let found: Option<(i64, Option<String>, String)> = tx
+        .query_row(
+            "SELECT id, title, stage FROM idea_record WHERE initiative_id = ?1",
+            [old.id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let Some((id, title, stage)) = found else {
+        return Ok(None);
+    };
+    let mut proposal = None;
+    if stage == Stage::BreakdownProposed.as_str() {
+        let newest: Option<(String, String, i64, i64, Option<i64>)> = tx
+            .query_row(
+                "SELECT breakdown_json, problems_json, created_by, created, accepted
+                 FROM idea_proposal WHERE idea_id = ?1 ORDER BY id DESC LIMIT 1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .optional()?;
+        if let Some((breakdown, problems, author, created, None)) = newest {
+            proposal = Some(OpenProposal {
+                breakdown: serde_json::from_str(&breakdown)?,
+                problems: serde_json::from_str(&problems)?,
+                author,
+                created,
+            });
+        }
+    }
+    Ok(Some(IdeaRecord {
+        id,
+        title,
+        proposal,
+    }))
+}
+
+/// Whether work of the initiative is being done or planned into a cycle.
+/// Nothing under a held card can be, so such a card is past being one.
+fn under_way(tx: &Transaction<'_>, old: &Initiative) -> Result<bool, StoreError> {
+    Ok(tx.query_row(
+        "WITH RECURSIVE down (id) AS (
+             SELECT id FROM issue WHERE initiative_id = ?1 AND archived = 0
+             UNION SELECT i.id FROM issue i JOIN down ON i.parent_id = down.id
+         )
+         SELECT EXISTS (
+             SELECT 1 FROM down JOIN issue i ON i.id = down.id
+             JOIN \"column\" c ON c.id = i.column_id
+             WHERE c.state_type = 'started'
+                OR EXISTS (SELECT 1 FROM run r WHERE r.issue_id = i.id
+                           AND r.status IN ('starting', 'running') AND r.question_id IS NULL)
+                OR EXISTS (SELECT 1 FROM cycle_card m JOIN cycle y ON y.id = m.cycle_id
+                           WHERE m.issue_id = i.id AND y.state <> 'closed'))",
+        [old.id],
+        |r| r.get(0),
+    )?)
+}
+
+/// Whether the card is to wait for approval of the idea's open proposal.
+fn awaits_approval(
+    tx: &Transaction<'_>,
+    old: &Initiative,
+    idea: Option<&IdeaRecord>,
+) -> Result<bool, StoreError> {
+    Ok(idea.is_some_and(|idea| idea.proposal.is_some())
+        && old.status != "canceled"
+        && old.status != "completed"
+        && !under_way(tx, old)?)
+}
+
+fn column(
+    tx: &Transaction<'_>,
+    now: i64,
+    old: &Initiative,
+    proposal: bool,
+) -> Result<i64, StoreError> {
+    if proposal {
+        return crate::plans::proposal_column(tx, now, &owner(tx)?, &old.project);
+    }
     let wanted = if old.status == "canceled" {
         StateType::Canceled
     } else if old.status == "completed" || old.complete {
         StateType::Completed
     } else if old.stage == "proposed" {
-        // Nothing under an idea can be started, so one with work under way is
-        // past that.
-        let under_way: bool = tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM issue i JOIN \"column\" c ON c.id = i.column_id
-                 WHERE i.initiative_id = ?1 AND i.archived = 0 AND c.state_type = 'started')",
-            [old.id],
-            |r| r.get(0),
-        )?;
-        if !under_way {
+        if !under_way(tx, old)? {
             return crate::plans::idea_column(tx, now, &owner(tx)?, &old.project);
         }
         StateType::Backlog
@@ -114,6 +212,14 @@ fn column(tx: &Transaction<'_>, now: i64, old: &Initiative) -> Result<i64, Store
     } else {
         StateType::Backlog
     };
+    column_for(tx, old, wanted)
+}
+
+fn column_for(
+    tx: &Transaction<'_>,
+    old: &Initiative,
+    wanted: StateType,
+) -> Result<i64, StoreError> {
     let columns = projects::list_columns(tx, &old.project)?;
     [wanted, StateType::Backlog, StateType::Unstarted]
         .iter()
@@ -137,8 +243,7 @@ fn issue_type(tx: &Transaction<'_>, now: i64, old: &Initiative) -> Result<i64, S
     }
 }
 
-/// The initiative's text with what a card has no field for. A text too long
-/// for a card is cut; the initiative keeps the whole of it.
+/// The initiative's text with what a card has no field for.
 fn description(tx: &Transaction<'_>, old: &Initiative) -> Result<String, StoreError> {
     let mut text = old.description.clone();
     let requirements = tx
@@ -175,11 +280,49 @@ fn description(tx: &Transaction<'_>, old: &Initiative) -> Result<String, StoreEr
         }
         text.push_str(extra.trim());
     }
-    Ok(text.chars().take(MAX_DESCRIPTION_CHARS).collect())
+    Ok(text)
 }
 
-fn create(tx: &Transaction<'_>, now: i64, old: &Initiative) -> Result<i64, StoreError> {
-    let column_id = column(tx, now, old)?;
+/// The top card. A text too long for a card is cut, and the rest is said in
+/// comments.
+fn create(
+    tx: &Transaction<'_>,
+    now: i64,
+    old: &Initiative,
+    idea: Option<&IdeaRecord>,
+) -> Result<i64, StoreError> {
+    let column_id = column(tx, now, old, awaits_approval(tx, old, idea)?)?;
+    let text = description(tx, old)?;
+    let mut chars = text.chars();
+    let kept: String = chars.by_ref().take(MAX_DESCRIPTION_CHARS).collect();
+    let rest: String = chars.collect();
+    let id = insert(
+        tx,
+        now,
+        old,
+        column_id,
+        (&old.name, &kept),
+        (old.created, old.updated),
+    )?;
+    tx.execute(
+        "INSERT INTO initiative_card (initiative_id, issue_id) VALUES (?1, ?2)",
+        [old.id, id],
+    )?;
+    if !rest.is_empty() {
+        let body = format!("The rest of the description, too long for the card:\n\n{rest}");
+        comment(tx, now, old, id, (owner(tx)?.user_id, now), &body)?;
+    }
+    Ok(id)
+}
+
+fn insert(
+    tx: &Transaction<'_>,
+    now: i64,
+    old: &Initiative,
+    column_id: i64,
+    (title, description): (&str, &str),
+    (created, updated): (i64, i64),
+) -> Result<i64, StoreError> {
     let type_id = issue_type(tx, now, old)?;
     let number: i64 = tx.query_row(
         "SELECT next_issue_number FROM project WHERE id = ?1",
@@ -200,17 +343,13 @@ fn create(tx: &Transaction<'_>, now: i64, old: &Initiative) -> Result<i64, Store
             number,
             type_id,
             column_id,
-            old.name,
-            description(tx, old)?,
-            old.created,
-            old.updated
+            title,
+            description,
+            created,
+            updated
         ],
     )?;
     let id = tx.last_insert_rowid();
-    tx.execute(
-        "INSERT INTO initiative_card (initiative_id, issue_id) VALUES (?1, ?2)",
-        [old.id, id],
-    )?;
     emit(
         tx,
         now,
@@ -220,7 +359,7 @@ fn create(tx: &Transaction<'_>, now: i64, old: &Initiative) -> Result<i64, Store
         &json!({
             "number": number,
             "identifier": format!("{}-{number}", old.project),
-            "title": old.name,
+            "title": title,
             "type_id": type_id,
             "column_id": column_id,
             "parent": null,
@@ -252,6 +391,285 @@ fn emit(
         kind,
         payload,
     )
+}
+
+/// Writes `body` on the card, in as many comments as it needs. Names in it
+/// mention nobody.
+fn comment(
+    tx: &Transaction<'_>,
+    now: i64,
+    old: &Initiative,
+    card: i64,
+    (author, written): (i64, i64),
+    body: &str,
+) -> Result<(), StoreError> {
+    let (name, kind): (String, String) =
+        tx.query_row("SELECT name, kind FROM user WHERE id = ?1", [author], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?;
+    let chars: Vec<char> = body.trim().chars().collect();
+    for part in chars.chunks(MAX_BODY_CHARS) {
+        let part: String = part.iter().collect();
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        tx.execute(
+            "INSERT INTO comment (issue_id, author_id, body, created) VALUES (?1, ?2, ?3, ?4)",
+            params![card, author, part, written],
+        )?;
+        let comment_id = tx.last_insert_rowid();
+        emit_as(
+            tx,
+            now,
+            Some(author),
+            Some(old.project_id),
+            "issue",
+            card,
+            "comment.created",
+            &json!({
+                "comment_id": comment_id,
+                "parent": null,
+                "author": { "id": author, "name": name, "kind": kind },
+                "mentions": [],
+            }),
+        )?;
+    }
+    Ok(())
+}
+
+/// The idea's other title, its discovery reports, its evaluations and its open
+/// proposal.
+fn history(
+    tx: &Transaction<'_>,
+    now: i64,
+    old: &Initiative,
+    card: i64,
+    idea: &IdeaRecord,
+) -> Result<(), StoreError> {
+    if let Some(title) = idea.title.as_deref().filter(|title| *title != old.name) {
+        let body = format!("The idea's title: {title}");
+        comment(tx, now, old, card, (owner(tx)?.user_id, now), &body)?;
+    }
+    for (author, written, body) in discoveries(tx, idea.id)? {
+        comment(tx, now, old, card, (author, written), &body)?;
+    }
+    for (author, written, body) in evaluations(tx, idea.id)? {
+        comment(tx, now, old, card, (author, written), &body)?;
+    }
+    if let Some(proposal) = &idea.proposal {
+        let held = awaits_approval(tx, old, Some(idea))?;
+        if held {
+            tasks(tx, now, old, card, &proposal.breakdown)?;
+        }
+        let body = proposal_text(&old.project, proposal, !held);
+        if !body.is_empty() {
+            let by = (proposal.author, proposal.created);
+            comment(tx, now, old, card, by, &body)?;
+        }
+    }
+    Ok(())
+}
+
+fn list(body: &mut String, heading: &str, items: &[String]) {
+    if items.is_empty() {
+        return;
+    }
+    // Writing to a String cannot fail.
+    let _ = write!(body, "\n\n{heading}:");
+    for item in items {
+        let _ = write!(body, "\n- {item}");
+    }
+}
+
+fn size_word(size: Size) -> &'static str {
+    match size {
+        Size::Small => "small",
+        Size::Medium => "medium",
+        Size::Large => "large",
+    }
+}
+
+/// `(author, time, text)` of every discovery report of the idea, oldest first.
+fn discoveries(tx: &Transaction<'_>, idea: i64) -> Result<Vec<(i64, i64, String)>, StoreError> {
+    let rows = tx
+        .prepare(
+            "SELECT created_by, created, report_json FROM idea_discovery
+             WHERE idea_id = ?1 ORDER BY id",
+        )?
+        .query_map([idea], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get::<_, String>(2)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    rows.into_iter()
+        .map(|(author, written, json)| {
+            let report: Report = serde_json::from_str(&json)?;
+            let mut body = format!(
+                "Discovery report\n\nWhat exists: {}\n\nFeasibility: {}\n\nSize: {}",
+                report.existing,
+                report.feasibility,
+                size_word(report.size)
+            );
+            list(&mut body, "Dependencies", &report.dependencies);
+            list(&mut body, "Alternatives", &report.alternatives);
+            list(&mut body, "Risks", &report.risks);
+            list(&mut body, "Open questions", &report.open_questions);
+            Ok((author, written, body))
+        })
+        .collect()
+}
+
+fn evaluations(tx: &Transaction<'_>, idea: i64) -> Result<Vec<(i64, i64, String)>, StoreError> {
+    let rows = tx
+        .prepare(
+            "SELECT created_by, created, note, outcomes_json, confirmed IS NOT NULL
+             FROM idea_evaluation WHERE idea_id = ?1 ORDER BY id",
+        )?
+        .query_map([idea], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, bool>(4)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut all = Vec::new();
+    for (author, written, note, outcomes, confirmed) in rows {
+        let mut body = String::from("Evaluation");
+        if !confirmed {
+            body.push_str(" (not confirmed)");
+        }
+        let _ = write!(body, "\n\n{note}");
+        let mut lines = Vec::new();
+        for outcome in serde_json::from_str::<Vec<Outcome>>(&outcomes)? {
+            let requirement: Option<String> = tx
+                .query_row(
+                    "SELECT text FROM initiative_requirement WHERE id = ?1",
+                    [outcome.requirement_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let mut line = format!(
+                "{}: {}",
+                requirement.as_deref().unwrap_or("A removed requirement"),
+                outcome.verdict.as_str().replace('_', " ")
+            );
+            if !outcome.remark.is_empty() {
+                let _ = write!(line, " ({})", outcome.remark);
+            }
+            lines.push(line);
+        }
+        list(&mut body, "Requirements", &lines);
+        all.push((author, written, body));
+    }
+    Ok(all)
+}
+
+/// What of a proposal no subtask says; with `all`, the new tasks too. Empty
+/// when there is nothing to say.
+fn proposal_text(project: &str, proposal: &OpenProposal, all: bool) -> String {
+    let breakdown = &proposal.breakdown;
+    let mut body = String::new();
+    if all {
+        let tasks: Vec<String> = breakdown
+            .tasks
+            .iter()
+            .map(|t| format!("{}: {} Done when: {}", t.title, t.goal, t.done_when))
+            .collect();
+        list(&mut body, "Proposed tasks", &tasks);
+    }
+    let changes: Vec<String> = breakdown
+        .changes
+        .iter()
+        .map(|c| {
+            let title = c.title.as_deref().map(|t| format!(" \"{t}\""));
+            format!(
+                "{project}-{}{}: {} Done when: {}",
+                c.card,
+                title.unwrap_or_default(),
+                c.goal,
+                c.done_when
+            )
+        })
+        .collect();
+    list(&mut body, "Proposed changes to cards", &changes);
+    let removals: Vec<String> = breakdown
+        .removals
+        .iter()
+        .map(|r| format!("{project}-{}: {}", r.card, r.reason))
+        .collect();
+    list(&mut body, "Cards proposed for removal", &removals);
+    list(&mut body, "Problems found", &proposal.problems);
+    if body.is_empty() {
+        return body;
+    }
+    format!("From the proposal that waited for approval:{body}")
+}
+
+/// The proposed tasks as subtasks of the card, which holds them until a person
+/// approves it.
+fn tasks(
+    tx: &Transaction<'_>,
+    now: i64,
+    old: &Initiative,
+    card: i64,
+    breakdown: &Breakdown,
+) -> Result<(), StoreError> {
+    let column = column_for(tx, old, StateType::Backlog)?;
+    let mut made = HashMap::new();
+    for task in &breakdown.tasks {
+        let mut text = format!(
+            "{}\n\nDone when: {}\n\nSize: {}",
+            task.goal,
+            task.done_when,
+            size_word(task.size)
+        );
+        if !task.team.is_empty() {
+            let _ = write!(text, "\nProposed for: {}", task.team);
+        }
+        let text: String = text.chars().take(MAX_DESCRIPTION_CHARS).collect();
+        let id = insert(tx, now, old, column, (&task.title, &text), (now, now))?;
+        set_parent(tx, now, old.project_id, id, card)?;
+        made.insert(task.key.as_str(), id);
+    }
+    for task in &breakdown.tasks {
+        let Some(&blocked) = made.get(task.key.as_str()) else {
+            continue;
+        };
+        for wanted in &task.depends_on {
+            let blocker = match made.get(wanted.as_str()) {
+                Some(&id) => Some(id),
+                None => numbered(tx, old, wanted)?,
+            };
+            if let Some(blocker) = blocker
+                && blocker != blocked
+                && !blocks(tx, blocked, blocker)?
+            {
+                link(tx, now, old.project_id, "blocks", blocker, blocked)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The card of the initiative's project written as `KEY-n`.
+fn numbered(tx: &Transaction<'_>, old: &Initiative, text: &str) -> Result<Option<i64>, StoreError> {
+    let number = text
+        .rsplit_once('-')
+        .filter(|(key, _)| *key == old.project)
+        .and_then(|(_, number)| number.parse::<i64>().ok());
+    let Some(number) = number else {
+        return Ok(None);
+    };
+    Ok(tx
+        .query_row(
+            "SELECT id FROM issue WHERE project_id = ?1 AND number = ?2",
+            [old.project_id, number],
+            |r| r.get(0),
+        )
+        .optional()?)
 }
 
 /// Makes `child` a subtask of `parent` unless it has a parent already, or the
@@ -435,7 +853,11 @@ fn links(tx: &Transaction<'_>, now: i64, made: &[i64]) -> Result<(), StoreError>
             continue;
         }
         match kind.as_str() {
-            "part_of" if set_parent(tx, now, project_id, from, to)? => {}
+            // Work under way does not go under a held card.
+            "part_of"
+                if !(idea_state::refusal(tx, to)?.is_some()
+                    && idea_state::busy(tx, from, false)?.is_some())
+                    && set_parent(tx, now, project_id, from, to)? => {}
             "depends_on" if !blocks(tx, from, to)? => {
                 link(tx, now, project_id, "blocks", to, from)?;
             }

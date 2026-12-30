@@ -1505,6 +1505,10 @@ main {
   stroke-linecap: round;
 }
 
+.state-icon[data-state="proposal"] .ring {
+  stroke-dasharray: 6 3.4;
+}
+
 .state-icon[data-state="started"] {
   color: var(--primary);
 }

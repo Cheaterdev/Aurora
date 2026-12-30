@@ -1259,7 +1259,10 @@ pub(super) fn state_icon(state: StateType) -> Markup {
             focusable="false" {
             circle.ring cx="8" cy="8" r="6" {}
             @match state {
-                StateType::Idea | StateType::Backlog | StateType::Unstarted => {}
+                StateType::Idea
+                | StateType::Proposal
+                | StateType::Backlog
+                | StateType::Unstarted => {}
                 StateType::Started => { path.fill d="M8 4.5a3.5 3.5 0 0 1 0 7z" {} }
                 StateType::Completed => { path.cut d="M5 8.2l2.1 2.1L11 6.2" {} }
                 StateType::Canceled => { path.cut d="M5.6 5.6l4.8 4.8M10.4 5.6l-4.8 4.8" {} }

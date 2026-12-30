@@ -312,7 +312,7 @@ fn every_refusal_says_where_the_problem_is() {
             "issues",
             json!({ "where": [{ "field": "state_type", "op": "eq", "value": "doen" }] }),
         ),
-        "`state_type` takes one of: idea, backlog",
+        "`state_type` takes one of: idea, proposal, backlog",
     );
     refused_with(
         widget(

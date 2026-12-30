@@ -268,7 +268,7 @@ fn column_props() -> Vec<(&'static str, Value)> {
             "state_type",
             json!({
                 "type": "string",
-                "enum": ["idea", "backlog", "unstarted", "started", "completed", "canceled"],
+                "enum": ["idea", "proposal", "backlog", "unstarted", "started", "completed", "canceled"],
                 "description": "The first column of this state type, in board order",
             }),
         ),
@@ -373,7 +373,7 @@ fn build_specs() -> Vec<Spec> {
                             "state_type",
                             json!({
                                 "type": "string",
-                                "enum": ["idea", "backlog", "unstarted", "started", "completed", "canceled"],
+                                "enum": ["idea", "proposal", "backlog", "unstarted", "started", "completed", "canceled"],
                                 "description": "Only issues in columns of this state type",
                             }),
                         ),

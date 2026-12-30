@@ -139,7 +139,7 @@ fn load_cycle(
         StateType::Started => 0,
         StateType::Unstarted => 1,
         StateType::Backlog => 2,
-        StateType::Idea => 3,
+        StateType::Idea | StateType::Proposal => 3,
         StateType::Completed => 4,
         StateType::Canceled => 5,
     });
@@ -797,11 +797,11 @@ fn other_cards<'a>(cycle: &Cycle, offers: &'a Offers) -> Vec<&'a Issue> {
 }
 
 fn card_buttons(cycle: &Cycle, offers: &Offers) -> Markup {
-    // A card in the idea state cannot join a cycle.
+    // A card in the idea or proposal state cannot join a cycle.
     let column = offers
         .columns
         .iter()
-        .find(|c| c.state_type != StateType::Idea)
+        .find(|c| !c.state_type.is_held())
         .filter(|_| !offers.types.is_empty());
     html! {
         @if let Some(column) = column {

@@ -366,7 +366,7 @@ fn progress_by_initiative(
             StateType::Completed => entry[1] += count,
             StateType::Canceled => entry[2] += count,
             StateType::Started => entry[3] += count,
-            StateType::Idea | StateType::Backlog | StateType::Unstarted => {}
+            StateType::Idea | StateType::Proposal | StateType::Backlog | StateType::Unstarted => {}
         }
     }
     Ok(counts

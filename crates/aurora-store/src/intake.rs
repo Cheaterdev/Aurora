@@ -223,9 +223,7 @@ fn wanted_column(
         StateType::Backlog,
     )?;
     // First of the columns work moves through: ideas stay before it.
-    let (ideas, rest): (Vec<_>, Vec<_>) = columns
-        .iter()
-        .partition(|c| c.state_type == StateType::Idea);
+    let (ideas, rest): (Vec<_>, Vec<_>) = columns.iter().partition(|c| c.state_type.is_held());
     let order: Vec<i64> = ideas
         .iter()
         .map(|c| c.id)

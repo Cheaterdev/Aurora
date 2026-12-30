@@ -14,6 +14,8 @@ use crate::{card_chats, inbox, workflow_engine};
 
 /// The names tried for the column made for a project's first idea.
 const IDEA_COLUMNS: [&str; 2] = ["Idea", "Ideas"];
+/// The same, for the column of proposals.
+const PROPOSAL_COLUMNS: [&str; 2] = ["Proposal", "Proposals"];
 /// How long a finished plan stays listed.
 const DONE_SHOWN_MS: i64 = 7 * crate::dashboard::DAY_MS;
 /// Most cards of either list, newest first.
@@ -302,41 +304,44 @@ pub fn overview(conn: &Connection, now: i64, viewer: i64) -> Result<Overview, St
          FROM issue i JOIN project p ON p.id = i.project_id
          JOIN \"column\" c ON c.id = i.column_id
          WHERE i.archived = 0 AND (
-             (c.state_type = ?1 AND NOT EXISTS (
+             (c.state_type IN (?1, ?3) AND NOT EXISTS (
                  SELECT 1 FROM issue u JOIN \"column\" uc ON uc.id = u.column_id
-                 WHERE u.id = i.parent_id AND uc.state_type = ?1))
-             OR (c.state_type NOT IN (?1, ?2) AND i.parent_id IS NULL AND EXISTS (
+                 WHERE u.id = i.parent_id AND uc.state_type IN (?1, ?3)))
+             OR (c.state_type NOT IN (?1, ?2, ?3) AND i.parent_id IS NULL AND EXISTS (
                  SELECT 1 FROM issue s JOIN \"column\" sc ON sc.id = s.column_id
                  WHERE s.parent_id = i.id AND s.archived = 0 AND sc.state_type <> ?2)))
          ORDER BY i.id DESC",
     )?;
     let cards = stmt
-        .query_map(params![StateType::Idea, StateType::Canceled], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                Plan {
-                    project: row.get(1)?,
-                    project_id: row.get(2)?,
-                    project_name: row.get(3)?,
-                    number: row.get(4)?,
-                    title: row.get(5)?,
-                    column: row.get(6)?,
-                    state_type: row.get(7)?,
-                    created: row.get(8)?,
-                    moved: row.get(9)?,
-                    cycle: None,
-                    tasks: Vec::new(),
-                    check: None,
-                    cost: UsageTotals::default(),
-                },
-            ))
-        })?
+        .query_map(
+            params![StateType::Idea, StateType::Canceled, StateType::Proposal],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    Plan {
+                        project: row.get(1)?,
+                        project_id: row.get(2)?,
+                        project_name: row.get(3)?,
+                        number: row.get(4)?,
+                        title: row.get(5)?,
+                        column: row.get(6)?,
+                        state_type: row.get(7)?,
+                        created: row.get(8)?,
+                        moved: row.get(9)?,
+                        cycle: None,
+                        tasks: Vec::new(),
+                        check: None,
+                        cost: UsageTotals::default(),
+                    },
+                ))
+            },
+        )?
         .collect::<Result<Vec<_>, _>>()?;
 
     let mut overview = Overview::default();
     let mut planners: HashMap<String, Option<i64>> = HashMap::new();
     for (id, mut card) in cards {
-        let idea = card.state_type == StateType::Idea;
+        let idea = card.state_type.is_held();
         let full = if idea {
             overview.ideas.len() >= CAP
         } else {
@@ -403,18 +408,57 @@ pub(crate) fn idea_column(
     actor: &Principal,
     project: &str,
 ) -> Result<i64, StoreError> {
+    held_column(tx, now, actor, project, StateType::Idea, IDEA_COLUMNS)
+}
+
+/// The project's proposal column, made after the idea columns when it has none.
+pub(crate) fn proposal_column(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project: &str,
+) -> Result<i64, StoreError> {
+    held_column(
+        tx,
+        now,
+        actor,
+        project,
+        StateType::Proposal,
+        PROPOSAL_COLUMNS,
+    )
+}
+
+fn held_column(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project: &str,
+    state: StateType,
+    names: [&str; 2],
+) -> Result<i64, StoreError> {
     let columns = projects::list_columns(tx, project)?;
-    if let Some(column) = columns.iter().find(|c| c.state_type == StateType::Idea) {
+    if let Some(column) = columns.iter().find(|c| c.state_type == state) {
         return Ok(column.id);
     }
-    let name = IDEA_COLUMNS
+    let name = names
         .iter()
         .find(|name| !columns.iter().any(|c| c.name.eq_ignore_ascii_case(name)))
-        .ok_or_else(|| invalid("add a column of the idea kind in the project's settings"))?;
-    let made = projects::create_column(tx, now, actor, project, name, StateType::Idea)?;
-    let order: Vec<i64> = std::iter::once(made.id)
-        .chain(columns.iter().map(|c| c.id))
-        .collect();
+        .ok_or_else(|| {
+            invalid(format!(
+                "add a column of the {} kind in the project's settings",
+                state.as_str()
+            ))
+        })?;
+    let made = projects::create_column(tx, now, actor, project, name, state)?;
+    let at = match state {
+        StateType::Proposal => columns
+            .iter()
+            .rposition(|c| c.state_type == StateType::Idea)
+            .map_or(0, |last| last + 1),
+        _ => 0,
+    };
+    let mut order: Vec<i64> = columns.iter().map(|c| c.id).collect();
+    order.insert(at, made.id);
     projects::reorder_columns(tx, now, actor, project, &order)?;
     Ok(made.id)
 }

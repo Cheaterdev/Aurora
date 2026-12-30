@@ -173,7 +173,8 @@ fn idea_card(idea: &Idea) -> Markup {
                 div {
                     h3 { a href=(href) { (card.title) } }
                     p.meta {
-                        "Idea \u{b7} " (card.project) "-" (card.number) " \u{b7} " (card.project_name)
+                        @if card.state_type == StateType::Proposal { "Proposal" } @else { "Idea" }
+                        " \u{b7} " (card.project) "-" (card.number) " \u{b7} " (card.project_name)
                     }
                 }
             }
@@ -358,7 +359,7 @@ fn words(data: &IssueData, plan: &CardPlan) -> String {
         Some(StateType::Idea) if plan.tasks.is_empty() => {
             "Nothing under an idea can be started".to_string()
         }
-        Some(StateType::Idea) => format!("{} proposed", tasks_word(plan.tasks.len())),
+        Some(state) if state.is_held() => format!("{} proposed", tasks_word(plan.tasks.len())),
         _ => progress_words(&plan.tasks),
     }
 }
@@ -371,7 +372,7 @@ fn action(data: &IssueData, plan: &CardPlan, chats: Option<&CardChats>) -> Marku
     if issue.archived || !person {
         return html! {};
     }
-    if state == Some(StateType::Idea) {
+    if state.is_some_and(StateType::is_held) {
         if plan.tasks.is_empty() {
             return html! { @if let Some(chats) = chats { (chats_view::plan_button(chats)) } };
         }
@@ -487,7 +488,7 @@ fn branch(project: &str, tasks: &[Task], idea: bool, last: Markup) -> Markup {
 
 /// The inside of the card window's Tasks section.
 pub(super) fn tree_part(data: &IssueData, plan: &CardPlan, chats: Option<&CardChats>) -> Markup {
-    let idea = state_of(data) == Some(StateType::Idea);
+    let idea = state_of(data).is_some_and(StateType::is_held);
     let started = plan
         .tasks
         .iter()

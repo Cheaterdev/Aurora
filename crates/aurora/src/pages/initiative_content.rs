@@ -11,7 +11,6 @@ use aurora_store::ideas::{AuthorKind, LinkKind, RequirementKind, RequirementStat
 use aurora_store::initiative_content::InitiativeRequirement;
 use aurora_store::initiatives::{Health, Initiative, InitiativeStatus, Progress};
 use aurora_store::issues::Issue;
-use aurora_store::projects::StateType;
 use maud::{Markup, html};
 
 use super::data::InitiativeData;
@@ -114,7 +113,7 @@ fn issue_buttons(data: &InitiativeData, first: &str, size: Option<&str>) -> Mark
     let column = data
         .columns
         .iter()
-        .find(|c| c.state_type != StateType::Idea)
+        .find(|c| !c.state_type.is_held())
         .filter(|_| !data.types.is_empty());
     html! {
         @if let Some(column) = column {

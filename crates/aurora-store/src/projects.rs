@@ -62,6 +62,8 @@ pub(crate) fn refusal(err: rusqlite::Error, reason: impl FnOnce() -> String) -> 
 pub enum StateType {
     /// Only talked about and planned; see [`crate::idea_state`].
     Idea,
+    /// An idea whose planned tasks wait for a person's approval.
+    Proposal,
     Backlog,
     Unstarted,
     Started,
@@ -70,9 +72,15 @@ pub enum StateType {
 }
 
 impl StateType {
+    /// Nothing on or under such a card is started or built.
+    pub fn is_held(self) -> bool {
+        matches!(self, StateType::Idea | StateType::Proposal)
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             StateType::Idea => "idea",
+            StateType::Proposal => "proposal",
             StateType::Backlog => "backlog",
             StateType::Unstarted => "unstarted",
             StateType::Started => "started",
@@ -84,6 +92,7 @@ impl StateType {
     pub fn parse(text: &str) -> Option<StateType> {
         Some(match text {
             "idea" => StateType::Idea,
+            "proposal" => StateType::Proposal,
             "backlog" => StateType::Backlog,
             "unstarted" => StateType::Unstarted,
             "started" => StateType::Started,

@@ -170,3 +170,153 @@ async fn an_initiative_becomes_a_top_card_with_its_content_once() {
     .await;
     assert_eq!(cards, 5);
 }
+
+#[tokio::test]
+async fn an_open_proposal_and_the_ideas_notes_are_carried_over_with_nothing_started() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("test.db")).unwrap();
+    let long = "x".repeat(issues::MAX_DESCRIPTION_CHARS);
+    write(&store, move |tx, actor| {
+        create_project(tx, 1, "TRK", "Tracker", None)?;
+        create_issue_type(tx, 1, "TRK", "Task")?;
+        for title in ["Waiting", "Busy"] {
+            let idea = NewIdea {
+                title: title.into(),
+                body: None,
+            };
+            ideas::create_idea(tx, 2, actor, "TRK", idea)?;
+        }
+        let breakdown = r#"{"tasks":[
+            {"key":"a","title":"First","goal":"G","done_when":"D","size":"small"},
+            {"key":"b","title":"Second","goal":"G","done_when":"D","size":"large",
+             "depends_on":["a"]}]}"#;
+        // The idea records are written directly: getting there through planning
+        // is covered by the planning tests.
+        tx.execute(
+            "UPDATE idea_record SET stage = 'breakdown_proposed', title = 'Once ' || id",
+            [],
+        )?;
+        tx.execute(
+            "INSERT INTO idea_proposal (idea_id, idea_version, breakdown_json, created,
+                                        created_by)
+             SELECT id, 1, ?1, 3, ?2 FROM idea_record",
+            rusqlite::params![breakdown, actor.user_id],
+        )?;
+        tx.execute(
+            "INSERT INTO idea_discovery (idea_id, idea_version, report_json, created,
+                                         created_by)
+             SELECT id, 1, ?1, 3, ?2 FROM idea_record",
+            rusqlite::params![
+                r#"{"existing":"A list","feasibility":"Easy","size":"small"}"#,
+                actor.user_id
+            ],
+        )?;
+        tx.execute(
+            "INSERT INTO idea_evaluation (idea_id, idea_version, note, outcomes_json,
+                                          author_kind, created, created_by)
+             SELECT id, 1, 'Worked well', '[]', 'human', 4, ?1 FROM idea_record",
+            [actor.user_id],
+        )?;
+        tx.execute(
+            "UPDATE initiative SET description = ?1 || 'the end' WHERE name = 'Waiting'",
+            [long],
+        )?;
+        let busy: i64 = tx.query_row("SELECT id FROM initiative WHERE name = 'Busy'", [], |r| {
+            r.get(0)
+        })?;
+        let work = issues::create_issue(
+            tx,
+            4,
+            actor,
+            "TRK",
+            NewIssue {
+                title: "under way".into(),
+                initiative: Some(busy),
+                ..NewIssue::default()
+            },
+        )?;
+        let started = tx.query_row(
+            "SELECT id FROM \"column\" WHERE state_type = 'started'",
+            [],
+            |r| r.get(0),
+        )?;
+        let target = issues::MoveTarget {
+            column_id: started,
+            ..issues::MoveTarget::default()
+        };
+        issues::move_issue(tx, 4, actor, "TRK", work.issue.number, target)?;
+        Ok(())
+    })
+    .await;
+
+    // The rows written by hand above are not in the log; the conversion must
+    // add nothing to that difference.
+    let differences = || async {
+        let log = store
+            .read(|c| events::read_events(c, 0, Some(500), &EventFilter::default()))
+            .await
+            .unwrap();
+        let tables = store.read(replay::table_snapshot).await.unwrap();
+        replay::diff(&replay::replay(&log).unwrap(), &tables)
+    };
+    let before = differences().await;
+    assert_eq!(
+        write(&store, |tx, _| initiative_cards::convert(tx)).await,
+        2
+    );
+    assert_eq!(differences().await, before);
+
+    let strings = |sql: &'static str| {
+        store.read(move |c| {
+            let found = c
+                .prepare(sql)?
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(found)
+        })
+    };
+    let states = strings(
+        "SELECT i.title || ' ' || c.state_type || ' ' || COALESCE(p.title, '-')
+         FROM issue i JOIN \"column\" c ON c.id = i.column_id
+         LEFT JOIN issue p ON p.id = i.parent_id ORDER BY i.title",
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        states,
+        [
+            "Busy backlog -",
+            "First backlog Waiting",
+            "Second backlog Waiting",
+            "Waiting proposal -",
+            "under way started Busy",
+        ]
+    );
+    let waits = strings(
+        "SELECT f.title || '>' || t.title FROM issue_link l
+         JOIN issue f ON f.id = l.from_issue_id JOIN issue t ON t.id = l.to_issue_id
+         WHERE l.kind = 'blocks'",
+    )
+    .await
+    .unwrap();
+    assert_eq!(waits, ["First>Second"]);
+    let comments = |title: &'static str| {
+        store.read(move |c| {
+            let all: String = c.query_row(
+                "SELECT group_concat(m.body, '|') FROM comment m
+                 JOIN issue i ON i.id = m.issue_id WHERE i.title = ?1",
+                [title],
+                |r| r.get(0),
+            )?;
+            Ok(all)
+        })
+    };
+    let waiting = comments("Waiting").await.unwrap();
+    for part in ["the end", "The idea's title: Once", "A list", "Worked well"] {
+        assert!(waiting.contains(part), "{part}: {waiting}");
+    }
+    // Work under way cannot be held, so the proposal is only written down.
+    let busy = comments("Busy").await.unwrap();
+    assert!(busy.contains("Proposed tasks:\n- First"), "{busy}");
+    assert_eq!(strings("SELECT status FROM run").await.unwrap().len(), 0);
+}

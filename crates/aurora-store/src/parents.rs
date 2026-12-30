@@ -113,7 +113,7 @@ pub(crate) fn follow(
     let Some(card) = parent_row(tx, id)? else {
         return Ok(());
     };
-    if card.archived || matches!(card.state, StateType::Idea | StateType::Canceled) {
+    if card.archived || card.state.is_held() || card.state == StateType::Canceled {
         return Ok(());
     }
     let (total, done, under_way): (i64, i64, i64) = tx.query_row(

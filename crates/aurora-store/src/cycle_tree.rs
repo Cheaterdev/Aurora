@@ -22,7 +22,7 @@ pub(crate) fn unfinished_below(conn: &Connection, card: i64) -> Result<Vec<i64>,
              SELECT i.id, down.depth + 1 FROM down
              JOIN issue i ON i.parent_id = down.id
              JOIN \"column\" c ON c.id = i.column_id
-             WHERE down.depth < 64 AND i.archived = 0 AND c.state_type NOT IN (?2, ?3)
+             WHERE down.depth < 64 AND i.archived = 0 AND c.state_type NOT IN (?2, ?3, ?5)
          )
          SELECT i.id FROM down
          JOIN issue i ON i.id = down.id
@@ -36,7 +36,8 @@ pub(crate) fn unfinished_below(conn: &Connection, card: i64) -> Result<Vec<i64>,
                 card,
                 StateType::Canceled,
                 StateType::Idea,
-                StateType::Completed
+                StateType::Completed,
+                StateType::Proposal
             ],
             |row| row.get(0),
         )?

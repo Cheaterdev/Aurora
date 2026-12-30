@@ -89,6 +89,7 @@ pub struct Field {
 
 const STATE_TYPES: &[&str] = &[
     "idea",
+    "proposal",
     "backlog",
     "unstarted",
     "started",

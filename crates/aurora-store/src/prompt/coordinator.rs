@@ -186,6 +186,7 @@ pub(crate) fn project_layers(
         }
         for state in [
             "idea",
+            "proposal",
             "backlog",
             "unstarted",
             "started",

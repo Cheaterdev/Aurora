@@ -786,8 +786,8 @@ fn create(
     };
     // An idea is not work yet, so the intake gate does not take it elsewhere.
     let idea: bool = tx.query_row(
-        "SELECT state_type = ?2 FROM \"column\" WHERE id = ?1",
-        params![asked, StateType::Idea],
+        "SELECT state_type IN (?2, ?3) FROM \"column\" WHERE id = ?1",
+        params![asked, StateType::Idea, StateType::Proposal],
         |row| row.get(0),
     )?;
     let routed = if idea {
@@ -940,6 +940,12 @@ fn create(
     }
     intake::record(tx, now, actor, project.id, id, column_id, &gate)?;
     crate::cycle_tree::join(tx, now, actor, project.id, id)?;
+    // Only a planning team creates tasks, so an agent's subtask is its plan.
+    if actor.role == Role::Agent
+        && let Some(parent) = parent_id
+    {
+        crate::idea_state::planned(tx, now, actor, &project.key, parent)?;
+    }
     crate::parents::follow(tx, now, Some(actor.user_id), parent_id)?;
     detail(tx, &project, number)
 }
@@ -961,7 +967,7 @@ fn default_column(conn: &Connection, project: &Project) -> Result<i64, StoreErro
     }
     conn.query_row(
         "SELECT id FROM \"column\" WHERE project_id = ?1
-         ORDER BY state_type = 'idea', position, id LIMIT 1",
+         ORDER BY state_type IN ('idea', 'proposal'), position, id LIMIT 1",
         [project.id],
         |row| row.get(0),
     )
