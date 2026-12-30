@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mockup: ask a team that worked on a card</title>
+<link rel="stylesheet" href="../crates/aurora/assets/basecoat/basecoat.css">
+<link rel="stylesheet" href="../crates/aurora/assets/app.css">
+<style>
+  body { max-width: 30rem; margin: var(--space-5) auto; padding: 0 var(--space-4); }
+  section { margin-bottom: var(--space-6); }
+  ul { list-style: none; padding: 0; margin: 0; }
+  li { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-2) 0;
+       border-bottom: 1px solid var(--border); }
+  li .what { flex: 1; display: grid; }
+  li small { color: var(--muted-foreground); }
+  textarea { width: 100%; }
+</style>
+
+<section aria-labelledby="teams-h">
+  <h2 id="teams-h">Teams on this card</h2>
+  <ul>
+    <li><span class="what">UI<small>Built it · 2 hours ago</small></span>
+      <button class="btn" data-variant="outline" data-size="sm" data-team="UI">Ask</button></li>
+    <li><span class="what">Reviewer<small>Reviewed it · 1 hour ago · left no comment</small></span>
+      <button class="btn" data-variant="outline" data-size="sm" data-team="Reviewer">Ask</button></li>
+    <li><span class="what">Tester<small>Answering your question…</small></span>
+      <button class="btn" data-variant="outline" data-size="sm" data-team="Tester">Ask</button></li>
+  </ul>
+</section>
+
+<section aria-labelledby="comments-h">
+  <h2 id="comments-h">Comments</h2>
+  <p><small>Ask puts the team's name in the card's own comment box. There is no second form.</small></p>
+  <textarea class="textarea" rows="3" aria-label="Comment" id="box"></textarea>
+  <p><small id="hint" hidden>This only asks. Nothing on the card or in the code changes.</small></p>
+  <button class="btn" data-size="sm">Comment</button>
+</section>
+
+<script>
+  for (const button of document.querySelectorAll('[data-team]')) {
+    button.onclick = () => {
+      const box = document.getElementById('box');
+      box.value = '@' + button.dataset.team + ' ';
+      document.getElementById('hint').hidden = false;
+      box.focus();
+    };
+  }
+</script>
+</html>

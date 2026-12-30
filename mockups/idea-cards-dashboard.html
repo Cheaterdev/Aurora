@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en" class="dark" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Mockup: idea cards and top cards on the dashboard</title>
+<link rel="stylesheet" href="../crates/aurora/assets/app.css">
+<link rel="stylesheet" href="../crates/aurora/assets/basecoat/basecoat.css">
+<style>
+/* ---- idea cards and top cards: these rules would go to app.css ---- */
+.plan-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr)); gap: var(--space-4); }
+.plan-card { display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-4); border: 1px solid var(--border); border-radius: var(--radius-xl); background: var(--card); box-shadow: 0 1px 2px rgb(0 0 0 / 0.2); }
+.plan-card[data-kind="idea"] { border-style: dashed; background: transparent; box-shadow: none; }
+.plan-head { display: flex; align-items: flex-start; gap: var(--space-3); }
+.plan-head > div { flex: 1; min-width: 0; }
+.plan-head h3 { margin: 0; font-size: 0.875rem; font-weight: 600; overflow-wrap: anywhere; }
+.plan-head h3 a { color: inherit; text-decoration: none; }
+.plan-card p { margin: 0; font-size: 0.875rem; }
+.plan-card .meta { font-size: 0.75rem; }
+.plan-foot { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-top: auto; }
+.plan-foot .meta { flex: 1; }
+.plan-meter .dash-wait { fill: var(--dash-stopped); }
+
+/* ---- for this mockup only ---- */
+.mock-bar { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; padding: var(--space-3); border-bottom: 1px dashed var(--border); }
+.mock-main { padding: var(--space-4); }
+.mock-main .card { margin-bottom: var(--space-4); }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<div class="app">
+
+<div class="rail">
+  <a class="rail-link brand" href="#"><svg class="icon" viewBox="0 0 24 24"><path d="M7 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 1 0 0-7z M14 8h7v8h-7z"/></svg><span class="rail-name">Aurora</span></a>
+  <!-- Ideas and Initiatives are gone from the project pages. -->
+  <nav class="project-nav" aria-label="Project">
+    <a class="rail-link" href="#"><svg class="icon" viewBox="0 0 24 24"><path d="M4 4h16v16H4z M9 8v8 M12 8v4 M15 8v6"/></svg><span class="rail-name">Board</span></a>
+    <a class="rail-link" href="#"><svg class="icon" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7 M21 4v5h-5"/></svg><span class="rail-name">Cycles</span></a>
+    <a class="rail-link" href="#"><svg class="icon" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6z M14 3v4h4 M9 12h6 M9 16h6"/></svg><span class="rail-name">Documents</span></a>
+    <a class="rail-link" href="#"><svg class="icon" viewBox="0 0 24 24"><path d="M3 4h6v5H3z M15 9.5h6v5h-6z M3 15h6v5H3z M9 6.5c4 0 2 5.5 6 5.5 M9 17.5c4 0 2-5.5 6-5.5"/></svg><span class="rail-name">Graph</span></a>
+    <a class="rail-link" href="#"><svg class="icon" viewBox="0 0 24 24"><path d="M6 3a3 3 0 1 0 0 6 3 3 0 1 0 0-6z M18 15a3 3 0 1 0 0 6 3 3 0 1 0 0-6z M9 6h5a4 4 0 0 1 4 4v5"/></svg><span class="rail-name">Workflows</span></a>
+    <a class="rail-link" href="#"><svg class="icon" viewBox="0 0 24 24"><path d="M4 4h16v16H4z M8 12l3 3 5-6"/></svg><span class="rail-name">Validation</span></a>
+  </nav>
+  <nav class="main-nav" aria-label="Main">
+    <a class="rail-link" href="#" aria-current="page"><svg class="icon" viewBox="0 0 24 24"><path d="M4 4h6v9H4z M14 4h6v5h-6z M14 13h6v7h-6z M4 17h6v3H4z"/></svg><span class="rail-name">Dashboard</span></a>
+  </nav>
+</div>
+
+<div class="app-main">
+  <header class="topbar">
+    <nav class="top-crumbs" aria-label="Location"><ol><li class="section"><span>Dashboard</span></li></ol></nav>
+    <a class="btn search-open" data-variant="outline" href="#">Search <kbd>Ctrl K</kbd></a>
+  </header>
+
+  <div class="mock-bar">
+    <strong>Mockup</strong>
+    <button class="btn" data-variant="outline" type="button" id="empty-toggle" aria-pressed="false">Nothing planned yet</button>
+    <button class="btn" data-variant="outline" type="button" id="theme">Light / dark</button>
+  </div>
+
+  <main class="mock-main">
+  <section class="page projects-page dash-page">
+    <div class="page-head">
+      <div class="page-title"><h1>Dashboard</h1><p class="meta"><span class="dash-pulse" aria-hidden="true"></span>Live &middot; 2 ideas &middot; 3 plans, 1 waits for you</p></div>
+      <div class="page-tools"><a class="btn" data-variant="outline" href="#">All runs</a><button class="btn" data-variant="primary" type="button">+ New idea</button></div>
+    </div>
+
+    <div class="empty" id="empty" hidden>
+      <header><h2>Nothing planned yet</h2><p>Describe what you want built. You plan it in a chat, then approve the plan.</p></header>
+      <section><button class="btn" data-variant="primary" type="button">+ New idea</button></section>
+    </div>
+
+    <div id="full">
+      <section class="card" aria-labelledby="ideas-h">
+        <header><h2 id="ideas-h">Ideas <span class="badge" data-variant="secondary">2</span></h2></header>
+        <section>
+          <ul class="plan-grid">
+            <li class="plan-card" data-kind="idea">
+              <div class="plan-head">
+                <span class="dash-mark" data-hue="2" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><path d="M9 18h6 M10 21h4 M12 3a6 6 0 0 0-4 10.5c.7.7 1 1.5 1 2.5h6c0-1 .3-1.8 1-2.5A6 6 0 0 0 12 3z"/></svg></span>
+                <div><h3><a href="top-card-chat.html#idea">Save a basket for later</a></h3><p class="meta">Idea &middot; SHOP-30 &middot; Web shop</p></div>
+              </div>
+              <p>2 open questions in the planning chat.</p>
+              <div class="plan-foot"><span class="meta">Last message 5 minutes ago</span><a class="btn" data-variant="primary" data-size="sm" href="top-card-chat.html#idea">Continue planning</a></div>
+            </li>
+            <li class="plan-card" data-kind="idea">
+              <div class="plan-head">
+                <span class="dash-mark" data-hue="2" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><path d="M9 18h6 M10 21h4 M12 3a6 6 0 0 0-4 10.5c.7.7 1 1.5 1 2.5h6c0-1 .3-1.8 1-2.5A6 6 0 0 0 12 3z"/></svg></span>
+                <div><h3><a href="#">Gift cards</a></h3><p class="meta">Idea &middot; SHOP-34 &middot; Web shop</p></div>
+              </div>
+              <p>Not planned yet.</p>
+              <div class="plan-foot"><span class="meta">Added yesterday</span><button class="btn" data-variant="outline" data-size="sm" type="button">Start planning</button></div>
+            </li>
+          </ul>
+        </section>
+      </section>
+
+      <section class="card" aria-labelledby="top-h">
+        <header><h2 id="top-h">Plans and builds <span class="badge" data-variant="secondary">3</span></h2></header>
+        <section>
+          <ul class="plan-grid">
+            <li class="plan-card">
+              <div class="plan-head">
+                <span class="project-tile" data-hue="0" aria-hidden="true">SHOP</span>
+                <div><h3><a href="top-card-chat.html#building">Checkout works</a></h3><p class="meta">SHOP-20 &middot; Cycle 3 &middot; building</p></div>
+              </div>
+              <svg class="dash-meter plan-meter" viewBox="0 0 100 6" preserveAspectRatio="none" role="img" aria-label="4 done, 1 running, 1 waits for you, 2 not started"><rect class="dash-track" width="100" height="6"/><rect class="dash-ok" width="50" height="6"/><rect class="dash-time" x="50" width="12" height="6"/><rect class="dash-wait" x="62" width="13" height="6"/></svg>
+              <p class="meta">4 of 8 done &middot; 1 running &middot; 1 waits for you &middot; 2 not started</p>
+              <div class="plan-foot"><span class="meta">1.20 USD so far</span><button class="btn" data-variant="primary" data-size="sm" type="button">Answer</button></div>
+            </li>
+            <li class="plan-card">
+              <div class="plan-head">
+                <span class="project-tile" data-hue="0" aria-hidden="true">SHOP</span>
+                <div><h3><a href="top-card-chat.html#planned">Order history</a></h3><p class="meta">SHOP-26 &middot; Backlog &middot; approved</p></div>
+              </div>
+              <svg class="dash-meter plan-meter" viewBox="0 0 100 6" preserveAspectRatio="none" role="img" aria-label="0 of 5 done"><rect class="dash-track" width="100" height="6"/></svg>
+              <p class="meta">5 tasks, none started</p>
+              <div class="plan-foot"><span class="meta">Planned today</span><a class="btn" data-variant="outline" data-size="sm" href="top-card-chat.html#planned">Add to a cycle</a></div>
+            </li>
+            <li class="plan-card">
+              <div class="plan-head">
+                <span class="project-tile" data-hue="3" aria-hidden="true">BLOG</span>
+                <div><h3><a href="#">Search the articles</a></h3><p class="meta">BLOG-8 &middot; done 2 days ago &middot; checked as a whole</p></div>
+              </div>
+              <svg class="dash-meter plan-meter" viewBox="0 0 100 6" preserveAspectRatio="none" role="img" aria-label="3 of 3 done"><rect class="dash-ok" width="100" height="6"/></svg>
+              <p class="meta">3 of 3 done</p>
+              <div class="plan-foot"><span class="meta">0.80 USD</span><a class="btn" data-variant="outline" data-size="sm" href="#">Open</a></div>
+            </li>
+          </ul>
+        </section>
+      </section>
+
+      <section class="card" aria-labelledby="work-h">
+        <header><h2 id="work-h">Working now <span class="badge" data-variant="secondary">1</span></h2></header>
+        <section>
+          <ul class="dash-runs">
+            <li class="dash-run"><span class="dash-spin work-spin" aria-hidden="true"></span><div class="dash-what"><p class="dash-line"><a class="dash-key" href="#">SHOP-23</a><span class="dash-title">Store the orders</span></p><p class="dash-by">Builder &middot; part of Checkout works</p></div><span class="dash-clock">6m</span></li>
+          </ul>
+          <p class="meta">The rest of the dashboard (figures, waiting, throughput) stays as it is, below the two new cards.</p>
+        </section>
+      </section>
+    </div>
+  </section>
+  </main>
+</div>
+</div>
+
+<script>
+var $ = function (id) { return document.getElementById(id); };
+$('empty-toggle').addEventListener('click', function () {
+  var on = $('empty').hidden;
+  $('empty').hidden = !on;
+  $('full').hidden = on;
+  this.setAttribute('aria-pressed', on);
+});
+$('theme').addEventListener('click', function () {
+  var dark = document.documentElement.classList.toggle('dark');
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+});
+var q = new URLSearchParams(location.search);
+if (q.has('light')) $('theme').click();
+if (q.has('empty')) $('empty-toggle').click();
+</script>
+</body>
+</html>

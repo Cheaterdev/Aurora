@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="auto">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mockup: a workflow asks a team</title>
+<link rel="stylesheet" href="../crates/aurora/assets/app.css">
+<link rel="stylesheet" href="../crates/aurora/assets/basecoat/basecoat.css">
+<style>
+  body { padding: 24px; display: flex; gap: 32px; flex-wrap: wrap; align-items: flex-start; }
+  .panel { width: 360px; display: flex; flex-direction: column; gap: 12px; }
+  .panel > label { display: flex; flex-direction: column; gap: 4px; }
+  .note { color: var(--muted-foreground); font-size: 0.875rem; }
+</style>
+</head>
+<body>
+<!-- The side panel of an action in the workflow editor. Only "Ask a team" is new:
+     one more entry under "Agent actions" and its two fields. -->
+<section class="card panel" aria-label="Action ask">
+  <header><h2>Action ask</h2></header>
+  <section class="panel">
+    <label class="label">When
+      <select class="select"><option>A card moves</option></select>
+    </label>
+    <label class="label">Then
+      <select class="select">
+        <optgroup label="Agent actions">
+          <option>Start an agent</option>
+          <option selected>Ask a team</option>
+        </optgroup>
+      </select>
+    </label>
+    <label class="label">Team
+      <select class="select"><option>design</option><option>security</option></select>
+    </label>
+    <label class="label">Question
+      <textarea class="textarea" rows="3">Is {issue} safe to release?</textarea>
+    </label>
+    <p class="note">The team only answers on the card and may propose tasks. It changes nothing.</p>
+  </section>
+</section>
+
+<!-- The same action on the canvas. -->
+<section class="card panel" aria-label="Canvas card">
+  <header><h2>ask</h2><p>ask security</p></header>
+</section>
+</body>
+</html>

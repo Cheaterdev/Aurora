@@ -1,0 +1,301 @@
+<!doctype html>
+<html lang="en" class="dark" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Mockup: simple by default, expert mode</title>
+<link rel="stylesheet" href="../crates/aurora/assets/app.css">
+<link rel="stylesheet" href="../crates/aurora/assets/basecoat/basecoat.css">
+<style>
+/* For this mockup only: the switcher, and the real parts laid one under another. */
+.mock { max-width: 1100px; margin: 0 auto; padding: var(--space-4); }
+.mock-bar { position: sticky; top: 0; z-index: 40; display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: center; padding: var(--space-3); background: var(--background); border-bottom: 1px solid var(--border); }
+.mock h2.mock-h { margin: var(--space-6) 0 var(--space-2); font-size: 1rem; }
+.mock-board { display: grid; grid-template-columns: repeat(4, minmax(12rem, 1fr)); gap: var(--gap); overflow-x: auto; align-items: start; }
+.mock-board ul.cards { list-style: none; margin: 0; padding: 0; }
+.mock dialog.window, .mock dialog.dialog { position: static; display: block; width: 100%; max-width: 100%; height: auto; max-height: none; margin: 0 0 var(--space-4); translate: none; transform: none; opacity: 1; inset: auto; }
+.mock .window-box { position: static; width: 100%; height: auto; max-height: none; }
+.mock table { width: 100%; }
+.mock td, .mock th { vertical-align: top; white-space: normal; }
+@media (max-width: 760px) { .mock .window-nav { display: none; } .mock .window-main { display: flex; } }
+body.simple .x { display: none !important; }
+body.expert .s { display: none !important; }
+body.expert .x { outline: 1px dashed var(--primary); outline-offset: 2px; }
+</style>
+</head>
+<body class="simple">
+
+<div class="mock-bar">
+  <strong>Mockup</strong>
+  <div class="button-group" role="group" aria-label="Mode">
+    <button class="btn" data-variant="primary" type="button" data-mode="simple" aria-pressed="true">Simple (the default)</button>
+    <button class="btn" data-variant="outline" type="button" data-mode="expert" aria-pressed="false">Expert mode</button>
+  </div>
+  <button class="btn" data-variant="outline" type="button" id="theme">Light / dark</button>
+  <span class="meta">In expert view, a dashed outline marks what simple mode leaves out.</span>
+</div>
+
+<div class="mock">
+
+<h2 class="mock-h">1. Pages in the sidebar</h2>
+<section class="card">
+  <header><h2>Project</h2></header>
+  <section>
+    <p>
+      <span class="badge" data-variant="secondary">Board</span>
+      <span class="badge" data-variant="secondary">Initiatives</span>
+      <span class="badge" data-variant="secondary">Cycles</span>
+      <span class="badge" data-variant="secondary">Documents</span>
+      <span class="badge" data-variant="secondary">Graph</span>
+      <span class="badge x" data-variant="outline">Workflows</span>
+      <span class="badge x" data-variant="outline">Validation</span>
+      <span class="badge x" data-variant="outline">Project settings</span>
+    </p>
+    <p class="meta s">Workflows, Validation and Project settings are not listed. Ideas and Areas stay where they are reached today.</p>
+    <p class="meta">Inbox, Dashboard, All projects, Runs, Dashboards, Notifications and Settings are the same in both modes.</p>
+  </section>
+</section>
+
+<h2 class="mock-h">2. Board</h2>
+<section class="board-page">
+  <div class="board-head">
+    <div class="board-title">
+      <h1><span class="project-tile" data-hue="2" aria-hidden="true">SHOP</span> Web shop</h1>
+      <p class="meta">Cycle 3 is open &middot; 2 cards running &middot; 1 waits for you</p>
+    </div>
+    <div class="board-tools">
+      <input class="input" type="search" placeholder="Filter cards" aria-label="Filter cards">
+      <button class="btn x" data-variant="outline" type="button">Project settings</button>
+      <button class="btn x" data-variant="outline" type="button">New card</button>
+      <button class="btn" data-variant="primary" type="button">New idea</button>
+    </div>
+  </div>
+  <p class="meta s">Aurora moves the cards. To change what gets built, describe an idea or comment on a card. To change the pace, choose the cards of a cycle.</p>
+  <div class="mock-board">
+    <section class="column surface-canvas">
+      <header class="column-head"><h2>Backlog</h2><button class="btn x" data-variant="ghost" data-size="icon-sm" type="button" aria-label="New card in Backlog">+</button></header>
+      <ul class="cards">
+        <li class="card"><a class="card-link" href="#card"><span class="ident">SHOP-14</span> <span class="card-title">Gift vouchers</span></a><div class="card-meta"><span class="chip">Proposed, waits for you</span></div></li>
+      </ul>
+    </section>
+    <section class="column surface-canvas">
+      <header class="column-head"><h2>Todo</h2><button class="btn x" data-variant="ghost" data-size="icon-sm" type="button" aria-label="New card in Todo">+</button></header>
+      <ul class="cards">
+        <li class="card"><a class="card-link" href="#card"><span class="ident">SHOP-12</span> <span class="card-title">Email the receipt</span></a><div class="card-meta"><span class="chip">Cycle: 3</span></div></li>
+      </ul>
+    </section>
+    <section class="column surface-canvas">
+      <header class="column-head"><h2>In Progress</h2></header>
+      <ul class="cards">
+        <li class="card"><a class="card-link" href="#card"><span class="ident">SHOP-9</span> <span class="card-title">Pay by card</span></a><div class="card-meta"><span class="chip">Builder is working</span></div></li>
+        <li class="card"><a class="card-link" href="#card"><span class="ident">SHOP-11</span> <span class="card-title">Write the delivery text</span></a><div class="card-meta"><span class="chip">Yours</span></div></li>
+      </ul>
+    </section>
+    <section class="column surface-canvas">
+      <header class="column-head"><h2>Done</h2></header>
+      <ul class="cards">
+        <li class="card"><a class="card-link" href="#card"><span class="ident">SHOP-8</span> <span class="card-title">Basket</span></a></li>
+      </ul>
+    </section>
+  </div>
+  <p class="meta s">No card can be dragged. Your own card moves with its two buttons.</p>
+  <p class="meta x">Cards can be dragged to any column.</p>
+</section>
+
+<h2 class="mock-h" id="card">3. Card window</h2>
+<p class="meta">A card a team has.</p>
+<dialog class="window" open aria-label="Card SHOP-12" data-size="large">
+  <div class="window-box">
+    <nav class="window-nav" aria-label="Sections">
+      <p class="meta">SHOP-12</p>
+      <a href="#card" aria-current="page">Details</a>
+      <a href="#card">Comments</a>
+      <a href="#card">Activity</a>
+      <a href="#card">Changes</a>
+      <a href="#card">Runs</a>
+      <a href="#card">Links</a>
+      <button class="btn x" data-variant="ghost" data-size="sm" type="button">Archive</button>
+    </nav>
+    <div class="window-main">
+      <div class="window-body">
+        <div class="window-head">
+          <div><h2>Email the receipt</h2><p class="card-badges"><span class="badge" data-variant="outline">Todo</span></p></div>
+          <button class="btn x" data-variant="ghost" data-size="sm" type="button">Edit</button>
+        </div>
+        <p>After payment the buyer gets the receipt by email.</p>
+        <p><strong>Done when:</strong> a paid test order arrives in the buyer's mailbox.</p>
+        <dl class="s">
+          <dt class="meta">Column</dt><dd>Todo</dd>
+          <dt class="meta">Team</dt><dd>Builders</dd>
+          <dt class="meta">Priority</dt><dd>Medium</dd>
+          <dt class="meta">Cycle</dt><dd>3</dd>
+        </dl>
+        <div class="x">
+          <label class="label" for="c-col">Column</label><select class="select" id="c-col"><option>Todo</option></select>
+          <label class="label" for="c-team">Team</label><select class="select" id="c-team"><option>Builders</option></select>
+          <label class="label" for="c-prio">Priority, labels, type, initiative, links</label><select class="select" id="c-prio"><option>Medium</option></select>
+        </div>
+        <p>
+          <button class="btn" data-variant="primary" type="button">Take this card</button>
+          <button class="btn" data-variant="outline" type="button">Ask a team</button>
+          <button class="btn x" data-variant="outline" type="button">Start run</button>
+        </p>
+        <label class="label" for="c-say">Comment</label>
+        <textarea class="textarea" id="c-say" rows="2" placeholder="Say what should be different, or ask why. @ summons a team."></textarea>
+      </div>
+    </div>
+  </div>
+</dialog>
+
+<p class="meta">Your own card, after "Take this card".</p>
+<dialog class="window" open aria-label="Card SHOP-11" data-size="large">
+  <div class="window-box">
+    <nav class="window-nav" aria-label="Sections">
+      <p class="meta">SHOP-11</p>
+      <a href="#card" aria-current="page">Details</a>
+      <a href="#card">Comments</a>
+      <a href="#card">Activity</a>
+    </nav>
+    <div class="window-main">
+      <div class="window-body">
+        <div class="window-head"><div><h2>Write the delivery text</h2><p class="card-badges"><span class="badge">Yours</span> <span class="badge" data-variant="outline">In Progress</span></p></div></div>
+        <p class="meta">No team works on it while it is yours.</p>
+        <p>
+          <button class="btn" data-variant="primary" type="button">Mark it done</button>
+          <button class="btn" data-variant="outline" type="button">Give it back</button>
+        </p>
+        <p class="meta">Before starting it, the first button is "Start". "Give it back" returns it to the team it came from. The project's completion rules still apply.</p>
+      </div>
+    </div>
+  </div>
+</dialog>
+
+<p class="meta">A card in triage that has a question. Answering is not editing, so it works in simple mode.</p>
+<section class="card">
+  <header><h2>SHOP-15 asks you</h2></header>
+  <section>
+    <p>Should vouchers expire?</p>
+    <label class="label" for="c-ans">Your answer</label>
+    <textarea class="textarea" id="c-ans" rows="2"></textarea>
+  </section>
+  <footer><button class="btn" data-variant="primary" type="button">Answer</button></footer>
+</section>
+
+<h2 class="mock-h">4. Proposed work (follow-ups), in the Inbox and on the card</h2>
+<section class="card">
+  <header><h2>Proposed card</h2></header>
+  <section>
+    <p><span class="ident">SHOP-14</span> <strong>Gift vouchers</strong></p>
+    <p class="meta">Builders found this while working on SHOP-9, which waits for it. Nothing is done on it until you accept.</p>
+  </section>
+  <footer>
+    <button class="btn" data-variant="outline" type="button">Refuse</button>
+    <button class="btn" data-variant="primary" type="button">Accept into cycle 3</button>
+  </footer>
+</section>
+
+<h2 class="mock-h">5. Cycle</h2>
+<section class="card">
+  <header>
+    <h2>Cycle 3: take payments <span class="badge" data-variant="secondary">open</span></h2>
+  </header>
+  <section>
+    <p>2 of 6 done</p>
+    <p class="meta">Creating, starting, pausing and closing cycles, choosing their cards (also with AI) and pausing the coordinator are the same in both modes.</p>
+  </section>
+  <footer>
+    <button class="btn x" data-variant="outline" type="button">New card</button>
+    <button class="btn" data-variant="outline" type="button">Add cards</button>
+    <button class="btn" data-variant="outline" type="button">Pause coordinator</button>
+    <button class="btn" data-variant="primary" type="button">Close cycle</button>
+  </footer>
+</section>
+
+<h2 class="mock-h">6. The switch: Settings, Access tab, owner only</h2>
+<section class="card dash-card set-card">
+  <header>
+    <div class="set-title">
+      <h2>Expert mode</h2>
+      <p>For the whole server. Lets people and their own AI agents change cards, teams, workflows and tests by hand.</p>
+    </div>
+    <div class="set-tools">
+      <span class="meta s">Off</span><span class="meta x">On</span>
+      <input class="input s" type="checkbox" role="switch" aria-label="Expert mode">
+      <input class="input x" type="checkbox" role="switch" aria-label="Expert mode" checked>
+    </div>
+  </header>
+</section>
+<p class="meta">Turning it on asks first, in this dialog (drawn here in the page). Turning it off saves at once.</p>
+<section class="card" aria-labelledby="on-h">
+  <header><h2 id="on-h">Turn expert mode on?</h2><p>Everyone here can then change cards and machinery by hand. Aurora does not check hand changes as it checks its own plans.</p></header>
+  <footer><button class="btn" data-variant="outline" type="button">Cancel</button><button class="btn" data-variant="primary" type="button">Turn it on</button></footer>
+</section>
+<p class="meta">From the command line, for the owner of the machine: <code>aurora expert on</code> and <code>aurora expert off</code>.</p>
+
+<h2 class="mock-h">7. A refused action, with the switch off</h2>
+<div class="alert" role="alert">
+  <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18z M5.6 5.6l12.8 12.8"/></svg>
+  <h2>That is for expert mode</h2>
+  <section><p>You cannot edit a card by hand. Comment what should change, or ask a team. The owner can turn expert mode on in Settings.</p></section>
+</div>
+<p class="meta">Pages, REST (403, rule <code>expert_mode</code>) and MCP give the same sentence. An old link to a hidden page shows it too.</p>
+
+<h2 class="mock-h">8. Follow-ups, triage and imports (proposed behaviour)</h2>
+<section class="card">
+  <section>
+    <table class="table">
+      <thead><tr><th>What</th><th>With expert mode off</th></tr></thead>
+      <tbody>
+        <tr><td>Follow-up asked by a team during its run</td><td>As today: a complete proposed card that blocks the asking card. New: it gets Accept and Refuse (owner), which only the coordinator's own proposals have now. Without them nobody could move it on.</td></tr>
+        <tr><td>Follow-up asked by a person or their own agent</td><td>Refused: it creates a card by hand. They comment or ask a team, and the team proposes it.</td></tr>
+        <tr><td>Refusing a proposed card</td><td>The card is canceled and no longer holds back the card that asked.</td></tr>
+        <tr><td>Triage by the triage team</td><td>Unchanged: it may refine, split, merge and move cards.</td></tr>
+        <tr><td>Triage by a person, "skip the checks", "triage again" by editing</td><td>Refused. A person only answers the card's questions, and triage then runs again.</td></tr>
+        <tr><td>Inbox "assign to" and "put aside"</td><td>Unchanged: they change who reads the item, not the card.</td></tr>
+        <tr><td>Importing a project (command line)</td><td>Works. It needs the data file with the server stopped, so it is already the owner of the machine. Imported cards follow the mode afterwards, and the import does not turn expert mode on.</td></tr>
+        <tr><td>Importing a workflow template, or a context's instructions</td><td>Refused: editing machinery.</td></tr>
+        <tr><td>Cards made from an accepted idea</td><td>Works: you accept, Aurora makes them.</td></tr>
+        <tr><td>Extensions, webhooks, workflow actions, the coordinator, team runs</td><td>Unchanged. Installing or editing them is expert. A key used by a person or their own agent is limited; a key Aurora gave to a run keeps that run's rights.</td></tr>
+      </tbody>
+    </table>
+  </section>
+</section>
+
+<h2 class="mock-h">9. For the owner to decide</h2>
+<section class="card">
+  <section>
+    <p class="meta">Each has a proposal; the pictures above follow it.</p>
+    <ol>
+      <li><strong>Hidden pages.</strong> Are Workflows, Validation and Project settings hidden, or shown read only? Proposed: hidden.</li>
+      <li><strong>Documents and initiatives.</strong> May people edit them by hand? Proposed: documents yes (your words, not machinery), initiatives only through ideas.</li>
+      <li><strong>Setup.</strong> Do users, API keys, connecting an AI tool, creating a project and connecting its code, backups and workers stay available to the owner? Proposed: yes, or a fresh install cannot work.</li>
+      <li><strong>Project "Rules for agents", coordinator on/off and starts per day.</strong> Proposed: the coordinator switch and limit stay (on the Cycles page); the rules are expert.</li>
+      <li><strong>Taking a card a team is working on.</strong> Proposed: cancel the run first, one button that says so.</li>
+      <li><strong>Accepting a proposed card.</strong> Does it join the open cycle? Proposed: yes, when it blocks a card of that cycle; otherwise Backlog.</li>
+      <li><strong>Start run by hand.</strong> Proposed: expert. "Ask a team" and comments stay.</li>
+      <li><strong>Removing a card.</strong> Proposed: expert. Approving or refusing a removal that Aurora asks for stays, like confirmations and reviews.</li>
+    </ol>
+  </section>
+</section>
+
+</div>
+
+<script>
+document.querySelectorAll('[data-mode]').forEach(function (button) {
+  button.addEventListener('click', function () {
+    document.body.className = button.dataset.mode;
+    document.querySelectorAll('[data-mode]').forEach(function (other) {
+      var on = other === button;
+      other.setAttribute('aria-pressed', on);
+      other.dataset.variant = on ? 'primary' : 'outline';
+    });
+  });
+});
+document.getElementById('theme').addEventListener('click', function () {
+  var dark = document.documentElement.classList.toggle('dark');
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+});
+</script>
+</body>
+</html>

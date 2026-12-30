@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="en" class="dark" data-theme="dark">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mockup: what each run answered, on the card</title>
+<link rel="stylesheet" href="../crates/aurora/assets/basecoat/basecoat.css">
+<link rel="stylesheet" href="../crates/aurora/assets/app.css">
+<style>
+  /* Only the mockup's own frame: the switcher and a fixed place for the window. */
+  body { margin: 0; padding: var(--space-4); }
+  .choices { display: flex; flex-wrap: wrap; gap: var(--space-3) var(--space-5); align-items: end;
+             max-width: 1240px; margin: 0 auto var(--space-4); }
+  .choices label { display: grid; gap: var(--space-1); font-size: .75rem; color: var(--muted-foreground); }
+  .stage { max-width: 1240px; height: min(820px, calc(100vh - 150px)); min-height: 34rem; margin: 0 auto;
+           font-size: .875rem; }
+
+  /* The new parts. These would move to app.css. */
+  .run-did, .run-said, .run-none { margin: 0; padding-left: calc(16px + var(--space-2)); }
+  .run-did { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); }
+  .run-did .icon { width: 14px; height: 14px; }
+  .run-said { margin-block: var(--space-1); }
+  .run-said blockquote { margin: 0; padding-left: var(--space-3); border-left: 2px solid var(--border);
+                         overflow-wrap: anywhere; white-space: pre-line; }
+  [data-length="3"] .run-said blockquote, [data-length="1"] .run-said blockquote {
+    display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+  [data-length="1"] .run-said blockquote { -webkit-line-clamp: 1; }
+  .run-said a { font-size: .75rem; }
+  [data-older="newest"] .run-row[data-older-run] .run-said { display: none; }
+
+  @media (max-width: 760px) {
+    .stage { height: auto; }
+    .stage .window-box { display: block; }
+    .stage .window-nav { display: none; }
+    .stage .run-badges { margin-left: 0; }
+  }
+</style>
+
+<div class="choices">
+  <label>1. Last run on the card's Details
+    <select class="select" id="on-details">
+      <option value="newer">Only when newer than the last comment (suggested)</option>
+      <option value="always">Always</option>
+      <option value="never">Not shown, Runs only</option>
+    </select></label>
+  <label>2. Length of the answer
+    <select class="select" id="length">
+      <option value="3">Three lines (suggested)</option>
+      <option value="1">One line</option>
+      <option value="all">All of it</option>
+    </select></label>
+  <label>3. Older runs
+    <select class="select" id="older">
+      <option value="every">Every run shows its answer (suggested)</option>
+      <option value="newest">Only the newest does</option>
+    </select></label>
+  <label>Example
+    <select class="select" id="example">
+      <option value="quiet">Approved without a comment</option>
+      <option value="commented">A comment came after the run</option>
+      <option value="empty">No runs yet</option>
+    </select></label>
+  <button class="btn" data-variant="outline" data-size="sm" type="button" id="theme">Light / dark</button>
+</div>
+
+<div class="stage" data-length="3" data-older="every">
+  <div class="window-box">
+    <nav class="window-nav" aria-label="Sections">
+      <div class="window-about"><div><strong>DEMO-14</strong><span class="meta">Demo project</span></div></div>
+      <div class="window-group">
+        <p>Card</p>
+        <button type="button" data-section-button="task" aria-current="page"><span>Details</span></button>
+        <button type="button"><span>Comments</span></button>
+        <button type="button"><span>Activity</span></button>
+      </div>
+      <div class="window-group">
+        <p>Work</p>
+        <button type="button"><span>Changes</span></button>
+        <button type="button"><span>Artifacts</span></button>
+        <button type="button" data-section-button="runs"><span>Runs</span><span class="meta" id="count">4</span></button>
+      </div>
+    </nav>
+    <div class="window-main">
+      <div class="window-body" tabindex="-1">
+
+        <article class="issue window-section" data-section="task">
+          <div class="window-head"><div>
+            <h2>Show the branch on the board card</h2>
+            <p class="card-badges"><span class="badge" data-variant="secondary">Done</span></p>
+          </div></div>
+          <div class="card-main">
+            <p>A person looking at the board cannot tell which branch an agent is working on. Put it on the card, under the title.</p>
+
+            <section class="window-block" id="last-run">
+              <h3>Last run</h3>
+              <ul class="run-list surface-list">
+                <li class="run-row">
+                  <div class="run-line">
+                    <span class="run-mark" data-tone="good" aria-hidden="true">✓</span>
+                    <a class="run-link" href="#run-41">Run 41</a>
+                    <span class="meta run-who">Reviewer, workflow · finished 12 min ago</span>
+                    <span class="run-badges"><span class="badge" data-variant="secondary">Success</span></span>
+                  </div>
+                  <p class="meta run-did">Moved the card from <strong>In review</strong> to <strong>Done</strong></p>
+                  <div class="run-said">
+                    <blockquote>Approved. The branch shows under the title on the card and is cut with an ellipsis when long. I ran the board tests (14 passed) and read the diff: nothing outside the card markup and its style changed. Not looked at in a browser at phone width.</blockquote>
+                    <a href="#run-41">Read the whole run</a>
+                  </div>
+                </li>
+              </ul>
+              <div><button class="btn" data-variant="ghost" data-size="sm" type="button" data-section-button="runs">All 4 runs</button></div>
+            </section>
+
+            <section class="window-block">
+              <h3>Latest comment</h3>
+              <div class="card-comment"><div>
+                <strong id="who">UI</strong> <span class="meta" id="when">2 hours ago</span>
+                <p id="what">Built it; the change is ready for review.</p>
+              </div></div>
+            </section>
+          </div>
+        </article>
+
+        <article class="issue window-section" data-section="runs" hidden>
+          <div class="window-head"><div>
+            <h2>Runs</h2>
+            <p class="meta">What agent teams did on this card.</p>
+          </div></div>
+          <p class="meta" id="empty" hidden>No runs yet.</p>
+          <ul class="run-list surface-list" id="runs-list">
+            <li class="run-row" id="run-42">
+              <div class="run-line">
+                <span class="run-mark work-spin" aria-hidden="true"></span>
+                <a class="run-link" href="#run-42">Run 42</a>
+                <span class="meta run-who">Tester, assignment · started 1 min ago</span>
+                <span class="run-badges"><span class="badge" data-variant="primary">running</span>
+                  <button class="btn" data-variant="outline" data-size="xs" type="button">Cancel</button></span>
+              </div>
+              <p class="meta run-none">The answer appears when the run ends.</p>
+            </li>
+            <li class="run-row" id="run-41">
+              <div class="run-line">
+                <span class="run-mark" data-tone="good" aria-hidden="true">✓</span>
+                <a class="run-link" href="#run-41">Run 41</a>
+                <span class="meta run-who">Reviewer, workflow · finished 12 min ago</span>
+                <span class="run-badges"><span class="badge" data-variant="secondary">Success</span></span>
+              </div>
+              <p class="meta run-did">Moved the card from <strong>In review</strong> to <strong>Done</strong></p>
+              <div class="run-said">
+                <blockquote>Approved. The branch shows under the title on the card and is cut with an ellipsis when long. I ran the board tests (14 passed) and read the diff: nothing outside the card markup and its style changed. Not looked at in a browser at phone width.</blockquote>
+                <a href="#run-41">Read the whole run</a>
+              </div>
+              <p class="meta run-facts">took 3 min 05 s · cost $0.2140</p>
+            </li>
+            <li class="run-row" data-older-run id="run-39">
+              <div class="run-line">
+                <span class="run-mark" data-tone="good" aria-hidden="true">✓</span>
+                <a class="run-link" href="#run-39">Run 39</a>
+                <span class="meta run-who">UI, assignment · finished 2 h ago</span>
+                <span class="run-badges"><span class="badge" data-variant="secondary">Success</span></span>
+              </div>
+              <p class="meta run-did">Moved the card from <strong>In progress</strong> to <strong>In review</strong> · 1 commit · commented</p>
+              <div class="run-said">
+                <blockquote>The card now shows its branch under the title. One commit on the card's branch. Clippy and the board tests pass.</blockquote>
+                <a href="#run-39">Read the whole run</a>
+              </div>
+              <p class="meta run-facts">took 11 min 40 s · cost $0.8815 · 3 changed files</p>
+            </li>
+            <li class="run-row" data-older-run id="run-37">
+              <div class="run-line">
+                <span class="run-mark" data-tone="bad" aria-hidden="true">✕</span>
+                <a class="run-link" href="#run-37">Run 37</a>
+                <span class="meta run-who">UI, assignment · finished 3 h ago</span>
+                <span class="run-badges"><span class="badge" data-variant="destructive">Failed</span></span>
+              </div>
+              <p class="meta">the process ended with exit code 1</p>
+              <p class="meta run-did">Did not move the card</p>
+              <p class="meta run-none">No closing answer. <a href="#run-37">Read the whole run</a></p>
+              <p class="meta run-facts">took 45 s · cost not reported · exit 1</p>
+            </li>
+          </ul>
+        </article>
+
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+  const by = (id) => document.getElementById(id);
+  const stage = document.querySelector('.stage');
+  function show(name) {
+    for (const part of document.querySelectorAll('[data-section]')) part.hidden = part.dataset.section !== name;
+    for (const b of document.querySelectorAll('.window-group [data-section-button]')) {
+      if (b.dataset.sectionButton === name) b.setAttribute('aria-current', 'page');
+      else b.removeAttribute('aria-current');
+    }
+  }
+  function draw() {
+    const example = by('example').value;
+    const mode = by('on-details').value;
+    const empty = example === 'empty';
+    stage.dataset.length = by('length').value;
+    stage.dataset.older = by('older').value;
+    by('last-run').hidden = empty || mode === 'never' || (mode === 'newer' && example === 'commented');
+    by('runs-list').hidden = empty;
+    by('empty').hidden = !empty;
+    by('count').hidden = empty;
+    const later = example === 'commented';
+    by('who').textContent = later ? 'Cheater.dev' : 'UI';
+    by('when').textContent = later ? '2 minutes ago' : '2 hours ago';
+    by('what').textContent = later ? 'Looks good, thanks.' : 'Built it; the change is ready for review.';
+  }
+  for (const b of document.querySelectorAll('[data-section-button]')) b.onclick = () => show(b.dataset.sectionButton);
+  for (const s of document.querySelectorAll('.choices select')) s.onchange = draw;
+  function theme(name) {
+    document.documentElement.dataset.theme = name;
+    document.documentElement.classList.toggle('dark', name === 'dark');
+  }
+  by('theme').onclick = () => theme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
+  const asked = new URLSearchParams(location.search);
+  if (asked.get('theme')) theme(asked.get('theme'));
+  if (asked.get('s')) show(asked.get('s'));
+  draw();
+</script>
+</html>

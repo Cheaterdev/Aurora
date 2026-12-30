@@ -1,0 +1,317 @@
+<!doctype html>
+<html lang="en" class="dark" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Mockup: the project assistant</title>
+<link rel="stylesheet" href="../crates/aurora/assets/app.css">
+<link rel="stylesheet" href="../crates/aurora/assets/basecoat/basecoat.css">
+<link rel="stylesheet" href="../crates/aurora/assets/chat/chat.css">
+<style>
+/* ---- the assistant: these rules would go to app.css ---- */
+.assistant {
+  flex: none; display: flex; flex-direction: column;
+  width: 380px; height: 100vh; position: sticky; top: 0; align-self: flex-start;
+  background: var(--card); border-left: 1px solid var(--border); font-size: 0.875rem;
+}
+.assistant[hidden] { display: none; }
+.assistant-head, .assistant-foot { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-3); }
+.assistant-head { min-height: var(--topbar-height); border-bottom: 1px solid var(--border); }
+.assistant-head h2 { flex: 1; margin: 0; font-size: 0.875rem; font-weight: 600; }
+.assistant-state { padding: var(--space-2) var(--space-3); border-bottom: 1px solid var(--border); }
+.assistant-state .meta { margin: 0; }
+.assistant-which { display: flex; gap: var(--space-2); padding: var(--space-2) var(--space-3); border-bottom: 1px solid var(--border); }
+.assistant-which .select { flex: 1; min-width: 0; }
+.assistant > .chat { flex: 1 1 0; border: 0; border-radius: 0; }
+.assistant-foot { border-top: 1px solid var(--border); }
+.assistant-foot textarea { flex: 1 1 100%; resize: none; }
+.assistant-foot .meta { flex: 1; margin: 0; }
+.assistant-acts { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-2); }
+.assistant-list { margin: var(--space-2) 0 0; padding: 0; list-style: none; }
+.assistant-list li { padding: var(--space-2) 0; border-top: 1px solid var(--border); }
+.assistant-list .meta { display: block; }
+.assistant p { margin: 0; }
+.assistant .alert { margin: 0; }
+@media (max-width: 999px) {
+  .assistant { position: fixed; inset: 0; z-index: 50; width: 100%; height: 100dvh; border-left: 0; }
+}
+
+/* ---- for this mockup only ---- */
+.mock-bar { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; padding: var(--space-3); border-bottom: 1px dashed var(--border); }
+.mock-bar label { display: flex; gap: var(--space-2); align-items: center; }
+.mock-main { padding: var(--space-4); }
+.mock-board { display: grid; grid-template-columns: repeat(3, minmax(11rem, 1fr)); gap: var(--gap); overflow-x: auto; align-items: start; }
+.mock-board ul.cards { list-style: none; margin: 0; padding: 0; }
+.mock-window { position: fixed; z-index: 25; top: 72px; bottom: 24px; left: 76px; right: 404px; }
+.mock-window[hidden] { display: none; }
+.mock-window.no-panel { right: 24px; }
+.mock-window .window-box { height: 100%; }
+.mock-phone { display: block; width: 375px; max-width: 100%; height: 720px; border: 1px solid var(--border); border-radius: var(--radius); }
+.mock-ask { max-width: 46rem; }
+.mock-ask li, .mock-ask p { margin-bottom: var(--space-2); }
+body.in-phone .mock-only { display: none; }
+@media (max-width: 999px) { .mock-window { left: 8px; right: 8px; } }
+</style>
+</head>
+<body>
+<div class="app">
+
+<div class="rail">
+  <a class="rail-link brand" href="#"><svg class="icon" viewBox="0 0 24 24"><path d="M7 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 1 0 0-7z M14 8h7v8h-7z"/></svg><span class="rail-name">Aurora</span></a>
+  <nav class="project-nav" aria-label="Project">
+    <a class="rail-link" href="#" aria-current="page"><svg class="icon" viewBox="0 0 24 24"><path d="M4 4h4v16H4z M10 4h4v11h-4z M16 4h4v7h-4z"/></svg><span class="rail-name">Board</span></a>
+    <a class="rail-link" href="#"><svg class="icon" viewBox="0 0 24 24"><path d="M6 21V4 M6 4h12l-3 4 3 4H6"/></svg><span class="rail-name">Cycles</span></a>
+  </nav>
+</div>
+
+<div class="app-main">
+  <header class="topbar">
+    <nav class="top-crumbs" aria-label="Location"><ol><li><a class="project-link" href="#"><span class="key">SHOP</span> Web shop</a></li><li class="section"><span id="crumb">Board</span></li></ol></nav>
+    <div class="page-actions"></div>
+    <button class="btn" data-variant="outline" type="button" id="toggle" aria-expanded="true" aria-controls="assistant" title="Assistant. Ctrl+J or Cmd+J">
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9h12a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2z M12 9V4 M9 13v2 M15 13v2"/></svg>
+      Assistant
+    </button>
+    <a class="btn search-open" data-variant="outline" href="#">Search <kbd>Ctrl K</kbd></a>
+  </header>
+
+  <div class="mock-bar mock-only">
+    <strong>Mockup</strong>
+    <label>Conversation
+      <select class="select" id="scene">
+        <option value="talk">1. Status, moving you, a new idea</option>
+        <option value="pause">2. Pause everything</option>
+        <option value="cycle">3. Preparing a cycle</option>
+        <option value="unsaved">4. Unsaved text</option>
+        <option value="empty">5. First time</option>
+        <option value="engine">6. No engine chosen</option>
+        <option value="limit">7. Usage limit and budget</option>
+        <option value="older">8. An older conversation</option>
+      </select>
+    </label>
+    <button class="btn" data-variant="outline" type="button" id="card-toggle" aria-pressed="false">Card window open</button>
+    <button class="btn" data-variant="outline" type="button" id="phone-toggle" aria-pressed="false">Phone (375 px)</button>
+    <button class="btn" data-variant="outline" type="button" id="theme">Light / dark</button>
+  </div>
+
+  <main class="mock-main">
+    <iframe class="mock-phone mock-only" id="phone" title="The assistant on a phone" hidden></iframe>
+    <section class="board-page">
+      <div class="board-head">
+        <div class="board-title"><h1>Web shop</h1><p class="meta">Cycle 3 is open &middot; 1 card running &middot; 1 waits for you</p></div>
+      </div>
+      <div class="mock-board">
+        <section class="column surface-canvas"><header class="column-head"><h2>Todo</h2></header><ul class="cards">
+          <li class="card"><a class="card-link" href="#"><span class="ident">SHOP-12</span> <span class="card-title">Send the order mail</span></a><div class="card-meta"><span class="chip">Waits for SHOP-11</span></div></li>
+        </ul></section>
+        <section class="column surface-canvas"><header class="column-head"><h2>In progress</h2></header><ul class="cards">
+          <li class="card"><a class="card-link" href="#"><span class="ident">SHOP-11</span> <span class="card-title">Store the orders</span></a><div class="card-meta"><span class="chip">Running</span></div></li>
+          <li class="card"><a class="card-link" href="#"><span class="ident">SHOP-10</span> <span class="card-title">Pay by card</span></a><div class="card-meta"><span class="chip">Failed</span></div></li>
+        </ul></section>
+        <section class="column surface-canvas"><header class="column-head"><h2>Done</h2></header><ul class="cards">
+          <li class="card"><a class="card-link" href="#"><span class="ident">SHOP-9</span> <span class="card-title">The basket</span></a></li>
+        </ul></section>
+      </div>
+    </section>
+
+    <section class="card mock-ask mock-only">
+      <header><h2>For you to decide</h2></header>
+      <section>
+        <p class="meta">The pictures follow the proposal in each.</p>
+        <ol>
+          <li><strong>A side panel at all, and when.</strong> Docked beside the page from 1000 px wide, which makes the page narrower; full screen below that. It opens and closes at once, with no sliding. It stays open across pages until you close it.</li>
+          <li><strong>Card and settings windows.</strong> They open in the space left of the panel, so you can keep talking about the card. Today a window blocks everything behind it.</li>
+          <li><strong>What "Pause everything" covers.</strong> This project only, every kind of new run (coordinator, assignment, mention, workflow, schedule). Running ones go on unless you cancel them. Not the whole server.</li>
+          <li><strong>Buttons before acting.</strong> Starting work, spending or removing asks first. Creating an idea card does not (nothing under an idea can be started). Pausing never asks.</li>
+          <li><strong>Conversations.</strong> Several per person and project, plus a shortcut to the chats on cards. A card's chat is read and written only in the card window, so it has one place. In this first version only the owner has the assistant.</li>
+          <li><strong>Engine.</strong> The same choice as the coordinator's: none until you pick one here. Daily calls: 10 today; a chat needs more, so 50 proposed.</li>
+        </ol>
+        <p><strong>Rule to add to section 7 of the UI design rules once approved:</strong></p>
+        <p>"One exception to 'nothing from the side': the project assistant, a panel docked at the right of every project page. It is part of the layout, not an overlay: no backdrop, no animation, it narrows the page and covers nothing. Under 1000 px it fills the screen. Windows open in the space left of it. No other side panel is added."</p>
+        <p><strong>Proposed split after approval:</strong></p>
+        <ol>
+          <li>The panel, the kept conversation, status and pause, all without a model. Done when: from any project page you read the status, pause and resume, and find it all after a restart.</li>
+          <li>Questions to the model: knows the page and card, new idea cards, moving you. Done when: a sentence becomes an idea and you are taken to it.</li>
+          <li>Preparing a cycle and the confirm buttons. Done when: a proposed cycle shows the check's findings and is created by one press.</li>
+        </ol>
+      </section>
+    </section>
+  </main>
+</div>
+
+<aside class="assistant" id="assistant" aria-labelledby="a-title">
+  <header class="assistant-head">
+    <h2 id="a-title">Assistant</h2>
+    <button class="btn" data-variant="outline" data-size="sm" type="button" id="pause">Pause everything</button>
+    <button class="btn" data-variant="ghost" data-size="icon-sm" type="button" id="close" aria-label="Close the assistant"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18 M6 6l12 12"/></svg></button>
+  </header>
+  <div class="assistant-which">
+    <select class="select" id="which" aria-label="Conversation">
+      <optgroup label="With the assistant">
+        <option value="now">Today's work</option>
+        <option value="older">The next cycle, Monday</option>
+      </optgroup>
+      <optgroup label="On cards (opens the card)">
+        <option value="top-card-chat.html#idea">SHOP-30 Save a basket &middot; Planner</option>
+        <option value="top-card-chat.html?show=team">SHOP-30 Button labels &middot; UI</option>
+      </optgroup>
+    </select>
+    <button class="btn" data-variant="outline" data-size="sm" type="button" id="new-talk">+ New</button>
+  </div>
+  <div class="assistant-state"><p class="meta" id="state" role="status"></p></div>
+  <div class="chat">
+    <div class="chat-viewport" tabindex="0"><div class="chat-content" id="log" role="log" aria-label="Conversation"></div></div>
+  </div>
+  <footer class="assistant-foot">
+    <p class="meta" id="where">You are on: Board</p>
+    <textarea class="textarea" rows="2" aria-label="Message" placeholder="Ask, or describe an idea"></textarea>
+    <p class="meta">Enter sends. Shift+Enter adds a line.</p>
+    <button class="btn" data-variant="primary" data-size="sm" type="button">Send</button>
+  </footer>
+</aside>
+
+</div>
+
+<div class="mock-window" id="card-window" hidden>
+  <div class="window-box">
+    <nav class="window-nav" aria-label="Sections"><h2>SHOP-12</h2><p class="meta">Send the order mail</p></nav>
+    <div class="window-main"><div class="window-body"><h3>Task</h3><p class="meta">Todo &middot; Builder</p><p>Send a mail to the buyer when an order is stored.</p></div></div>
+  </div>
+</div>
+
+<!-- The conversations. -->
+<template id="talk">
+  <you>what's going on?</you>
+  <it>
+    <p>One card is running, one failed, one waits.</p>
+    <ul class="assistant-list">
+      <li><a href="#">SHOP-11 Store the orders</a><span class="meta">Running, 6 minutes</span></li>
+      <li><a href="#">SHOP-10 Pay by card</a><span class="meta">Failed twice. A question waits in your inbox.</span></li>
+      <li><a href="#">SHOP-12 Send the order mail</a><span class="meta">Waiting for SHOP-11</span></li>
+    </ul>
+    <p class="meta">Today: 4 of 10 starts, 1.20 of 5.00 USD.</p>
+  </it>
+  <you>show me what failed</you>
+  <it><p>I opened the last run of SHOP-10. It stopped because the payment test key is missing.</p><div class="assistant-acts"><button class="btn" data-variant="outline" data-size="sm" type="button">&larr; Back to Board</button></div></it>
+  <you>buyers should be able to save a basket for later</you>
+  <it><p>I made the idea card <a href="top-card-chat.html#idea">SHOP-30 Save a basket for later</a>. Its questions are settled in its own planning chat.</p><div class="assistant-acts"><a class="btn" data-variant="primary" data-size="sm" href="top-card-chat.html#idea">Plan it in the chat</a></div><p class="meta">Planning uses your AI tool.</p></it>
+</template>
+
+<template id="older">
+  <you>what goes into the next cycle?</you>
+  <it><p>Order history is approved and in Backlog. Adding its top card builds all 5 tasks.</p><p class="meta">From Monday. You can go on from here.</p></it>
+</template>
+
+<template id="paused-talk">
+  <you>pause everything</you>
+  <it><p>Paused. Nothing new starts until you resume.</p><p>1 run is still running: SHOP-11. Cancel it?</p>
+    <div class="assistant-acts"><button class="btn" data-variant="destructive" data-size="sm" type="button">Cancel it</button><button class="btn" data-variant="outline" data-size="sm" type="button">Let it finish</button></div>
+    <p class="meta">Works without the AI.</p></it>
+</template>
+
+<template id="cycle">
+  <you>help me prepare the next cycle</you>
+  <it><p>I propose these four for "Checkout works".</p>
+    <ul class="assistant-list">
+      <li><a href="#">SHOP-14 Addresses</a><span class="meta">Ready</span></li>
+      <li><a href="#">SHOP-15 Shipping cost</a><span class="meta">Ready</span></li>
+      <li><a href="#">SHOP-16 Vouchers</a><span class="meta">Cycle check: blocked by SHOP-17, which is not in the list</span></li>
+      <li><a href="#">SHOP-18 Order history</a><span class="meta">Cycle check: no team</span></li>
+    </ul>
+    <div class="assistant-acts"><button class="btn" data-variant="primary" data-size="sm" type="button">Create the cycle</button><button class="btn" data-variant="outline" data-size="sm" type="button">Add SHOP-17</button></div>
+    <p class="meta">Creating it starts nothing. Opening it does.</p></it>
+</template>
+
+<template id="unsaved">
+  <you>show me SHOP-10</you>
+  <it><p>You have unsaved text on this page, so I did not move you.</p><div class="assistant-acts"><button class="btn" data-variant="outline" data-size="sm" type="button">Open SHOP-10 and lose the text</button></div></it>
+</template>
+
+<template id="empty">
+  <div class="dash-quiet"><strong>Ask about this project</strong><p class="meta">Or describe something you want built.</p>
+    <div class="assistant-acts"><button class="btn" data-variant="outline" data-size="sm" type="button">What is going on?</button><button class="btn" data-variant="outline" data-size="sm" type="button">What waits for me?</button><button class="btn" data-variant="outline" data-size="sm" type="button">Prepare a cycle</button></div>
+  </div>
+</template>
+
+<template id="engine">
+  <you>why is this waiting?</you>
+  <div class="alert"><h2>No AI tool chosen</h2><section><p>Status and Pause work. To answer questions, pick which of your AI tools I use. It costs what that tool costs, at most 50 calls a day.</p>
+    <div class="assistant-acts"><select class="select" aria-label="AI tool"><option>Claude Code, Sonnet</option></select><button class="btn" data-variant="primary" data-size="sm" type="button">Use it</button></div></section></div>
+  <it><p class="meta">Without the AI: SHOP-12 waits for SHOP-11, which is running.</p></it>
+</template>
+
+<template id="limit">
+  <you>should we split SHOP-10?</you>
+  <div class="alert"><h2>Your AI tool reached its usage limit</h2><section><p>It resets at 14:00. Your question is kept and I answer it then. Status and Pause work now.</p></section></div>
+  <you>and add a gift card option</you>
+  <div class="alert"><h2>Today's 50 calls are used</h2><section><p>Answers start again at midnight (UTC).</p><div class="assistant-acts"><button class="btn" data-variant="outline" data-size="sm" type="button">Raise the limit</button></div></section></div>
+  <div data-slot="message"><div data-slot="message-content"><div class="chat-working"><span class="meta">Thinking&hellip; (what you see while an answer is on its way)</span></div></div></div>
+</template>
+
+<script>
+var $ = function (id) { return document.getElementById(id); };
+var panel = $('assistant'), card = $('card-window'), phone = $('phone');
+var states = {
+  talk: 'On &middot; 1 running &middot; 1 failed &middot; 1 waits for you',
+  pause: '<strong>Paused.</strong> No new runs start.',
+  limit: 'On &middot; no answers until 14:00'
+};
+function show(scene) {
+  var log = $('log');
+  log.innerHTML = '';
+  log.appendChild($(scene === 'pause' ? 'paused-talk' : scene).content.cloneNode(true));
+  log.querySelectorAll('you, it').forEach(function (turn) {
+    var mine = turn.tagName === 'YOU';
+    var message = document.createElement('div');
+    message.dataset.slot = 'message';
+    if (mine) message.dataset.align = 'end';
+    message.innerHTML = '<div data-slot="message-content"><div data-slot="bubble" data-variant="' + (mine ? 'muted' : 'ghost') + '"' + (mine ? ' data-align="end"' : '') + '><div data-slot="bubble-content"></div></div></div>';
+    var content = message.querySelector('[data-slot="bubble-content"]');
+    while (turn.firstChild) content.appendChild(turn.firstChild);
+    turn.replaceWith(message);
+  });
+  $('state').innerHTML = states[scene] || states.talk;
+  $('which').value = scene === 'older' ? 'older' : 'now';
+  $('pause').textContent = scene === 'pause' ? 'Resume' : 'Pause everything';
+}
+function open(on) {
+  panel.hidden = !on;
+  $('toggle').setAttribute('aria-expanded', on);
+  card.classList.toggle('no-panel', !on);
+}
+$('scene').addEventListener('change', function () { open(true); show(this.value); });
+$('which').addEventListener('change', function () {
+  if (this.value === 'now' || this.value === 'older') show(this.value === 'now' ? 'talk' : 'older');
+  else location.href = this.value;
+});
+$('new-talk').addEventListener('click', function () { show('empty'); });
+$('toggle').addEventListener('click', function () { open(panel.hidden); });
+$('close').addEventListener('click', function () { open(false); $('toggle').focus(); });
+$('pause').addEventListener('click', function () {
+  var next = this.textContent === 'Resume' ? 'talk' : 'pause';
+  $('scene').value = next;
+  show(next);
+});
+$('card-toggle').addEventListener('click', function () {
+  card.hidden = !card.hidden;
+  this.setAttribute('aria-pressed', !card.hidden);
+  $('where').textContent = 'You are on: ' + (card.hidden ? 'Board' : 'SHOP-12 Send the order mail');
+});
+$('phone-toggle').addEventListener('click', function () {
+  phone.hidden = !phone.hidden;
+  if (!phone.hidden) phone.src = location.pathname.split('/').pop() + '?phone=' + $('scene').value;
+  this.setAttribute('aria-pressed', !phone.hidden);
+  open(phone.hidden);
+});
+$('theme').addEventListener('click', function () {
+  var dark = document.documentElement.classList.toggle('dark');
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+});
+var inPhone = new URLSearchParams(location.search).get('phone');
+if (inPhone) document.body.classList.add('in-phone');
+show(inPhone || 'talk');
+if (window.innerWidth < 1000 && !inPhone) open(false);
+</script>
+</body>
+</html>

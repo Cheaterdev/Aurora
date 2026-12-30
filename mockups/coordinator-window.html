@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mockup: the Coordinator team's window</title>
+<link rel="stylesheet" href="../crates/aurora/assets/basecoat/basecoat.css">
+<link rel="stylesheet" href="../crates/aurora/assets/app.css">
+</head>
+<body>
+<!-- For the owner's approval. Opens over the Teams list, like the agent team window. -->
+<dialog class="window" open aria-labelledby="c-title">
+  <nav class="window-nav" aria-label="Sections">
+    <h2 id="c-title">Coordinator</h2>
+    <p class="meta">Team of this project</p>
+    <a href="#now" aria-current="page">Now</a>
+    <a href="#history">What it did <span class="badge" data-variant="secondary">14</span></a>
+    <a href="#settings">Limits</a>
+  </nav>
+  <div class="window-body">
+    <h3 id="now">Now</h3>
+    <p class="meta">On. 2 of 10 starts used today.</p>
+    <p><button class="btn" data-variant="outline" type="button">Pause</button></p>
+    <ul class="window-rows">
+      <li><span class="ident">TRK-12</span> <span class="row-name">Store the answers</span> <span class="meta">Waits for TRK-11</span></li>
+      <li><span class="ident">TRK-14</span> <span class="row-name">Show them</span> <span class="meta">It has no team; give it one</span></li>
+    </ul>
+    <hr>
+    <h3 id="history">What it did</h3>
+    <ul class="window-rows">
+      <li><span class="ident">TRK-11</span> <span class="row-name">Gave it to Builder, moved it to Todo, started it</span> <span class="meta">First in the cycle by priority &middot; 10:42</span></li>
+      <li><span class="ident">TRK-10</span> <span class="row-name">Started it again after it failed</span> <span class="meta">One retry &middot; 09:58</span></li>
+      <li><span class="ident">TRK-10</span> <span class="row-name">Asked you: the tests fail on a missing tool. Install it?</span> <span class="meta">In your inbox &middot; 10:20</span></li>
+    </ul>
+    <hr>
+    <h3 id="settings">Limits</h3>
+    <p class="meta">Saves at once.</p>
+    <div class="window-switches">
+      <label><span><strong>Coordinator</strong><span class="meta">Off: it starts nothing.</span></span><input class="input" type="checkbox" role="switch" checked></label>
+      <label><span><strong>Starts per day</strong><span class="meta">The most cards it starts in one day (UTC).</span></span><input class="input" type="number" value="10"></label>
+    </div>
+  </div>
+</dialog>
+</body>
+</html>

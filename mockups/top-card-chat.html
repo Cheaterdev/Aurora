@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="en" class="dark" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Mockup: a top card, its tree and its chats</title>
+<link rel="stylesheet" href="../crates/aurora/assets/app.css">
+<link rel="stylesheet" href="../crates/aurora/assets/basecoat/basecoat.css">
+<link rel="stylesheet" href="../crates/aurora/assets/chat/chat.css">
+<style>
+/* ---- the card's tree and chats: these rules would go to app.css ---- */
+.tree, .tree ul { list-style: none; margin: 0; padding: 0; }
+.tree ul { margin-left: var(--space-3); padding-left: var(--space-3); border-left: 1px solid var(--border); }
+.tree-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-height: var(--target); padding: var(--space-1) 0; border-bottom: 1px solid var(--border); }
+.tree-row a { flex: 1 1 14rem; min-width: 0; color: inherit; text-decoration: none; }
+.tree-row .meta { margin: 0; }
+.card-chat { display: flex; flex-direction: column; gap: var(--space-3); }
+.card-chat > .chat { height: 22rem; }
+.card-chat textarea { width: 100%; height: 4.5rem; min-height: 0; flex: none; resize: none; }
+.window-box { --dash-ok: var(--primary); --dash-other: color-mix(in oklab, var(--muted-foreground) 55%, transparent); --dash-stopped: oklch(0.78 0.14 75); }
+.tree-meter .dash-wait { fill: var(--dash-stopped); }
+.card-chat-foot { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.card-chat-foot .meta { flex: 1; }
+.card-chat p { margin: 0; }
+.card-chat details { font-size: 0.75rem; color: var(--muted-foreground); }
+.chat-did { margin: var(--space-2) 0 0; padding: 0; list-style: none; font-size: 0.75rem; color: var(--muted-foreground); }
+.comment-row { padding: var(--space-2) 0; border-bottom: 1px solid var(--border); }
+.comment-row p { margin: 0; }
+
+/* ---- for this mockup only ---- */
+body { margin: 0; }
+.mock-bar { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; padding: var(--space-3); border-bottom: 1px dashed var(--border); }
+.mock-bar label { display: flex; gap: var(--space-2); align-items: center; }
+.mock-window { max-width: 1240px; height: 820px; max-height: calc(100dvh - 90px); margin: var(--space-4) auto; padding: 0 var(--space-3); }
+.mock-window .window-body { overflow-y: auto; }
+[hidden] { display: none !important; }
+@media (max-width: 760px) {
+  .mock-window { height: auto; max-height: none; margin: 0; padding: 0; }
+  .mock-window .window-box { display: block; height: auto; border: 0; border-radius: 0; }
+  .mock-window.shows-list .window-main, .mock-window:not(.shows-list) .window-nav { display: none; }
+}
+@media (min-width: 761px) { .back-list { display: none; } }
+</style>
+</head>
+<body>
+
+<div class="mock-bar">
+  <strong>Mockup</strong>
+  <label>The card is
+    <select class="select" id="state">
+      <option value="idea">1. An idea, being planned</option>
+      <option value="proposed">2. An idea with a tree, waits for your approval</option>
+      <option value="planned">3. In Backlog, approved</option>
+      <option value="building">4. Being built</option>
+      <option value="notool">5. No AI tool chosen</option>
+    </select>
+  </label>
+  <button class="btn" data-variant="outline" type="button" id="theme">Light / dark</button>
+</div>
+
+<div class="mock-window" id="win">
+<div class="window-box">
+  <nav class="window-nav" aria-label="Sections">
+    <div class="window-about"><div><strong id="nav-title"></strong><p class="meta" id="nav-key"></p></div></div>
+    <div class="window-group">
+      <a href="#details" data-section="details"><span>Details</span></a>
+      <a href="#tree" data-section="tree"><span>Tasks</span><span class="meta" id="tree-count"></span></a>
+      <a href="#comments" data-section="comments"><span>Comments</span></a>
+    </div>
+    <div class="window-group">
+      <p>Chats</p>
+      <a href="#planning" data-section="planning"><span>Planning</span><span class="meta">Planner</span></a>
+      <a href="#team" data-section="team" id="team-link"><span>Button labels</span><span class="meta">UI</span></a>
+      <button type="button" id="new-chat"><span>+ Ask another team</span></button>
+    </div>
+  </nav>
+
+  <div class="window-main">
+    <div class="window-body">
+      <button class="btn back-list" data-variant="ghost" data-size="sm" type="button" id="back">&larr; Sections</button>
+
+      <div class="window-head">
+        <div><h2 id="title"></h2><p class="card-badges"><span class="badge" data-variant="outline" id="badge"></span> <span class="meta" id="progress-words"></span></p></div>
+        <button class="btn" data-variant="primary" data-size="sm" type="button" id="primary"></button>
+      </div>
+      <svg class="dash-meter tree-meter" id="meter" viewBox="0 0 100 6" preserveAspectRatio="none" role="img" aria-label="2 done, 1 running, 1 waits for you, 2 not started"><rect class="dash-track" width="100" height="6"/><rect class="dash-ok" width="33" height="6"/><rect class="dash-time" x="33" width="17" height="6"/><rect class="dash-wait" x="50" width="17" height="6"/></svg>
+
+      <section data-panel="details">
+        <p>Buyers can save their basket and come back to it. The planner keeps this text current when a later chat changes a decision.</p>
+        <p><strong>Done when:</strong> a buyer closes the browser, returns, and finds the basket.</p>
+      </section>
+
+      <section data-panel="tree">
+        <div class="dash-quiet" id="no-tree"><p><strong>No tasks yet</strong> The planner makes them in the planning chat, when the open questions are settled.</p></div>
+        <ul class="tree" id="tree">
+          <li><div class="tree-row"><a href="#tree"><span class="ident">SHOP-31</span> Keep the basket</a><span class="chip" data-s="Done">Done</span></div>
+            <ul>
+              <li><div class="tree-row"><a href="#tree"><span class="ident">SHOP-32</span> Store it in the browser</a><span class="chip" data-s="Done">Done</span></div></li>
+              <li><div class="tree-row"><a href="#tree"><span class="ident">SHOP-33</span> Read it back on return</a><span class="chip" data-s="Running">Running</span></div></li>
+            </ul>
+          </li>
+          <li><div class="tree-row"><a href="#tree"><span class="ident">SHOP-35</span> Show the saved basket</a><span class="meta">waits for SHOP-31</span><span class="chip" data-s="Not started">Not started</span></div></li>
+          <li><div class="tree-row"><a href="#tree"><span class="ident">SHOP-36</span> Drop sold-out items</a><span class="meta">added during the build</span><span class="chip" data-s="Waits for you">Waits for you</span></div></li>
+          <li><div class="tree-row"><a href="#tree">Check the whole feature</a><span class="meta">runs after the last task</span><span class="chip" data-s="Not started">Not started</span></div></li>
+        </ul>
+      </section>
+
+      <section data-panel="comments">
+        <div class="comment-row"><p><strong>Planner</strong> <span class="meta">from the planning chat</span></p><p>Decided: the basket stays in the browser, no account. Items are kept for 30 days.</p><a href="#planning" data-section="planning">Open the chat</a></div>
+        <div class="comment-row"><p><strong>UI</strong> <span class="meta">from a chat with you</span></p><p>Opinion: call the button "Save for later", next to "Check out".</p><a href="#team" data-section="team">Open the chat</a></div>
+        <textarea class="textarea" rows="2" aria-label="Comment" placeholder="Comment on this card"></textarea>
+      </section>
+
+      <section class="card-chat" data-panel="planning" aria-label="Planning chat">
+        <p class="meta">You and Planner. Separate from the comments. Kept with this card, so you can continue it later.</p>
+        <div class="alert" id="no-tool"><h2>No AI tool chosen</h2><section><p>The planner needs one of your AI tools.</p><div class="card-chat-foot"><select class="select" aria-label="AI tool"><option>Claude Code, Sonnet</option></select><button class="btn" data-variant="primary" data-size="sm" type="button">Use it</button></div></section></div>
+        <div class="chat"><div class="chat-viewport" tabindex="0"><div class="chat-content" id="plan-log" role="log" aria-label="Planning conversation"></div></div></div>
+        <details><summary>What the planner was told first</summary><p>You plan under this card only. Ask what is open before you split it. (The rules for when to add tasks are written later.)</p></details>
+        <textarea class="textarea" rows="2" aria-label="Message to the planner" placeholder="Answer, or change the plan"></textarea>
+        <div class="card-chat-foot"><span class="meta">Enter sends. Shift+Enter adds a line.</span><button class="btn" data-variant="outline" data-size="sm" type="button">Send</button></div>
+      </section>
+
+      <section class="card-chat" data-panel="team" aria-label="Chat with UI">
+        <p class="meta">You and UI. It gives an opinion only: it cannot create tasks or change anything.</p>
+        <div class="chat"><div class="chat-viewport" tabindex="0"><div class="chat-content" id="team-log" role="log" aria-label="Conversation with UI"></div></div></div>
+        <textarea class="textarea" rows="2" aria-label="Message to UI" placeholder="Ask UI"></textarea>
+        <div class="card-chat-foot"><span class="meta">Its opinion goes to the comments.</span><button class="btn" data-variant="outline" data-size="sm" type="button">Send</button></div>
+      </section>
+    </div>
+  </div>
+</div>
+</div>
+
+<dialog class="dialog" id="pick" aria-labelledby="pick-h">
+  <div>
+    <header><h2 id="pick-h">Ask a team</h2><p>It gives its opinion in a chat on this card.</p></header>
+    <section><label class="label" for="pick-team">Team</label><select class="select" id="pick-team"><option>UI</option><option>Reviewer</option><option>Tester</option></select></section>
+    <footer><form method="dialog"><button class="btn" data-variant="outline">Cancel</button> <button class="btn" data-variant="primary">Start chat</button></form></footer>
+  </div>
+</dialog>
+
+<script>
+var $ = function (id) { return document.getElementById(id); };
+var states = {
+  idea:     { badge: 'Idea', words: 'Nothing under an idea can be started', button: 'Continue planning', count: '', at: 'planning', log: 'ask' },
+  proposed: { badge: 'Idea', words: '6 tasks proposed', button: 'Approve the plan', count: '6', at: 'tree', log: 'tree' },
+  planned:  { badge: 'Backlog', words: '6 tasks, none started', button: 'Add to a cycle', count: '6', at: 'tree', log: 'tree' },
+  building: { badge: 'Cycle 3', words: '2 of 6 done · 1 running · 1 waits for you', button: 'Answer', count: '2/6', at: 'tree', log: 'tree' },
+  notool:   { badge: 'Idea', words: 'Not planned yet', button: 'Start planning', count: '', at: 'planning', log: 'none' }
+};
+var logs = {
+  ask: [['it', '<p>Two things are open. Should a saved basket need an account? And how long is it kept?</p>'], ['you', 'no account. 30 days']],
+  tree: [['it', '<p>Two things are open. Should a saved basket need an account? And how long is it kept?</p>'], ['you', 'no account. 30 days'],
+         ['it', '<p>Settled. I made 6 tasks and posted the decision to the comments.</p><ul class="chat-did"><li>Created SHOP-31, 32, 33, 35, 36 and the final check</li><li>Updated the card description</li><li>Posted a comment</li></ul>']],
+  team: [['you', 'what should the button say?'], ['it', '<p>"Save for later", next to "Check out".</p><ul class="chat-did"><li>Posted to the card\'s comments</li></ul>']],
+  none: []
+};
+var state, section;
+function chat(box, turns) {
+  box.innerHTML = turns.map(function (t) {
+    var mine = t[0] === 'you';
+    return '<div data-slot="message"' + (mine ? ' data-align="end"' : '') + '><div data-slot="message-content"><div data-slot="bubble" data-variant="' + (mine ? 'muted" data-align="end' : 'ghost') + '"><div data-slot="bubble-content">' + t[1] + '</div></div></div></div>';
+  }).join('');
+}
+function show(name) {
+  section = name;
+  document.querySelectorAll('[data-panel]').forEach(function (p) { p.hidden = p.dataset.panel !== name; });
+  document.querySelectorAll('.window-nav [data-section]').forEach(function (a) {
+    if (a.dataset.section === name) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+  });
+  $('win').classList.remove('shows-list');
+}
+function set(name) {
+  state = name;
+  var s = states[name];
+  var tree = s.count !== '';
+  $('nav-title').textContent = $('title').textContent = 'Save a basket for later';
+  $('nav-key').textContent = 'SHOP-30 · ' + s.badge;
+  $('badge').textContent = s.badge;
+  $('progress-words').textContent = s.words;
+  $('primary').textContent = s.button;
+  $('tree-count').textContent = s.count;
+  $('meter').toggleAttribute('hidden', name !== 'building');
+  $('tree').hidden = !tree;
+  $('no-tree').hidden = tree;
+  $('no-tool').hidden = name !== 'notool';
+  $('team-link').hidden = !tree;
+  document.querySelectorAll('.tree .chip').forEach(function (c) { c.textContent = name === 'building' ? c.dataset.s : name === 'planned' ? 'Not started' : 'Proposed'; });
+  document.querySelectorAll('[data-panel="comments"] .comment-row').forEach(function (r) { r.hidden = !tree; });
+  chat($('plan-log'), logs[s.log]);
+  show(s.at);
+}
+document.addEventListener('click', function (e) {
+  var link = e.target.closest('[data-section]');
+  if (link) { e.preventDefault(); show(link.dataset.section); }
+});
+$('state').addEventListener('change', function () { set(this.value); });
+$('primary').addEventListener('click', function () {
+  var next = { idea: 'planning', proposed: null, planned: null, building: 'planning', notool: 'planning' }[state];
+  if (state === 'proposed') { $('state').value = 'planned'; set('planned'); }
+  else if (next) show(next);
+});
+$('back').addEventListener('click', function () { $('win').classList.add('shows-list'); });
+$('new-chat').addEventListener('click', function () { $('pick').showModal(); });
+$('theme').addEventListener('click', function () {
+  var dark = document.documentElement.classList.toggle('dark');
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+});
+chat($('team-log'), logs.team);
+var q = new URLSearchParams(location.search);
+var first = states[location.hash.slice(1)] ? location.hash.slice(1) : q.get('state') || 'building';
+$('state').value = first;
+set(first);
+if (q.get('show')) show(q.get('show'));
+if (q.has('light')) $('theme').click();
+</script>
+</body>
+</html>
