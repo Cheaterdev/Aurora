@@ -125,10 +125,20 @@ project key and `source`), so a second run never creates a second copy.
 
 ## Keys, existing projects and users
 
-Issues keep their numbers; new issues continue after the highest one. If the
+Issues keep their numbers; new issues continue after the highest one.
+
+Each initiative of the bundle becomes a **top card** with its name and text; the
+target date and a pause are written into the text, and a text too long for a
+card is cut. Its issues become the card's subtasks, unless they already have a
+parent or are too deep, and its documents are linked to the card. Top cards are
+numbered from 100000, so that they never take the number of an issue the source
+creates later. A newer initiative changes the card's title and text, not its
+column, which follows the subtasks. The report counts them as `top_card`.
+
+If the
 project key exists under another name the import is refused unless
 `--into-existing` is given. Importing into an existing project adopts columns,
-types, labels and initiatives of the same name, and is refused when an issue
+types and labels of the same name, and is refused when an issue
 number is already taken by an issue that did not come from this source.
 
 `--map-users` names a JSON object from source user (name or email, exactly as in

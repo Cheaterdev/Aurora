@@ -157,6 +157,7 @@ fn large_bundle() -> String {
             })
         })
         .collect();
+    bundle["initiatives"] = serde_json::json!([]);
     bundle["issues"] = issues.into();
     bundle["comments"] = comments.into();
     bundle["links"] = serde_json::json!([{ "kind": "blocks", "from": 1, "to": MANY }]);

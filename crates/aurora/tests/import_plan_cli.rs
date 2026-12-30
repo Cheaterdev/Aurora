@@ -437,7 +437,7 @@ async fn export_import_verify_and_import_again() {
     );
     let report = text(&again);
     assert!(again.status.success(), "{report}");
-    for kind in ["issue", "comment", "link", "document", "initiative"] {
+    for kind in ["issue", "comment", "link", "document", "top_card"] {
         let none_new = format!("{kind:14} {:>8} {:>8}", 0, 0);
         assert!(report.contains(&none_new), "{kind}:\n{report}");
     }

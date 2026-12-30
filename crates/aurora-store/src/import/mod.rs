@@ -6,6 +6,7 @@
 //! automations and webhooks ignore.
 
 mod bundle;
+pub(crate) mod top_cards;
 mod verify;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -20,7 +21,7 @@ pub use verify::{Verification, VerifyCount, verify, verify_file};
 use crate::StoreError;
 use crate::auth::{Principal, Role, Scope};
 use crate::documents::{self, DocumentPatch, DocumentTarget, NewDocument};
-use crate::initiatives::{self, InitiativePatch, InitiativeStatus, NewInitiative};
+use crate::initiatives::InitiativeStatus;
 use crate::issues::{self, IssuePatch, MoveTarget, NewIssue};
 use crate::links::{self, LinkKind};
 use crate::projects::{self, ImportedOrigin, NewColumn, Project, invalid};
@@ -51,7 +52,7 @@ pub struct Count {
 pub struct Report {
     pub project: String,
     pub dry_run: bool,
-    /// Per kind: project, column, type, label, initiative, issue, link,
+    /// Per kind: project, column, type, label, top_card, issue, link,
     /// comment, document, document_link.
     pub counts: BTreeMap<&'static str, Count>,
     /// Source users without a mapping.
@@ -211,11 +212,11 @@ fn run(
     let columns = run.columns(bundle, created_project)?;
     let types = run.types(bundle)?;
     let labels = run.labels(bundle)?;
-    let initiatives = run.initiatives(bundle)?;
-    let archive = run.issues(bundle, &columns, &types, &labels, &initiatives)?;
+    let top_cards = run.top_cards(bundle, &types)?;
+    let archive = run.issues(bundle, &columns, &types, &labels, &top_cards)?;
     run.links(bundle)?;
     run.comments(bundle)?;
-    run.documents(bundle, &initiatives)?;
+    run.documents(bundle, &top_cards)?;
     // Last, so that links and comments land on live issues.
     for number in archive {
         about(
@@ -245,7 +246,7 @@ impl Run<'_, '_> {
             "column" => "SELECT 1 FROM \"column\" WHERE id = s.aurora_id AND project_id = ?4",
             "type" => "SELECT 1 FROM issue_type WHERE id = s.aurora_id AND project_id = ?4",
             "label" => "SELECT 1 FROM label WHERE id = s.aurora_id AND project_id = ?4",
-            "initiative" => "SELECT 1 FROM initiative WHERE id = s.aurora_id AND project_id = ?4",
+            "top_card" => "SELECT 1 FROM issue WHERE id = s.aurora_id AND project_id = ?4",
             "issue" => "SELECT 1 FROM issue WHERE id = s.aurora_id AND project_id = ?4",
             "comment" => {
                 "SELECT 1 FROM comment m JOIN issue i ON i.id = m.issue_id
@@ -397,82 +398,6 @@ impl Run<'_, '_> {
         Ok(ids)
     }
 
-    fn initiatives(&mut self, bundle: &Bundle) -> Result<BTreeMap<String, i64>, StoreError> {
-        let mut ids = BTreeMap::new();
-        for item in &bundle.initiatives {
-            let what = format!("initiative {}", item.name);
-            let known = self.known("initiative", &item.id)?;
-            let id = match known {
-                Some(known) if !known.older_than(item.updated) => {
-                    self.report.count("initiative").skipped += 1;
-                    ids.insert(item.id.clone(), known.id);
-                    continue;
-                }
-                Some(known) => {
-                    // The status of an idea follows its stage, not the source.
-                    let status = match crate::ideas::of_initiative(self.tx, known.id)? {
-                        Some(_) => None,
-                        None => Some(item.status.unwrap_or(InitiativeStatus::Planned)),
-                    };
-                    let patch = InitiativePatch {
-                        name: Some(item.name.clone()),
-                        description: Some(item.description.clone()),
-                        status,
-                        target_date: Some(item.target_date.clone()),
-                    };
-                    about(
-                        &what,
-                        initiatives::update_initiative(
-                            self.tx,
-                            self.now,
-                            &self.actor,
-                            &self.project.key,
-                            known.id,
-                            patch,
-                        ),
-                    )?;
-                    self.report.count("initiative").updated += 1;
-                    known.id
-                }
-                None => {
-                    // One of that name is adopted, like a column or a label.
-                    if let Some(id) = self.id_by_name("initiative", &item.name)? {
-                        self.report.count("initiative").skipped += 1;
-                        self.remember("initiative", &item.id, id, Some(item.updated))?;
-                        ids.insert(item.id.clone(), id);
-                        continue;
-                    }
-                    let new = NewInitiative {
-                        name: item.name.clone(),
-                        description: item.description.clone(),
-                        status: item.status,
-                        target_date: item.target_date.clone(),
-                    };
-                    about(
-                        &what,
-                        initiatives::create_initiative(
-                            self.tx,
-                            self.now,
-                            &self.actor,
-                            &self.project.key,
-                            new,
-                        ),
-                    )?;
-                    self.report.count("initiative").created += 1;
-                    self.id_by_name("initiative", &item.name)?
-                        .ok_or_else(|| invalid(format!("{what} was not stored")))?
-                }
-            };
-            self.tx.execute(
-                "UPDATE initiative SET created = ?1, updated = ?2 WHERE id = ?3",
-                params![item.created, item.updated, id],
-            )?;
-            self.remember("initiative", &item.id, id, Some(item.updated))?;
-            ids.insert(item.id.clone(), id);
-        }
-        Ok(ids)
-    }
-
     /// The Aurora user a source user is mapped to.
     fn user(&mut self, name: &str) -> Result<Option<i64>, StoreError> {
         let Some(target) = self.options.users.get(name) else {
@@ -501,9 +426,11 @@ impl Run<'_, '_> {
         columns: &BTreeMap<String, i64>,
         types: &BTreeMap<String, i64>,
         labels: &BTreeMap<String, i64>,
-        initiative_ids: &BTreeMap<String, i64>,
+        top_cards: &BTreeMap<String, i64>,
     ) -> Result<Vec<i64>, StoreError> {
         let key = self.project.key.clone();
+        let may_go_under = top_cards::may_go_under_a_card(&bundle.issues);
+        let mut too_deep = 0;
         let depth = depths(
             "issue",
             &bundle.issues.iter().map(|i| (i.number, i.parent)).collect(),
@@ -545,10 +472,16 @@ impl Run<'_, '_> {
                 .iter()
                 .filter_map(|l| labels.get(l).copied())
                 .collect();
-            let initiative = issue
-                .initiative
-                .as_ref()
-                .and_then(|i| initiative_ids.get(i).copied());
+            let mut parent = issue.parent;
+            if let Some(card) = issue.initiative.as_ref().and_then(|i| top_cards.get(i))
+                && parent.is_none()
+            {
+                if may_go_under.contains(&issue.number) {
+                    parent = Some(*card);
+                } else {
+                    too_deep += 1;
+                }
+            }
             let id = match known {
                 Some(known) => {
                     let (number, archived, current_column): (i64, bool, i64) = self.tx.query_row(
@@ -572,7 +505,6 @@ impl Run<'_, '_> {
                         description: Some(Some(issue.description.clone())),
                         type_id: Some(type_id),
                         assignee_id: assignee,
-                        initiative: Some(initiative),
                         priority: Some(issue.priority),
                         labels: Some(label_ids),
                         ..IssuePatch::default()
@@ -627,7 +559,7 @@ impl Run<'_, '_> {
                         assignee_id: assignee.flatten(),
                         context_id: None,
                         parent: None,
-                        initiative,
+                        initiative: None,
                         priority: issue.priority,
                         labels: label_ids,
                     };
@@ -640,7 +572,7 @@ impl Run<'_, '_> {
                 }
             };
             self.remember("issue", &issue.id, id, Some(issue.updated))?;
-            parents.push((issue.number, issue.parent, known.is_some()));
+            parents.push((issue.number, parent, known.is_some()));
             if issue.archived {
                 archive.push(issue.number);
             }
@@ -663,6 +595,11 @@ impl Run<'_, '_> {
                 format!("issue {number}"),
                 issues::update_issue(self.tx, self.now, &self.actor, &key, number, patch),
             )?;
+        }
+        if too_deep > 0 {
+            self.report.not_imported.push(format!(
+                "issues with too many levels of subtasks to go under their initiative's card: {too_deep}"
+            ));
         }
         archive.reverse();
         Ok(archive)
@@ -828,7 +765,7 @@ impl Run<'_, '_> {
     fn documents(
         &mut self,
         bundle: &Bundle,
-        initiative_ids: &BTreeMap<String, i64>,
+        top_cards: &BTreeMap<String, i64>,
     ) -> Result<(), StoreError> {
         let key = self.project.key.clone();
         let depth = depths(
@@ -898,13 +835,13 @@ impl Run<'_, '_> {
             self.remember("document", &document.id, id, Some(document.updated))?;
             ids.insert(&document.id, id);
 
-            let issues = document.issues.iter().map(|n| DocumentTarget::Issue(*n));
-            let linked = document
-                .initiatives
+            let cards = document.initiatives.iter().filter_map(|i| top_cards.get(i));
+            for target in document
+                .issues
                 .iter()
-                .filter_map(|i| initiative_ids.get(i))
-                .map(|i| DocumentTarget::Initiative(*i));
-            for target in issues.chain(linked) {
+                .chain(cards)
+                .map(|n| DocumentTarget::Issue(*n))
+            {
                 if verify::document_linked(self.tx, self.project.id, id, target)? {
                     self.report.count("document_link").skipped += 1;
                     continue;

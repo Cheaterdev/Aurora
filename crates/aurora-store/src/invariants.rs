@@ -504,10 +504,14 @@ fn state_agreement(conn: &Connection) -> Result<Finding, StoreError> {
 // ---- tables ----
 
 fn issue_numbering(conn: &Connection) -> Result<Finding, StoreError> {
+    // Top cards made by an import sit above the numbers handed out in turn.
+    let imported = crate::import::top_cards::FIRST_NUMBER;
     let violations = lines(
         conn,
-        "SELECT 'project ' || p.key || ': next number ' || p.next_issue_number || ' is not above the highest issue number ' || m.max_number
-         FROM project p JOIN (SELECT project_id, MAX(number) AS max_number FROM issue GROUP BY project_id) m
+        &format!(
+            "SELECT 'project ' || p.key || ': next number ' || p.next_issue_number || ' is not above the highest issue number ' || m.max_number
+         FROM project p JOIN (SELECT project_id, MAX(number) AS max_number FROM issue
+                              WHERE number < {imported} GROUP BY project_id) m
               ON m.project_id = p.id
          WHERE p.next_issue_number <= m.max_number
          UNION ALL
@@ -515,7 +519,8 @@ fn issue_numbering(conn: &Connection) -> Result<Finding, StoreError> {
          FROM issue i JOIN project p ON p.id = i.project_id
          GROUP BY i.project_id, i.number HAVING COUNT(*) > 1
          UNION ALL
-         SELECT 'issue ' || id || ' has the number ' || number FROM issue WHERE number < 1",
+         SELECT 'issue ' || id || ' has the number ' || number FROM issue WHERE number < 1"
+        ),
         |r| r.get(0),
     )?;
     let projects = count(conn, "SELECT COUNT(*) FROM project")?;

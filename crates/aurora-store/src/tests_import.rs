@@ -12,7 +12,7 @@ use crate::migrations::MIGRATIONS;
 use crate::webhooks::{self, NewWebhook, UrlPolicy};
 use crate::workflow_engine::{self as engine, NodeStarter, StartNode};
 use crate::workflows::rule_view;
-use crate::{OpenOptions, Store, StoreError, agents, initiatives, invariants, projects, snapshot};
+use crate::{OpenOptions, Store, StoreError, agents, invariants, projects, snapshot};
 
 /// The rule here only comments, so the engine never asks for a run.
 struct NoAgents;
@@ -122,7 +122,7 @@ async fn the_sample_imports_with_exact_counts_and_keys() {
         ("column", count(3, 0, 0)),
         ("type", count(2, 0, 0)),
         ("label", count(2, 0, 0)),
-        ("initiative", count(1, 0, 0)),
+        ("top_card", count(1, 0, 0)),
         ("issue", count(3, 0, 0)),
         ("link", count(2, 0, 0)),
         ("comment", count(4, 0, 0)),
@@ -153,9 +153,20 @@ async fn the_sample_imports_with_exact_counts_and_keys() {
         "SELECT group_concat(number) FROM (SELECT number FROM issue ORDER BY number)",
     )
     .await;
-    assert_eq!(numbers, "3,12,40");
+    assert_eq!(numbers, "3,12,40,100000");
     let next = "SELECT next_issue_number FROM project WHERE key = 'DEMO'";
     assert_eq!(number(&store, next).await, 41);
+    let under = "SELECT p.number FROM issue i JOIN issue p ON p.id = i.parent_id
+                 WHERE i.number = 3";
+    assert_eq!(number(&store, under).await, 100_000);
+    let card = "SELECT title || '|' || description || '|' || created FROM issue
+                WHERE number = 100000";
+    assert_eq!(
+        text(&store, card).await,
+        "First release|Ship it\n\nTarget date: 2030-01-31|1000"
+    );
+    let initiatives = "SELECT COUNT(*) FROM initiative";
+    assert_eq!(number(&store, initiatives).await, 0);
     let times = "SELECT created * 10000 + updated FROM issue WHERE number = 12";
     assert_eq!(number(&store, times).await, 1100 * 10000 + 2100);
     let child = "SELECT p.number FROM issue i JOIN issue p ON p.id = i.parent_id
@@ -469,11 +480,7 @@ async fn a_reused_id_is_not_taken_for_the_deleted_import() {
     let (_dir, store) = world().await;
     run(&store, 10_000, sample(), mapped()).await.unwrap();
     let label = "SELECT id FROM label WHERE name = 'urgent-fix'";
-    let initiative = "SELECT id FROM initiative WHERE name = 'First release'";
-    let (old_label, old_initiative) = (
-        number(&store, label).await,
-        number(&store, initiative).await,
-    );
+    let old_label = number(&store, label).await;
     store
         .write(move |tx| {
             let owner = Principal {
@@ -482,32 +489,40 @@ async fn a_reused_id_is_not_taken_for_the_deleted_import() {
                 scope: Scope::Write,
             };
             projects::delete_label(tx, 11_000, &owner, "DEMO", old_label)?;
-            initiatives::delete_initiative(tx, 11_000, &owner, "DEMO", old_initiative)?;
             projects::create_label(tx, 11_001, &owner, "DEMO", "unrelated", "#000000")?;
-            let new = initiatives::NewInitiative {
-                name: "Other work".into(),
-                description: None,
-                status: None,
-                target_date: None,
-            };
-            initiatives::create_initiative(tx, 11_001, &owner, "DEMO", new)?;
             Ok(())
         })
         .await
         .unwrap();
-    // The new rows took the ids of the deleted ones.
+    // The new row took the id of the deleted one.
     let reused = "SELECT id FROM label WHERE name = 'unrelated'";
     assert_eq!(number(&store, reused).await, old_label);
-    let reused = "SELECT id FROM initiative WHERE name = 'Other work'";
-    assert_eq!(number(&store, reused).await, old_initiative);
 
     let report = run(&store, 20_000, sample(), mapped()).await.unwrap();
     assert_eq!(report.counts["label"], count(1, 0, 1));
-    assert_eq!(report.counts["initiative"], count(1, 0, 0));
+    assert_eq!(report.counts["top_card"], count(0, 0, 1));
     assert_ne!(number(&store, label).await, old_label);
-    assert_ne!(number(&store, initiative).await, old_initiative);
-    let untouched = "SELECT COUNT(*) FROM initiative WHERE name = 'Other work'";
-    assert_eq!(number(&store, untouched).await, 1);
+    assert_sound(&store).await;
+    store.close().await;
+}
+
+#[tokio::test]
+async fn a_later_issue_takes_its_source_number_under_the_same_top_card() {
+    let (_dir, store) = world().await;
+    run(&store, 10_000, sample(), mapped()).await.unwrap();
+
+    let mut newer = sample();
+    let mut issue = newer.issues[1].clone();
+    (issue.id, issue.number, issue.title) = ("i41".into(), 41, "Fold the map".into());
+    newer.issues.push(issue);
+    let report = run(&store, 20_000, newer, mapped()).await.unwrap();
+    assert_eq!(report.counts["issue"].created, 1);
+    assert_eq!(report.counts["top_card"], count(0, 0, 1));
+    let under = "SELECT p.number FROM issue i JOIN issue p ON p.id = i.parent_id
+                 WHERE i.number = 41";
+    assert_eq!(number(&store, under).await, 100_000);
+    let next = "SELECT next_issue_number FROM project WHERE key = 'DEMO'";
+    assert_eq!(number(&store, next).await, 42);
     assert_sound(&store).await;
     store.close().await;
 }
