@@ -1341,6 +1341,55 @@ async fn a_remote_run_of_a_tool_without_an_adapter_reports_no_cost() {
 }
 
 #[tokio::test]
+async fn a_later_run_on_a_worker_resumes_the_session_and_a_review_does_not_replace_it() {
+    let (_dir, db) = db();
+    let server = Server::start(&db, Some(PUBLIC_URL), true).await;
+    let (agent, _) = server.world().await;
+    let (_, key) = server.worker("OFFICE-PC").await;
+
+    // Runs once on card 1, the program reporting `session`; returns the
+    // arguments the worker was told to add.
+    let work = async |session: &str, review: bool| {
+        let run = server.start_run(agent, 1).await;
+        if review {
+            server
+                .store
+                .write(move |tx| {
+                    tx.execute(
+                        "UPDATE run SET workflow_link = 'review' WHERE id = ?1",
+                        [run],
+                    )?;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+        }
+        let offer = claim_with(&server, &key, run, "claude").await;
+        let lease = offer["lease_id"].as_str().unwrap();
+        let init = json!({"type": "system", "subtype": "init", "session_id": session});
+        let reply = send_output(&server, &key, run, lease, 0, &format!("{init}\n")).await;
+        assert_eq!(reply.status, 200, "{}", reply.body);
+        let finish = server
+            .call(
+                "POST",
+                &format!("/worker/runs/{run}/finish"),
+                &key,
+                Some(json!({"lease_id": lease, "end": "exited", "exit_code": 0})),
+                None,
+            )
+            .await;
+        assert_eq!(finish.status, 200, "{}", finish.body);
+        offer["extra_args"].clone()
+    };
+
+    assert_eq!(work("s-build", false).await, json!([]));
+    assert_eq!(work("s-build", false).await, json!(["--resume", "s-build"]));
+    assert_eq!(work("s-review", true).await, json!([]));
+    assert_eq!(work("s-build", false).await, json!(["--resume", "s-build"]));
+    assert_checks(&server).await;
+}
+
+#[tokio::test]
 async fn a_worker_gets_the_settings_of_the_agent_team() {
     let (_dir, db) = db();
     let server = Server::start(&db, Some(PUBLIC_URL), true).await;
