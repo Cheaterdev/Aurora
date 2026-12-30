@@ -1662,7 +1662,8 @@ async fn a_workflow_summons_a_team_that_only_answers_and_proposes() {
     assert!(
         answer.starts_with("Looks sound.")
             && !answer.contains("Summoned for advice")
-            && answer.contains("Not proposed, checker has no right to create tasks: Cover it"),
+            && answer.contains("Not proposed, checker has no right to create tasks: Cover it")
+            && answer.contains("[Give the team the right](/settings/teams?team="),
         "{answer}"
     );
     // The mark is read from the run the comment was written by.

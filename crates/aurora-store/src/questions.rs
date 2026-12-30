@@ -424,7 +424,9 @@ fn propose(
     let named = team.unwrap_or(&own);
     if agents::may_not_create_tasks(tx, actor.user_id)? {
         return Ok(format!(
-            "Not proposed, {own} has no right to create tasks: {title}. {details}"
+            "Not proposed, {own} has no right to create tasks: {title}. {details} \
+             ([Give the team the right](/settings/teams?team={}&section=rights))",
+            actor.user_id
         ));
     }
     let from = format!("Proposed from {project}-{number} ");

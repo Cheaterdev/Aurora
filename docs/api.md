@@ -3207,7 +3207,8 @@ created, messages: [{id, from_team, body, comment_id, created}], turn, rules}`.
 ### Planning in a chat
 
 An agent team creates or proposes cards only with the right `creates_tasks`
-(`PATCH /agents/{id}`, owner only). No team has it but the built-in planner.
+(`PATCH /agents/{id}`, owner only; in the pages: Settings › Teams, the team,
+Rights). At first only the built-in planner has it.
 Without it, REST, MCP, `create_follow_up`, a triage split and a `PROPOSE` line
 in advice are refused (`403`, or a line saying so in the posted advice). A
 workflow's own create action, and a node run limited to rights the owner gave
@@ -3226,7 +3227,7 @@ A person only (`403` for an agent's key). Body `{"agent": id}`. `201` with the
 person's chat with that team on the card, made when there is none. `{"agent": 0}`
 is the planner: a team with `creates_tasks` working in the project, else the
 built-in `planner`, made or added to the project then (`422` when it is switched
-off). `422` when
+off or the owner took the right from it). `422` when
 the team is off or does not work in the project. A new chat writes one
 `chat.started` event. Takes a request id.
 

@@ -750,7 +750,7 @@ fn create(
     {
         return Err(Rejection::Forbidden(
             "this team has no right to create or propose cards; say what is needed in a comment \
-             instead"
+             instead. The owner can give the right under Settings > Teams, this team, Rights"
                 .into(),
         )
         .into());

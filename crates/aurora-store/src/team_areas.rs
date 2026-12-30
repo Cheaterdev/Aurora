@@ -367,7 +367,7 @@ fn field_words(field: &str) -> &'static str {
         "auto_restart" => "restart after a usage limit",
         "on_assign" | "on_mention" => "when it starts",
         "context_mode" => "base session",
-        "manage_contexts" | "manage_automations" | "manage_workflows" => "rights",
+        "creates_tasks" | "manage_contexts" | "manage_automations" | "manage_workflows" => "rights",
         _ => "settings",
     }
 }

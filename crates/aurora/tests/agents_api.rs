@@ -1245,6 +1245,39 @@ async fn the_agent_form_offers_claude_settings_and_leaves_other_programs_alone()
 }
 
 #[tokio::test]
+async fn the_team_window_shows_and_records_the_right_to_create_tasks() {
+    let server = Server::start().await;
+    let owner = Some(server.owner.as_str());
+    let made = server
+        .owner(
+            "POST",
+            "/agents",
+            Some(json!({"name": "helper", "command": "claude"})),
+        )
+        .await;
+    let id = made["id"].as_i64().unwrap();
+    let team = format!("/settings/teams?team={}&section=rights", made["user_id"]);
+    let switch = |body: &str| {
+        let at = body.find("name=\"creates_tasks\"").expect("the switch");
+        body[at..].split('>').next().unwrap().contains("checked")
+    };
+    assert!(!switch(&server.raw("GET", &team, owner, "").await.body));
+
+    for given in [true, false] {
+        server
+            .owner(
+                "PATCH",
+                &format!("/agents/{id}"),
+                Some(json!({"creates_tasks": given})),
+            )
+            .await;
+        let page = server.raw("GET", &team, owner, "").await;
+        assert_eq!(switch(&page.body), given);
+        assert!(page.body.contains("Changed rights"), "{}", page.body);
+    }
+}
+
+#[tokio::test]
 async fn the_page_script_and_styles_carry_the_agent_screens() {
     let server = Server::start().await;
     let owner = Some(server.owner.as_str());
@@ -1261,6 +1294,7 @@ async fn the_page_script_and_styles_carry_the_agent_screens() {
     for needle in [
         "new-key",
         "edit-agent",
+        "creates_tasks: e.creates_tasks.checked",
         "claude mcp add",
         "revoke-key",
         "delete-agent",

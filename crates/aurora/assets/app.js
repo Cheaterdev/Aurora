@@ -1543,6 +1543,7 @@
       args: e.args.value.split(/\r?\n/).filter(function (line) { return line !== ''; }),
       instructions: e.instructions.value,
       role: e.sort.value === 'coordinator' ? 'coordinator' : 'worker',
+      creates_tasks: e.creates_tasks.checked,
       manage_contexts: e.manage_contexts.checked,
       manage_automations: e.manage_automations.checked,
       manage_workflows: e.manage_workflows.checked,

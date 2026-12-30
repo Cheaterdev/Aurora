@@ -741,8 +741,9 @@ costs.
 **The planner** also adds the card's subtasks from its chat, and can change and
 link them, but nothing outside the card. Under an idea card nothing starts.
 Aurora makes the team `planner` at the first **Start planning**. It is the only
-team that creates cards until the owner gives another the right
-([api.md](api.md#planning-in-a-chat)).
+team that creates cards until the owner gives another the right: Settings ›
+Teams, the team, Rights, **Create and propose tasks**. The same switch takes it
+away ([api.md](api.md#planning-in-a-chat)).
 
 The owner can give a team **chat rules** (Settings › Teams, the team, Chats):
 text added to the first message of every chat with it, for example what to ask

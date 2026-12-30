@@ -392,6 +392,7 @@ fn rights(agent: &Agent) -> Markup {
         section.window-block {
             h3 { "In the tracker" }
             p.meta { "What the team's own key may manage in its projects." }
+            (switch("creates_tasks", agent.creates_tasks, "Create and propose tasks, and add subtasks from a card's chat"))
             (switch("manage_contexts", agent.manage_contexts, "Change its own instructions and folders (a person approves instructions)"))
             (switch("manage_automations", agent.manage_automations, "Manage automations"))
             (switch("manage_workflows", agent.manage_workflows, "Manage workflows"))

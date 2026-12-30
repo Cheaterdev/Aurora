@@ -72,7 +72,12 @@ pub fn open_planner(
         scope: Scope::Write,
     };
     let agent_id = match planner(tx, project)? {
-        None => return Err(invalid("the planner is switched off")),
+        None => {
+            return Err(invalid(
+                "the planner cannot plan: under Settings > Teams, open it and check that it \
+                 takes work (Overview) and may create tasks (Rights)",
+            ));
+        }
         Some(NEW_PLANNER) => match builtin(tx)? {
             Some((id, _)) => {
                 let mut projects = agents::agent_config(tx, id)?.projects;
