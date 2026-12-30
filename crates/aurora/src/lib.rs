@@ -23,7 +23,6 @@ pub mod extensions;
 pub mod gate_recheck;
 pub mod gitwork;
 pub mod housekeeping;
-mod ideas;
 pub mod idem;
 pub mod import;
 mod inbox;

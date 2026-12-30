@@ -104,8 +104,7 @@ impl Server {
     /// - card 2's run ended needing a person (run 1), and card 2 blocks 7;
     /// - card 3 has a workflow link waiting for confirmation;
     /// - card 4 has a "Waiting for a person" marker;
-    /// - card 5 carries the hold label of the enabled workflow `build`;
-    /// - idea 1 has an open question, idea 2 a proposed breakdown.
+    /// - card 5 carries the hold label of the enabled workflow `build`.
     async fn every_kind(&self) {
         let now = aurora_store::now_millis();
         self.api(
@@ -215,27 +214,6 @@ impl Server {
             vec![3, 4, now - 3 * DAY],
         )
         .await;
-        self.sql(
-            "INSERT INTO initiative (id, project_id, name, created, updated)
-             VALUES (101, 1, 'A faster board', ?1, ?1), (102, 1, 'Dark exports', ?1, ?1)",
-            vec![now - 4 * DAY],
-        )
-        .await;
-        self.sql(
-            "INSERT INTO idea_record (id, project_id, number, initiative_id, stage, author_id,
-                                      author_kind, created, updated)
-             VALUES (1, 1, 1, 101, 'needs_answers', 1, 'person', ?1, ?1),
-                    (2, 1, 2, 102, 'breakdown_proposed', 1, 'person', ?1, ?1)",
-            vec![now - 4 * DAY],
-        )
-        .await;
-        self.sql(
-            "INSERT INTO initiative_requirement (initiative_id, text, kind, position, author_id,
-                                                 author_kind, created, updated)
-             VALUES (101, 'Which boards?', 'question', 1, 1, 'assistant', ?1, ?1)",
-            vec![now - 4 * DAY],
-        )
-        .await;
     }
 }
 
@@ -274,7 +252,7 @@ async fn every_kind_is_listed_by_project_and_kind_with_its_evidence() {
     server.every_kind().await;
     let body = server.page("/inbox").await;
 
-    assert!(body.contains("8 items wait"), "{body}");
+    assert!(body.contains("6 items wait"), "{body}");
     assert!(body.contains("Demo board"));
     // The kinds in the order of urgency.
     let groups = [
@@ -283,13 +261,11 @@ async fn every_kind_is_listed_by_project_and_kind_with_its_evidence() {
         "Workflow links to confirm (1)",
         "Workflows waiting at a limit (1)",
         "Held cards (1)",
-        "Initiatives with open questions (1)",
-        "Initiatives with a proposed breakdown (1)",
     ];
     let places: Vec<usize> = groups.iter().map(|g| at(&body, g)).collect();
     assert!(places.windows(2).all(|w| w[0] < w[1]), "{places:?}");
 
-    // Each item opens its card or idea, a run its own evidence.
+    // Each item opens its card, a run its own evidence.
     for link in [
         "href=\"/p/DEMO/1\"",
         "href=\"/p/DEMO/2\"",
@@ -297,8 +273,6 @@ async fn every_kind_is_listed_by_project_and_kind_with_its_evidence() {
         "href=\"/p/DEMO/4\"",
         "href=\"/p/DEMO/5\"",
         "href=\"/p/DEMO/8\"",
-        "href=\"/p/DEMO/ideas/1\"",
-        "href=\"/p/DEMO/ideas/2\"",
         "href=\"/p/DEMO/runs/1\"",
     ] {
         at(&body, link);
@@ -308,7 +282,6 @@ async fn every_kind_is_listed_by_project_and_kind_with_its_evidence() {
         "card 6 waits on nobody"
     );
     assert!(body.contains("ready for confirmation: look at the page"));
-    assert!(body.contains("1 open question(s) about the idea"));
     assert!(body.contains("the card carries the label &quot;hold&quot;"));
 
     // Card 1 holds up two open cards, so it comes before the older card 8.
@@ -332,9 +305,9 @@ async fn the_navigation_counts_what_waits_on_every_page() {
     for path in ["/inbox", "/runs", "/p/DEMO"] {
         let body = server.page(path).await;
         let entry = nav_entry(&body);
-        assert!(entry.contains("8 waiting"), "{path}: {entry}");
-        assert!(entry.contains("<span class=\"rail-badge\" aria-hidden=\"true\">8</span>"));
-        assert!(body.contains("Inbox (8 waiting)"), "{path}: the phone menu");
+        assert!(entry.contains("6 waiting"), "{path}: {entry}");
+        assert!(entry.contains("<span class=\"rail-badge\" aria-hidden=\"true\">6</span>"));
+        assert!(body.contains("Inbox (6 waiting)"), "{path}: the phone menu");
     }
 
     // Settling a decision takes it off the count.
@@ -342,7 +315,7 @@ async fn the_navigation_counts_what_waits_on_every_page() {
         .sql("UPDATE issue_confirmation SET state = 'confirmed'", vec![])
         .await;
     let body = server.page("/runs").await;
-    assert!(nav_entry(&body).contains("6 waiting"));
+    assert!(nav_entry(&body).contains("4 waiting"));
 }
 
 #[tokio::test]
@@ -370,11 +343,7 @@ async fn the_filters_are_a_plain_form_and_narrow_the_list() {
     assert!(held.contains("<option value=\"held\" selected>"), "{held}");
     assert!(held.contains("Clear filters"));
     // The total stays the inbox's, not the filter's.
-    assert!(held.contains("8 items wait"));
-
-    let ideas = server.page("/inbox?project=DEMO&kind=idea_questions").await;
-    assert!(ideas.contains("href=\"/p/DEMO/ideas/1\""));
-    assert!(!ideas.contains("href=\"/p/DEMO/ideas/2\""));
+    assert!(held.contains("6 items wait"));
 
     for path in ["/inbox?project=NOPE", "/inbox?kind=nonsense"] {
         let none = server.page(path).await;

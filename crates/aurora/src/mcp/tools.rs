@@ -22,10 +22,6 @@ use aurora_store::cycle_check;
 use aurora_store::cycles::{self, CycleState};
 use aurora_store::documents::{self, DocumentPatch, NewDocument};
 use aurora_store::failpoints::{self, Point};
-use aurora_store::idea_evaluation::{self, EvaluationStatus};
-use aurora_store::ideas;
-use aurora_store::initiative_content;
-use aurora_store::initiatives::{self, InitiativeStatus};
 use aurora_store::intake::{self, MarkPatch};
 use aurora_store::issues::{self, IssueFilter, IssuePatch, MoveTarget, NewIssue, ParentFilter};
 use aurora_store::links::{self, LinkKind};
@@ -42,9 +38,6 @@ use aurora_store::workflows::rule_view;
 use aurora_store::workflows::{self, Draft, Edit, PauseRequest};
 use aurora_store::{Rejection, Store, StoreError, now_millis, workflow_engine};
 use aurora_store::{artifact_review, artifacts, test_definitions, validation_policy};
-use aurora_store::{
-    idea_delivery, idea_discovery, idea_planner, idea_planning, idea_replanning, workflow_limits,
-};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
@@ -178,88 +171,6 @@ fn with(
     base
 }
 
-/// The schema of a tool that acts on one idea.
-fn idea_schema(more: Vec<(&str, Value)>, required: &[&str]) -> Value {
-    let mut properties = vec![
-        ("project", string("Project key, e.g. TRK")),
-        ("number", integer("Idea number")),
-    ];
-    properties.extend(more);
-    let mut all = vec!["project", "number"];
-    all.extend_from_slice(required);
-    object(properties, &all)
-}
-
-/// The schema of a planning tool: the idea, named by its number or by the
-/// initiative it is.
-fn planning_schema(more: Vec<(&str, Value)>, required: &[&str]) -> Value {
-    let mut properties = vec![
-        ("project", string("Project key, e.g. TRK")),
-        ("initiative", integer("Initiative id; or give `number`")),
-        (
-            "number",
-            integer("Idea number, instead of the initiative id"),
-        ),
-    ];
-    properties.extend(more);
-    let mut all = vec!["project"];
-    all.extend_from_slice(required);
-    object(properties, &all)
-}
-
-/// The number a planning tool means.
-async fn planned_number(store: &Store, args: &mut Args, key: &str) -> Result<i64, String> {
-    if !args.map.contains_key("initiative") {
-        return args.req_i64("number");
-    }
-    let id = args.req_i64("initiative")?;
-    if args.map.contains_key("number") {
-        return Err("give `initiative` or `number`, not both".to_string());
-    }
-    let key = key.to_string();
-    store
-        .read(move |c| idea_planner::number_of(c, &key, id))
-        .await
-        .map_err(describe)
-}
-
-/// The schema of a tool that acts on one initiative.
-fn initiative_schema(more: Vec<(&str, Value)>, required: &[&str]) -> Value {
-    let mut properties = vec![
-        ("project", string("Project key, e.g. TRK")),
-        ("id", integer("Initiative id")),
-    ];
-    properties.extend(more);
-    let mut all = vec!["project", "id"];
-    all.extend_from_slice(required);
-    object(properties, &all)
-}
-
-fn initiative_props() -> Vec<(&'static str, Value)> {
-    vec![
-        ("description", string("The text: what it is for")),
-        (
-            "status",
-            json!({"type": "string", "enum": ["proposed", "planned", "active", "paused", "completed", "canceled"]}),
-        ),
-        ("target_date", string("YYYY-MM-DD")),
-    ]
-}
-
-fn requirement_props() -> Vec<(&'static str, Value)> {
-    vec![
-        ("text", string("The requirement")),
-        (
-            "kind",
-            json!({"type": "string", "enum": ["must", "should", "question"]}),
-        ),
-        (
-            "status",
-            json!({"type": "string", "enum": ["open", "answered", "covered"]}),
-        ),
-    ]
-}
-
 fn column_props() -> Vec<(&'static str, Value)> {
     vec![
         ("column_id", integer("Column id (from get_project)")),
@@ -357,7 +268,7 @@ fn build_specs() -> Vec<Spec> {
         ),
         read_spec(
             "get_project",
-            "Describe one project: its columns with state types (use state types, not names, to decide what a column means), issue types, labels and initiatives with progress. Call this before creating or moving issues to learn the ids.",
+            "Describe one project: its columns with state types (use state types, not names, to decide what a column means), issue types and labels. Call this before creating or moving issues to learn the ids.",
             object(vec![project()], &["project"]),
         ),
         read_spec(
@@ -442,7 +353,6 @@ fn build_specs() -> Vec<Spec> {
                             string("Team or user name to assign, instead of assignee_id"),
                         ),
                         ("parent", link_to_schema()),
-                        ("initiative", integer("Initiative id of the same project")),
                         ("priority", priority_schema(false)),
                         ("labels", labels_schema("Label ids or names")),
                     ],
@@ -486,7 +396,7 @@ fn build_specs() -> Vec<Spec> {
         ),
         write_spec(
             "update_issue",
-            "Change fields of an issue; only the arguments you pass change, and null clears description, assignee_id, assignee, parent, initiative and priority. labels replaces the whole label set. To change the column use move_issue.",
+            "Change fields of an issue; only the arguments you pass change, and null clears description, assignee_id, assignee, parent and priority. labels replaces the whole label set. To change the column use move_issue.",
             object(
                 with(
                     issue_props(),
@@ -515,10 +425,6 @@ fn build_specs() -> Vec<Spec> {
                         (
                             "parent",
                             json!({"type": ["integer", "string", "null"], "description": "Parent issue number or KEY-n of the same project; null makes it top-level"}),
-                        ),
-                        (
-                            "initiative",
-                            nullable_integer("Initiative id; null clears it"),
                         ),
                         ("priority", priority_schema(true)),
                         (
@@ -1052,7 +958,7 @@ fn build_specs() -> Vec<Spec> {
                     ("project", string("Only items of this project")),
                     (
                         "kind",
-                        json!({"type": "string", "description": "Only items with a signal of this kind", "enum": ["confirmation", "needs_person", "coordinator_question", "coordinator_proposal", "run_failed","review_request", "validation_failed", "outside_paths", "link_confirmation","workflow_limit", "held", "idea_questions", "idea_breakdown"]}),
+                        json!({"type": "string", "description": "Only items with a signal of this kind", "enum": ["confirmation", "needs_person", "coordinator_question", "coordinator_proposal", "run_failed","review_request", "validation_failed", "outside_paths", "link_confirmation","workflow_limit", "held"]}),
                     ),
                 ],
                 &[],
@@ -1193,14 +1099,14 @@ fn build_specs() -> Vec<Spec> {
         ),
         read_spec(
             "search",
-            "Full-text search over issues, comments, documents and ideas. An identifier such as TRK-12 finds the issue directly. Results are paged.",
+            "Full-text search over issues, comments, documents. An identifier such as TRK-12 finds the issue directly. Results are paged.",
             object(
                 vec![
                     ("q", string("Words to find, or an identifier")),
                     ("project", string("Limit to one project key")),
                     (
                         "kinds",
-                        json!({"type": "array", "items": {"type": "string", "enum": ["issue", "comment", "document", "idea"]}, "description": "Limit to these kinds; default all"}),
+                        json!({"type": "array", "items": {"type": "string", "enum": ["issue", "comment", "document"]}, "description": "Limit to these kinds; default all"}),
                     ),
                     (
                         "include_archived",
@@ -1283,7 +1189,7 @@ fn build_specs() -> Vec<Spec> {
         ),
         read_spec(
             "list_cycles",
-            "List the cycles of a project in their order, each with objective, completion criteria, state and initiative. The owner creates cycles and changes their state.",
+            "List the cycles of a project in their order, each with objective, completion criteria and state. The owner creates cycles and changes their state.",
             object(
                 vec![
                     project(),
@@ -1297,7 +1203,7 @@ fn build_specs() -> Vec<Spec> {
         ),
         read_spec(
             "get_cycle",
-            "Read one cycle: its objective, completion criteria, state and initiative.",
+            "Read one cycle: its objective, completion criteria and state.",
             object(
                 vec![project(), ("id", integer("Cycle id"))],
                 &["project", "id"],
@@ -1310,438 +1216,6 @@ fn build_specs() -> Vec<Spec> {
                 vec![project(), ("id", integer("Cycle id"))],
                 &["project", "id"],
             ),
-        ),
-        read_spec(
-            "list_initiatives",
-            "List the initiatives of a project with status, target date, progress and health.",
-            object(
-                vec![
-                    project(),
-                    (
-                        "status",
-                        json!({"type": "string", "enum": ["proposed", "planned", "active", "paused", "completed", "canceled"], "description": "Only this status; proposed is a sketch"}),
-                    ),
-                ],
-                &["project"],
-            ),
-        ),
-        read_spec(
-            "get_initiative",
-            "Read one initiative: its text, version, requirements and open questions, links to other initiatives, documents and issues.",
-            initiative_schema(vec![], &[]),
-        ),
-        write_spec(
-            "create_initiative",
-            "Create an initiative. With status proposed it is a sketch, which only the owner or an approver can approve; an agent never can.",
-            object(
-                with(
-                    vec![project(), ("name", string("Name, unique in the project"))],
-                    initiative_props(),
-                ),
-                &["project", "name"],
-            ),
-            false,
-            false,
-        ),
-        write_spec(
-            "update_initiative",
-            "Change an initiative; only the arguments you pass change, and null clears description and target_date. An agent cannot move a sketch to another status. Once a sketch was approved an agent cannot change the name or text, or set the status to completed or canceled; other statuses and target_date stay open to it.",
-            initiative_schema(
-                with(vec![("name", string("New name"))], initiative_props()),
-                &[],
-            ),
-            false,
-            true,
-        ),
-        write_spec(
-            "add_initiative_requirement",
-            "Add a requirement to an initiative; kind question is an open question.",
-            initiative_schema(requirement_props(), &["text", "kind"]),
-            false,
-            false,
-        ),
-        write_spec(
-            "update_initiative_requirement",
-            "Change the text, kind or status of an initiative's requirement.",
-            initiative_schema(
-                with(
-                    vec![("requirement_id", integer("Requirement id"))],
-                    requirement_props(),
-                ),
-                &["requirement_id"],
-            ),
-            false,
-            true,
-        ),
-        write_spec(
-            "move_initiative_requirement",
-            "Swap an initiative's requirement with the one above or below it; at the end of the list nothing changes.",
-            initiative_schema(
-                vec![
-                    ("requirement_id", integer("Requirement id")),
-                    (
-                        "direction",
-                        json!({"type": "string", "enum": ["up", "down"]}),
-                    ),
-                ],
-                &["requirement_id", "direction"],
-            ),
-            false,
-            false,
-        ),
-        write_spec(
-            "remove_initiative_requirement",
-            "Remove a requirement from an initiative.",
-            initiative_schema(
-                vec![("requirement_id", integer("Requirement id"))],
-                &["requirement_id"],
-            ),
-            true,
-            true,
-        ),
-        write_spec(
-            "link_initiatives",
-            "Link an initiative to another of the same project, read as 'id depends on to'. Cycles of depends_on or part_of links are refused.",
-            initiative_schema(
-                vec![
-                    (
-                        "kind",
-                        json!({"type": "string", "enum": ["depends_on", "part_of", "conflicts_with", "refines"]}),
-                    ),
-                    ("to", integer("Id of the other initiative")),
-                ],
-                &["kind", "to"],
-            ),
-            false,
-            false,
-        ),
-        write_spec(
-            "unlink_initiatives",
-            "Remove a link between initiatives by its link id (shown by get_initiative).",
-            initiative_schema(vec![("link_id", integer("Link id"))], &["link_id"]),
-            true,
-            true,
-        ),
-        read_spec(
-            "list_ideas",
-            "List the ideas of a project (free-form items kept apart from issues) with stage and version, and every link between them.",
-            object(vec![project()], &["project"]),
-        ),
-        read_spec(
-            "get_idea",
-            "Read one idea: text, stage, version, approved version, requirements, links and documents.",
-            idea_schema(vec![], &[]),
-        ),
-        write_spec(
-            "create_idea",
-            "Create an idea as a draft.",
-            object(
-                vec![
-                    project(),
-                    ("title", string("Title, at most 200 characters")),
-                    ("body", string("Free text")),
-                ],
-                &["project", "title"],
-            ),
-            false,
-            false,
-        ),
-        write_spec(
-            "update_idea",
-            "Change an idea's title or text; each change raises its version. Agents can change only a draft or proposed idea.",
-            idea_schema(
-                vec![
-                    ("title", string("New title")),
-                    ("body", string("New text (replaces the whole text)")),
-                ],
-                &[],
-            ),
-            false,
-            true,
-        ),
-        write_spec(
-            "move_idea",
-            "Move an idea to another stage. Agents move between draft and proposed only; approved, dropped and done need the owner or an approver, and never an agent. The planning stages cannot be set.",
-            idea_schema(
-                vec![
-                    (
-                        "stage",
-                        json!({"type": "string", "enum": ["draft", "proposed", "approved", "dropped", "done"]}),
-                    ),
-                    (
-                        "version",
-                        integer("Refuse the move if the idea was edited after this version"),
-                    ),
-                ],
-                &["stage"],
-            ),
-            false,
-            true,
-        ),
-        read_spec(
-            "get_idea_proposal",
-            "Read the current proposal of an idea with what the check found wrong, the auto-accept setting and the cards made from the idea.",
-            planning_schema(vec![], &[]),
-        ),
-        read_spec(
-            "get_idea_discovery",
-            "Read the discovery reports of an idea, the newest version first: related existing functionality, feasibility, dependencies, alternatives, risks, open questions and rough size.",
-            planning_schema(vec![], &[]),
-        ),
-        write_spec(
-            "record_idea_discovery",
-            "Record what you found out about an approved idea before proposing a breakdown. Once per version of the idea. For the owner, an approver or the idea's planner run.",
-            planning_schema(
-                vec![
-                    ("version", integer("Version of the idea you read")),
-                    (
-                        "existing",
-                        string("Related functionality the project already has, and where"),
-                    ),
-                    (
-                        "feasibility",
-                        string("Whether and how the idea can be built"),
-                    ),
-                    (
-                        "dependencies",
-                        json!({"type": "array", "items": {"type": "string"}, "description": "What it needs first"}),
-                    ),
-                    (
-                        "alternatives",
-                        json!({"type": "array", "items": {"type": "string"}, "description": "Other ways to reach the goal"}),
-                    ),
-                    (
-                        "risks",
-                        json!({"type": "array", "items": {"type": "string"}}),
-                    ),
-                    (
-                        "open_questions",
-                        json!({"type": "array", "items": {"type": "string"}}),
-                    ),
-                    (
-                        "size",
-                        json!({"type": "string", "enum": ["small", "medium", "large"], "description": "Rough size of the whole idea"}),
-                    ),
-                ],
-                &["version", "existing", "feasibility", "size"],
-            ),
-            false,
-            false,
-        ),
-        write_spec(
-            "ask_idea_questions",
-            "Add open questions to an approved idea, which then waits for answers. For the owner, an approver or the idea's planner run.",
-            planning_schema(
-                vec![
-                    ("version", integer("Version of the idea you read")),
-                    (
-                        "questions",
-                        json!({"type": "array", "items": {"type": "string"}, "description": "1 to 20 questions"}),
-                    ),
-                ],
-                &["version", "questions"],
-            ),
-            false,
-            false,
-        ),
-        write_spec(
-            "propose_idea_breakdown",
-            "Propose a breakdown of an approved idea, or the difference for one that has cards. It is checked at once. For the owner, an approver or the idea's planner run.",
-            planning_schema(
-                vec![
-                    ("version", integer("Version of the idea you read")),
-                    (
-                        "tasks",
-                        json!({"type": "array", "items": {"type": "object"}, "description": "New tasks: {key, title, goal, done_when, size: small|medium|large, team: name of the team or person that does it, depends_on?: [task key or KEY-n of a card of the project]}"}),
-                    ),
-                    (
-                        "coverage",
-                        json!({"type": "array", "items": {"type": "object"}, "description": "{requirement_id, tasks: [task key or KEY-n]}"}),
-                    ),
-                    (
-                        "changes",
-                        json!({"type": "array", "items": {"type": "object"}, "description": "New wording for cards of the idea: {card, title?, goal, done_when, depends_on?: [task key or KEY-n]}"}),
-                    ),
-                    (
-                        "removals",
-                        json!({"type": "array", "items": {"type": "object"}, "description": "Cards of the idea no longer needed: {card, reason}"}),
-                    ),
-                ],
-                &["version"],
-            ),
-            false,
-            false,
-        ),
-        read_spec(
-            "get_idea_evaluation",
-            "Read the evaluation notes of a delivered idea, the newest (current) first, each with its verdicts per requirement and whether a person has confirmed it.",
-            idea_schema(vec![], &[]),
-        ),
-        write_spec(
-            "evaluate_idea",
-            "Write an evaluation note on an idea whose cards are all finished, or that is confirmed done: how the outcome compares with its requirements. The owner's or an approver's note is confirmed at once; an agent may only propose one from a workflow run with the right plan_ideas, and a person confirms it.",
-            idea_schema(
-                vec![
-                    (
-                        "note",
-                        string("How the outcome compares with the idea's requirements"),
-                    ),
-                    (
-                        "outcomes",
-                        json!({"type": "array", "description": "A verdict per must or should requirement, optional",
-                               "items": {"type": "object", "additionalProperties": false,
-                                         "required": ["requirement_id", "verdict"],
-                                         "properties": {
-                                             "requirement_id": {"type": "integer"},
-                                             "verdict": {"type": "string", "enum": ["met", "partly_met", "not_met"]},
-                                             "remark": {"type": "string"}}}}),
-                    ),
-                ],
-                &["note"],
-            ),
-            false,
-            false,
-        ),
-        write_spec(
-            "confirm_idea_evaluation",
-            "Confirm the evaluation note an agent proposed on an idea; it must be the current one. For the owner or an approver, never an agent.",
-            idea_schema(
-                vec![("evaluation_id", integer("Evaluation id"))],
-                &["evaluation_id"],
-            ),
-            false,
-            true,
-        ),
-        write_spec(
-            "accept_idea_proposal",
-            "Accept the current proposal of an idea and make its cards. For the owner or an approver, never an agent.",
-            planning_schema(
-                vec![("proposal_id", integer("Proposal id"))],
-                &["proposal_id"],
-            ),
-            false,
-            true,
-        ),
-        write_spec(
-            "refuse_idea_proposal",
-            "Decline the current proposal of an idea with a reason, sending it back to planning. For the owner or an approver, never an agent.",
-            planning_schema(
-                vec![
-                    ("proposal_id", integer("Proposal id")),
-                    ("reason", string("Why")),
-                ],
-                &["proposal_id", "reason"],
-            ),
-            false,
-            false,
-        ),
-        write_spec(
-            "decide_idea_open_tasks",
-            "Answer what happens to the open cards of a dropped idea. For the owner or an approver, never an agent.",
-            idea_schema(
-                vec![
-                    (
-                        "choice",
-                        json!({"type": "string", "enum": ["keep", "park", "remove"]}),
-                    ),
-                    (
-                        "tasks",
-                        json!({"type": "array", "items": {"type": "integer"}, "description": "Card numbers; omit for all"}),
-                    ),
-                ],
-                &["choice"],
-            ),
-            true,
-            true,
-        ),
-        write_spec(
-            "add_idea_requirement",
-            "Add a requirement to an idea.",
-            idea_schema(requirement_props(), &["text", "kind"]),
-            false,
-            false,
-        ),
-        write_spec(
-            "update_idea_requirement",
-            "Change a requirement's text, kind or status.",
-            idea_schema(
-                with(
-                    vec![("requirement_id", integer("Requirement id"))],
-                    requirement_props(),
-                ),
-                &["requirement_id"],
-            ),
-            false,
-            true,
-        ),
-        write_spec(
-            "remove_idea_requirement",
-            "Remove a requirement from an idea.",
-            idea_schema(
-                vec![("requirement_id", integer("Requirement id"))],
-                &["requirement_id"],
-            ),
-            true,
-            true,
-        ),
-        write_spec(
-            "link_ideas",
-            "Link an idea to another of the same project, read as 'number depends on to'. Cycles of depends_on or part_of links are refused.",
-            idea_schema(
-                vec![
-                    (
-                        "kind",
-                        json!({"type": "string", "enum": ["depends_on", "part_of", "conflicts_with", "refines"]}),
-                    ),
-                    ("to", integer("Number of the other idea")),
-                ],
-                &["kind", "to"],
-            ),
-            false,
-            false,
-        ),
-        write_spec(
-            "unlink_ideas",
-            "Remove a link between ideas by its link id (shown by get_idea).",
-            idea_schema(vec![("link_id", integer("Link id"))], &["link_id"]),
-            true,
-            true,
-        ),
-        write_spec(
-            "attach_idea_document",
-            "Attach a document of the same project to an idea.",
-            idea_schema(
-                vec![("document_id", integer("Document id"))],
-                &["document_id"],
-            ),
-            false,
-            false,
-        ),
-        write_spec(
-            "detach_idea_document",
-            "Detach a document from an idea by its link id (shown by get_idea).",
-            idea_schema(vec![("link_id", integer("Link id"))], &["link_id"]),
-            true,
-            true,
-        ),
-        read_spec(
-            "list_idea_approvers",
-            "The people who may approve the ideas of a project besides the owner.",
-            object(vec![project()], &["project"]),
-        ),
-        write_spec(
-            "set_idea_approver",
-            "Give or take back a person's permission to approve a project's ideas. Owner only.",
-            object(
-                vec![
-                    project(),
-                    ("user_id", integer("User id of a person")),
-                    ("approver", boolean("True to give, false to take back")),
-                ],
-                &["project", "user_id", "approver"],
-            ),
-            false,
-            true,
         ),
         read_spec(
             "get_current_user",
@@ -3021,6 +2495,7 @@ async fn run(
         "list_automations" => list_automations(store, args).await,
         "get_automation" => get_automation(store, args).await,
         "create_automation" => create_automation(store, p, args, key).await,
+        "get_current_user" => get_current_user(store, p, args).await,
         "update_automation" => update_automation(store, p, args, key).await,
         "enable_automation" => set_automation_enabled(store, p, args, key, true).await,
         "disable_automation" => set_automation_enabled(store, p, args, key, false).await,
@@ -3104,42 +2579,6 @@ async fn run(
         "list_cycles" => list_cycles(store, args).await,
         "get_cycle" => get_cycle(store, args).await,
         "check_cycle" => check_cycle(store, args).await,
-        "list_initiatives" => list_initiatives(store, args).await,
-        "get_initiative" => get_initiative(store, args).await,
-        "create_initiative"
-        | "update_initiative"
-        | "add_initiative_requirement"
-        | "update_initiative_requirement"
-        | "move_initiative_requirement"
-        | "remove_initiative_requirement"
-        | "link_initiatives"
-        | "unlink_initiatives" => change_initiative(store, p, name, args, key).await,
-        "get_current_user" => get_current_user(store, p, args).await,
-        "list_ideas" => list_ideas(store, args).await,
-        "get_idea" => get_idea(store, args).await,
-        "list_idea_approvers" => list_idea_approvers(store, args).await,
-        "create_idea"
-        | "update_idea"
-        | "move_idea"
-        | "add_idea_requirement"
-        | "update_idea_requirement"
-        | "remove_idea_requirement"
-        | "link_ideas"
-        | "unlink_ideas"
-        | "attach_idea_document"
-        | "detach_idea_document"
-        | "ask_idea_questions"
-        | "record_idea_discovery"
-        | "propose_idea_breakdown"
-        | "accept_idea_proposal"
-        | "refuse_idea_proposal"
-        | "evaluate_idea"
-        | "confirm_idea_evaluation"
-        | "decide_idea_open_tasks"
-        | "set_idea_approver" => change_idea(store, p, name, args, key).await,
-        "get_idea_proposal" => get_idea_proposal(store, args).await,
-        "get_idea_discovery" => get_idea_discovery(store, args).await,
-        "get_idea_evaluation" => get_idea_evaluation(store, args).await,
         _ => Err(format!("tool {name} is not implemented")),
     }
 }
@@ -3395,12 +2834,6 @@ async fn list_projects(store: &Store, access: &Access, args: Args) -> Outcome {
     )
 }
 
-fn compact_initiative(view: &initiatives::InitiativeView) -> Value {
-    let mut value = js(view);
-    shorten(&mut value, "description", LIST_DESCRIPTION_CHARS);
-    value
-}
-
 async fn get_project(store: &Store, mut args: Args) -> Outcome {
     let key = args.req_str("project")?;
     args.finish()?;
@@ -3412,28 +2845,25 @@ async fn get_project(store: &Store, mut args: Args) -> Outcome {
                 projects::list_columns(c, &key)?,
                 projects::list_issue_types(c, &key)?,
                 projects::list_labels(c, &key)?,
-                initiatives::list_initiatives(c, now_millis(), &key, None)?,
             ))
         })
         .await
         .map_err(describe)?;
-    let (project, columns, types, labels, initiatives) = found;
+    let (project, columns, types, labels) = found;
     done(
         format!(
-            "{} ({}): {} column(s), {} issue type(s), {} label(s), {} initiative(s)",
+            "{} ({}): {} column(s), {} issue type(s), {} label(s)",
             project.key,
             project.name,
             columns.len(),
             types.len(),
-            labels.len(),
-            initiatives.len()
+            labels.len()
         ),
         json!({
             "project": project,
             "columns": columns,
             "issue_types": types,
             "labels": labels,
-            "initiatives": initiatives.iter().map(compact_initiative).collect::<Vec<_>>(),
         }),
     )
 }
@@ -3486,161 +2916,6 @@ async fn check_cycle(store: &Store, mut args: Args) -> Outcome {
         format!("Cycle {id} cannot open: {}", check.text())
     };
     done(summary, js(&check))
-}
-
-async fn list_initiatives(store: &Store, mut args: Args) -> Outcome {
-    let key = args.req_str("project")?;
-    let status = args
-        .opt_str("status")?
-        .map(|text| {
-            InitiativeStatus::parse(&text).ok_or_else(|| {
-                format!(
-                    "unknown status {text}; use proposed, planned, active, paused, completed or \
-                     canceled"
-                )
-            })
-        })
-        .transpose()?;
-    args.finish()?;
-    let list = store
-        .read(move |c| initiatives::list_initiatives(c, now_millis(), &key, status))
-        .await
-        .map_err(describe)?;
-    done(
-        format!("{} initiative(s)", list.len()),
-        json!({ "initiatives": list.iter().map(compact_initiative).collect::<Vec<_>>() }),
-    )
-}
-
-async fn get_initiative(store: &Store, mut args: Args) -> Outcome {
-    let key = args.req_str("project")?;
-    let id = args.req_i64("id")?;
-    args.finish()?;
-    let found = store
-        .read(move |c| {
-            let limit = Some(issues::MAX_LIMIT);
-            initiatives::get_initiative(c, now_millis(), &key, id, limit, None)
-        })
-        .await
-        .map_err(describe)?;
-    done(
-        format!(
-            "Initiative {id} [{}] version {}: {}",
-            found.view.initiative.status.as_str(),
-            found.view.initiative.version,
-            found.view.initiative.name
-        ),
-        js(&found),
-    )
-}
-
-async fn change_initiative(
-    store: &Store,
-    p: Principal,
-    name: &str,
-    mut args: Args,
-    request: Option<RequestKey>,
-) -> Outcome {
-    let key = args.req_str("project")?;
-    if name == "create_initiative" {
-        let new: initiatives::NewInitiative = body_of(args)?;
-        return write_tool(store, request, move |tx| {
-            let view = initiatives::create_initiative(tx, now_millis(), &p, &key, new)?;
-            let said = format!("Created initiative {}", view.initiative.id);
-            Ok(made(said, js(&view)))
-        })
-        .await;
-    }
-    let id = args.req_i64("id")?;
-    let said = format!("Changed initiative {id}");
-    match name {
-        "update_initiative" => {
-            let patch: initiatives::InitiativePatch = body_of(args)?;
-            write_tool(store, request, move |tx| {
-                let now = now_millis();
-                let view = initiatives::update_initiative(tx, now, &p, &key, id, patch)?;
-                Ok(made(said, js(&view)))
-            })
-            .await
-        }
-        "add_initiative_requirement" => {
-            let new: ideas::NewRequirement = body_of(args)?;
-            write_tool(store, request, move |tx| {
-                let now = now_millis();
-                let added = initiative_content::add_requirement(tx, now, &p, &key, id, new)?;
-                Ok(made(said, js(&added)))
-            })
-            .await
-        }
-        "update_initiative_requirement" => {
-            let requirement = args.req_i64("requirement_id")?;
-            let patch: ideas::RequirementPatch = body_of(args)?;
-            write_tool(store, request, move |tx| {
-                let now = now_millis();
-                let changed = initiative_content::update_requirement(
-                    tx,
-                    now,
-                    &p,
-                    &key,
-                    id,
-                    requirement,
-                    patch,
-                )?;
-                Ok(made(said, js(&changed)))
-            })
-            .await
-        }
-        "move_initiative_requirement" => {
-            let requirement = args.req_i64("requirement_id")?;
-            let up = match args.req_str("direction")?.as_str() {
-                "up" => true,
-                "down" => false,
-                _ => return Err(expected("direction", "up or down")),
-            };
-            args.finish()?;
-            write_tool(store, request, move |tx| {
-                let now = now_millis();
-                let ordered =
-                    initiative_content::move_requirement(tx, now, &p, &key, id, requirement, up)?;
-                Ok(made(said, js(&ordered)))
-            })
-            .await
-        }
-        "remove_initiative_requirement" => {
-            let requirement = args.req_i64("requirement_id")?;
-            args.finish()?;
-            write_tool(store, request, move |tx| {
-                let now = now_millis();
-                initiative_content::remove_requirement(tx, now, &p, &key, id, requirement)?;
-                Ok(made(said, json!({ "removed": requirement })))
-            })
-            .await
-        }
-        "link_initiatives" => {
-            let kind = args.req_str("kind")?;
-            let kind = ideas::LinkKind::parse(&kind).ok_or_else(|| {
-                expected("kind", "depends_on, part_of, conflicts_with or refines")
-            })?;
-            let to = args.req_i64("to")?;
-            args.finish()?;
-            write_tool(store, request, move |tx| {
-                let now = now_millis();
-                let link = initiative_content::add_link(tx, now, &p, &key, id, kind, to)?;
-                Ok(made(said, js(&link)))
-            })
-            .await
-        }
-        "unlink_initiatives" => {
-            let link = args.req_i64("link_id")?;
-            args.finish()?;
-            write_tool(store, request, move |tx| {
-                initiative_content::remove_link(tx, now_millis(), &p, &key, id, link)?;
-                Ok(made(said, json!({ "removed": link })))
-            })
-            .await
-        }
-        other => Err(format!("unknown tool {other}")),
-    }
 }
 
 async fn get_current_user(store: &Store, p: Principal, args: Args) -> Outcome {
@@ -3843,7 +3118,6 @@ async fn create_issue(
     let context_id = args.opt_i64("context_id")?;
     let assignee = args.opt_str("assignee")?;
     let parent = take_issue_number(&mut args, "parent", &key)?;
-    let initiative = args.opt_i64("initiative")?;
     let priority = args.patch("priority", parse_priority)?.flatten();
     let labels = take_labels(&mut args)?;
     args.finish()?;
@@ -3877,7 +3151,7 @@ async fn create_issue(
             assignee_id,
             context_id,
             parent,
-            initiative,
+            initiative: None,
             priority,
             labels,
         };
@@ -3987,7 +3261,6 @@ async fn update_issue(
     let assignee = args.patch("assignee", as_string)?;
     let parent_key = key.clone();
     let parent = args.patch("parent", |_, v| issue_number_in(&parent_key, v))?;
-    let initiative = args.patch("initiative", as_i64)?;
     let priority = args.patch("priority", parse_priority)?;
     let labels = take_labels(&mut args)?;
     let marks = MarkPatch {
@@ -4012,12 +3285,11 @@ async fn update_issue(
         && assignee.is_none()
         && context_id.is_none()
         && parent.is_none()
-        && initiative.is_none()
         && priority.is_none()
         && labels.is_none();
     if nothing {
         return Err(
-            "nothing to change: pass at least one of title, description, type, assignee, parent, initiative, priority, labels, links_reviewed, standalone_reason, open_question, triaging"
+            "nothing to change: pass at least one of title, description, type, assignee, parent, priority, labels, links_reviewed, standalone_reason, open_question, triaging"
                 .into(),
         );
     }
@@ -4039,7 +3311,7 @@ async fn update_issue(
             assignee_id,
             context_id,
             parent,
-            initiative,
+            initiative: None,
             priority,
             labels,
         };
@@ -5219,352 +4491,6 @@ async fn unlink_issues(
 
 // ---- ideas ----
 
-async fn list_ideas(store: &Store, mut args: Args) -> Outcome {
-    let key = args.req_str("project")?;
-    args.finish()?;
-    let (list, links) = store
-        .read(move |c| Ok((ideas::list_ideas(c, &key)?, ideas::list_links(c, &key)?)))
-        .await
-        .map_err(describe)?;
-    let lines: Vec<String> = list
-        .iter()
-        .map(|i| format!("{} [{}] {}", i.number, i.stage.as_str(), i.title))
-        .collect();
-    // Texts are left to get_idea.
-    let brief: Vec<Value> = list
-        .iter()
-        .map(|i| {
-            json!({
-                "number": i.number,
-                "title": i.title,
-                "stage": i.stage,
-                "version": i.version,
-                "approved_version": i.approved_version,
-            })
-        })
-        .collect();
-    done(
-        format!("{} idea(s):\n{}", list.len(), lines.join("\n")),
-        json!({ "ideas": brief, "links": js(&links) }),
-    )
-}
-
-async fn get_idea(store: &Store, mut args: Args) -> Outcome {
-    let key = args.req_str("project")?;
-    let number = args.req_i64("number")?;
-    args.finish()?;
-    let idea = store
-        .read(move |c| ideas::get_idea(c, &key, number))
-        .await
-        .map_err(describe)?;
-    done(
-        format!(
-            "Idea {number} [{}] version {}: {}",
-            idea.idea.stage.as_str(),
-            idea.idea.version,
-            idea.idea.title
-        ),
-        js(&idea),
-    )
-}
-
-async fn list_idea_approvers(store: &Store, mut args: Args) -> Outcome {
-    let key = args.req_str("project")?;
-    args.finish()?;
-    let list = store
-        .read(move |c| ideas::list_approvers(c, &key))
-        .await
-        .map_err(describe)?;
-    done(
-        format!("{} approver(s) besides the owner", list.len()),
-        json!({ "approvers": js(&list) }),
-    )
-}
-
-async fn get_idea_proposal(store: &Store, mut args: Args) -> Outcome {
-    let key = args.req_str("project")?;
-    let number = planned_number(store, &mut args, &key).await?;
-    args.finish()?;
-    let planned = store
-        .read(move |c| crate::ideas::planned(c, &key, number))
-        .await
-        .map_err(describe)?;
-    done(format!("Planning of idea {number}"), js(&planned))
-}
-
-async fn get_idea_discovery(store: &Store, mut args: Args) -> Outcome {
-    let key = args.req_str("project")?;
-    let number = planned_number(store, &mut args, &key).await?;
-    args.finish()?;
-    let list = store
-        .read(move |c| idea_discovery::list(c, &key, number))
-        .await
-        .map_err(describe)?;
-    done(
-        format!("{} discovery report(s) of idea {number}", list.len()),
-        json!({ "reports": js(&list) }),
-    )
-}
-
-fn status_word(status: EvaluationStatus) -> &'static str {
-    match status {
-        EvaluationStatus::Proposed => "proposed, waiting for a person to confirm it",
-        EvaluationStatus::Confirmed => "confirmed",
-    }
-}
-
-async fn get_idea_evaluation(store: &Store, mut args: Args) -> Outcome {
-    let key = args.req_str("project")?;
-    let number = args.req_i64("number")?;
-    args.finish()?;
-    let list = store
-        .read(move |c| idea_evaluation::list(c, &key, number))
-        .await
-        .map_err(describe)?;
-    done(
-        format!("{} evaluation note(s) of idea {number}", list.len()),
-        json!({ "evaluations": js(&list) }),
-    )
-}
-
-/// The remaining arguments as the body of the matching REST call.
-fn body_of<T: serde::de::DeserializeOwned>(args: Args) -> Result<T, String> {
-    serde_json::from_value(Value::Object(args.map)).map_err(|e| format!("bad arguments: {e}"))
-}
-
-async fn change_idea(
-    store: &Store,
-    p: Principal,
-    name: &str,
-    mut args: Args,
-    request: Option<RequestKey>,
-) -> Outcome {
-    let key = args.req_str("project")?;
-    if name == "create_idea" {
-        let new: ideas::NewIdea = body_of(args)?;
-        return write_tool(store, request, move |tx| {
-            let idea = ideas::create_idea(tx, now_millis(), &p, &key, new)?;
-            let said = format!("Created idea {}", idea.idea.number);
-            Ok(made(said, js(&idea)))
-        })
-        .await;
-    }
-    if name == "set_idea_approver" {
-        let user = args.req_i64("user_id")?;
-        let allowed = args
-            .opt_bool("approver")?
-            .ok_or("argument `approver` is required")?;
-        args.finish()?;
-        return write_tool(store, request, move |tx| {
-            let list = ideas::set_approver(tx, now_millis(), &p, &key, user, allowed)?;
-            Ok(made(
-                format!("{} approver(s) besides the owner", list.len()),
-                json!({ "approvers": js(&list) }),
-            ))
-        })
-        .await;
-    }
-    let planning = matches!(
-        name,
-        "ask_idea_questions"
-            | "record_idea_discovery"
-            | "propose_idea_breakdown"
-            | "accept_idea_proposal"
-            | "refuse_idea_proposal"
-    );
-    let number = if planning {
-        planned_number(store, &mut args, &key).await?
-    } else {
-        args.req_i64("number")?
-    };
-    let said = format!("Changed idea {number}");
-    match name {
-        "ask_idea_questions" => {
-            let body: crate::ideas::QuestionsBody = body_of(args)?;
-            let run = workflow_limits::calling_run();
-            write_tool(store, request, move |tx| {
-                let (version, questions) = (body.version, &body.questions);
-                let now = now_millis();
-                let idea = idea_planner::ask(tx, now, &p, run, &key, number, version, questions)?;
-                Ok(made(said, js(&idea)))
-            })
-            .await
-        }
-        "record_idea_discovery" => {
-            let body: crate::ideas::DiscoveryBody = body_of(args)?;
-            let run = workflow_limits::calling_run();
-            write_tool(store, request, move |tx| {
-                let (version, report) = body.split();
-                let now = now_millis();
-                let found =
-                    idea_discovery::record(tx, now, &p, run, &key, number, version, report)?;
-                let said = format!(
-                    "Discovery report of idea {number}, version {}",
-                    found.idea_version
-                );
-                Ok(made(said, js(&found)))
-            })
-            .await
-        }
-        "propose_idea_breakdown" => {
-            let body: crate::ideas::ProposeBody = body_of(args)?;
-            let run = workflow_limits::calling_run();
-            write_tool(store, request, move |tx| {
-                let (version, breakdown) = body.split();
-                let now = now_millis();
-                let proposal =
-                    idea_planner::propose(tx, now, &p, run, &key, number, version, breakdown)?;
-                let said = format!(
-                    "Proposal {} of idea {number}: {} problem(s), {} possible duplicate(s)",
-                    proposal.id,
-                    proposal.problems.len(),
-                    proposal.duplicates.len()
-                );
-                Ok(made(said, js(&proposal)))
-            })
-            .await
-        }
-        "evaluate_idea" => {
-            let new: idea_evaluation::NewEvaluation = body_of(args)?;
-            let run = workflow_limits::calling_run();
-            write_tool(store, request, move |tx| {
-                let written = idea_evaluation::write(tx, now_millis(), &p, run, &key, number, new)?;
-                let said = format!(
-                    "Evaluation {} of idea {number}, {}",
-                    written.id,
-                    status_word(written.status)
-                );
-                Ok(made(said, js(&written)))
-            })
-            .await
-        }
-        "confirm_idea_evaluation" => {
-            let id = args.req_i64("evaluation_id")?;
-            args.finish()?;
-            write_tool(store, request, move |tx| {
-                let confirmed = idea_evaluation::confirm(tx, now_millis(), &p, &key, number, id)?;
-                Ok(made(
-                    format!("Evaluation {id} of idea {number} confirmed"),
-                    js(&confirmed),
-                ))
-            })
-            .await
-        }
-        "accept_idea_proposal" => {
-            let id = args.req_i64("proposal_id")?;
-            args.finish()?;
-            write_tool(store, request, move |tx| {
-                let proposal = idea_delivery::accept(tx, now_millis(), &p, &key, number, id)?;
-                Ok(made(said, js(&proposal)))
-            })
-            .await
-        }
-        "refuse_idea_proposal" => {
-            let id = args.req_i64("proposal_id")?;
-            let reason = args.req_str("reason")?;
-            args.finish()?;
-            write_tool(store, request, move |tx| {
-                let now = now_millis();
-                let proposal = idea_planning::refuse(tx, now, &p, &key, number, id, &reason)?;
-                Ok(made(said, js(&proposal)))
-            })
-            .await
-        }
-        "decide_idea_open_tasks" => {
-            let wanted: idea_replanning::OpenTasks = body_of(args)?;
-            write_tool(store, request, move |tx| {
-                let idea =
-                    idea_replanning::decide_open_tasks(tx, now_millis(), &p, &key, number, wanted)?;
-                Ok(made(said, js(&idea)))
-            })
-            .await
-        }
-        "update_idea" => {
-            let patch: ideas::IdeaPatch = body_of(args)?;
-            write_tool(store, request, move |tx| {
-                let idea = ideas::update_idea(tx, now_millis(), &p, &key, number, patch)?;
-                Ok(made(said, js(&idea)))
-            })
-            .await
-        }
-        "move_idea" => {
-            let wanted: ideas::StageMove = body_of(args)?;
-            write_tool(store, request, move |tx| {
-                let idea = ideas::move_stage(tx, now_millis(), &p, &key, number, wanted)?;
-                Ok(made(said, js(&idea)))
-            })
-            .await
-        }
-        "add_idea_requirement" => {
-            let new: ideas::NewRequirement = body_of(args)?;
-            write_tool(store, request, move |tx| {
-                let added = ideas::add_requirement(tx, now_millis(), &p, &key, number, new)?;
-                Ok(made(said, js(&added)))
-            })
-            .await
-        }
-        "update_idea_requirement" => {
-            let id = args.req_i64("requirement_id")?;
-            let patch: ideas::RequirementPatch = body_of(args)?;
-            write_tool(store, request, move |tx| {
-                let changed =
-                    ideas::update_requirement(tx, now_millis(), &p, &key, number, id, patch)?;
-                Ok(made(said, js(&changed)))
-            })
-            .await
-        }
-        "remove_idea_requirement" => {
-            let id = args.req_i64("requirement_id")?;
-            args.finish()?;
-            write_tool(store, request, move |tx| {
-                ideas::remove_requirement(tx, now_millis(), &p, &key, number, id)?;
-                Ok(made(said, json!({ "removed": id })))
-            })
-            .await
-        }
-        "link_ideas" => {
-            let kind = args.req_str("kind")?;
-            let kind = ideas::LinkKind::parse(&kind).ok_or_else(|| {
-                format!("unknown kind {kind:?}; use depends_on, part_of, conflicts_with or refines")
-            })?;
-            let to = args.req_i64("to")?;
-            args.finish()?;
-            write_tool(store, request, move |tx| {
-                let link = ideas::add_link(tx, now_millis(), &p, &key, number, kind, to)?;
-                Ok(made(said, js(&link)))
-            })
-            .await
-        }
-        "unlink_ideas" => {
-            let id = args.req_i64("link_id")?;
-            args.finish()?;
-            write_tool(store, request, move |tx| {
-                ideas::remove_link(tx, now_millis(), &p, &key, number, id)?;
-                Ok(made(said, json!({ "removed": id })))
-            })
-            .await
-        }
-        "attach_idea_document" => {
-            let id = args.req_i64("document_id")?;
-            args.finish()?;
-            write_tool(store, request, move |tx| {
-                let idea = ideas::add_document(tx, now_millis(), &p, &key, number, id)?;
-                Ok(made(said, js(&idea)))
-            })
-            .await
-        }
-        _ => {
-            let id = args.req_i64("link_id")?;
-            args.finish()?;
-            write_tool(store, request, move |tx| {
-                ideas::remove_document(tx, now_millis(), &p, &key, number, id)?;
-                Ok(made(said, json!({ "removed": id })))
-            })
-            .await
-        }
-    }
-}
-
 // ---- search ----
 
 async fn search_tool(store: &Store, access: &Access, mut args: Args) -> Outcome {
@@ -5577,7 +4503,7 @@ async fn search_tool(store: &Store, access: &Access, mut args: Args) -> Outcome 
             for item in items {
                 let text = as_string("kinds", item)?;
                 kinds.push(Kind::parse(&text).ok_or_else(|| {
-                    format!("unknown kind {text:?}; use issue, comment, document or idea")
+                    format!("unknown kind {text:?}; use issue, comment or document")
                 })?);
             }
             Some(kinds)
@@ -5613,7 +4539,6 @@ async fn search_tool(store: &Store, access: &Access, mut args: Args) -> Outcome 
                 "issue": h.issue,
                 "comment_id": h.comment_id,
                 "document": h.document,
-                "idea": h.idea,
                 "title": plain(&h.title),
                 "snippet": plain(&h.snippet),
                 "archived": h.archived,
@@ -5628,10 +4553,7 @@ async fn search_tool(store: &Store, access: &Access, mut args: Args) -> Outcome 
             let what = match (&h.issue, &h.document) {
                 (Some(i), _) => format!("{} {}", i.identifier, i.title),
                 (None, Some(d)) => format!("document {} {}", d.id, d.title),
-                _ => h.idea.as_ref().map_or_else(
-                    || "?".to_string(),
-                    |i| format!("idea {} {}", i.number, i.title),
-                ),
+                _ => "?".to_string(),
             };
             format!("{}: {what}", h.kind.as_str())
         })

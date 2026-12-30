@@ -333,7 +333,6 @@ async fn tools_list_describes_every_tool() {
         "get_document",
         "create_document",
         "update_document",
-        "list_initiatives",
         "get_current_user",
     ] {
         assert!(names.iter().any(|n| n == expected), "missing {expected}");
@@ -876,40 +875,11 @@ async fn an_agent_works_an_issue_through_tools_only() {
 }
 
 #[tokio::test]
-async fn documents_and_initiatives_are_reachable() {
+async fn documents_are_reachable() {
     let server = Server::start().await;
     server.project().await;
-    server
-        .rest(
-            "POST",
-            "/projects/TRK/initiatives",
-            Some(json!({"name": "Launch", "status": "active"})),
-        )
-        .await;
     let user = server.agent("bot").await;
     let (_, key) = server.new_key(user, "write").await;
-
-    let initiatives = server
-        .ok_as(
-            &key,
-            "list_initiatives",
-            json!({"project": "TRK", "status": "active"}),
-        )
-        .await;
-    assert_eq!(initiatives["initiatives"][0]["name"], "Launch");
-    let initiative = initiatives["initiatives"][0]["id"].as_i64().unwrap();
-    let issue = server
-        .ok_as(
-            &key,
-            "create_issue",
-            json!({"project": "TRK", "title": "In launch", "initiative": initiative}),
-        )
-        .await;
-    assert_eq!(issue["initiative_id"], initiative);
-    let project = server
-        .ok_as(&key, "get_project", json!({"project": "TRK"}))
-        .await;
-    assert_eq!(project["initiatives"][0]["progress"]["total"], 1);
 
     let doc = server
         .ok_as(

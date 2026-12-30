@@ -965,7 +965,6 @@ async fn mcp_enforces_the_allow_list_and_lists_agents_without_commands() {
         ("create_issue", json!({"project": "BB", "title": "nope"})),
         ("search", json!({"q": "needle", "project": "BB"})),
         ("list_documents", json!({"project": "BB"})),
-        ("list_initiatives", json!({"project": "BB"})),
     ] {
         let result = server.mcp(&key, tool, arguments).await;
         assert_eq!(result["isError"], true, "{tool}: {result}");

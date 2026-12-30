@@ -9,7 +9,7 @@ use aurora_store::cycles::{self, Cycle};
 use aurora_store::dashboard::{self, Dashboard};
 use aurora_store::documents::{self, DocumentDetail, DocumentSummary, Revision, RevisionSummary};
 use aurora_store::events::{self, Event};
-use aurora_store::initiatives::{self, Initiative, InitiativeDetail, InitiativeView};
+use aurora_store::initiatives::{self, Initiative};
 use aurora_store::issues::{self, Issue, IssueDetail, IssueFilter};
 use aurora_store::links::{self, Blocker};
 use aurora_store::plans;
@@ -308,40 +308,6 @@ pub fn load_run_list(
     })
 }
 
-pub struct InitiativesData {
-    pub user: User,
-    pub project: Project,
-    pub initiatives: Vec<InitiativeView>,
-    /// The planned initiatives that are ideas, by initiative id.
-    pub ideas: HashMap<i64, aurora_store::ideas::Idea>,
-    /// Whether the reader may approve, drop and delete sketches.
-    pub may_approve: bool,
-    pub last_event: i64,
-}
-
-pub struct InitiativeData {
-    pub user: User,
-    pub project: Project,
-    pub detail: InitiativeDetail,
-    pub columns: Vec<Column>,
-    /// As on the board.
-    pub limit_stops: HashMap<i64, Vec<String>>,
-    /// Every initiative of the project, to name links and offer new ones.
-    pub others: Vec<Initiative>,
-    /// Whether the reader may approve a sketch.
-    pub may_approve: bool,
-    /// What the initiative holds as an idea, once it is planned as one.
-    pub idea: Option<super::ideas::IdeaData>,
-    /// What the dialogs that create or add issues and documents offer.
-    pub issues: Vec<Issue>,
-    pub types: Vec<IssueType>,
-    pub labels: Vec<Label>,
-    pub teams: Teams,
-    /// In tree order.
-    pub documents: Vec<(usize, DocumentSummary)>,
-    pub last_event: i64,
-}
-
 pub struct DocumentsData {
     pub user: User,
     pub project: Project,
@@ -365,7 +331,6 @@ pub struct DocumentData {
     pub revisions: Vec<RevisionSummary>,
     /// What the link window offers.
     pub issues: Vec<Issue>,
-    pub initiatives: Vec<Initiative>,
     pub last_event: i64,
 }
 
@@ -447,10 +412,7 @@ pub fn load_search(
     } = request;
     let kind_text = kind.filter(|k| !k.is_empty());
     // Ideas have no page to link to, so the page search leaves them out.
-    let kind = kind_text
-        .as_deref()
-        .and_then(Kind::parse)
-        .filter(|kind| *kind != Kind::Idea);
+    let kind = kind_text.as_deref().and_then(Kind::parse);
     let refused = |message: String, status| SearchOutcome::Refused { message, status };
     let outcome = if kind_text.is_some() && kind.is_none() {
         refused(
@@ -617,56 +579,6 @@ pub fn load_board(conn: &Connection, user_id: i64, key: &str) -> Result<BoardDat
             },
         )?,
         now: now_millis(),
-        last_event,
-    })
-}
-
-pub fn load_initiatives(
-    conn: &Connection,
-    principal: &Principal,
-    key: &str,
-) -> Result<InitiativesData, StoreError> {
-    let last_event = events::latest_event_id(conn)?;
-    let project = projects::get_project(conn, key)?;
-    Ok(InitiativesData {
-        user: auth::get_user(conn, principal.user_id)?,
-        may_approve: aurora_store::ideas::may_approve(conn, principal, project.id)?,
-        project,
-        initiatives: initiatives::list_initiatives(conn, now_millis(), key, None)?,
-        ideas: aurora_store::ideas::by_initiative(conn, key)?,
-        last_event,
-    })
-}
-
-pub fn load_initiative(
-    conn: &Connection,
-    principal: &Principal,
-    key: &str,
-    id: i64,
-) -> Result<InitiativeData, StoreError> {
-    let last_event = events::latest_event_id(conn)?;
-    let project = projects::get_project(conn, key)?;
-    Ok(InitiativeData {
-        user: auth::get_user(conn, principal.user_id)?,
-        may_approve: aurora_store::ideas::may_approve(conn, principal, project.id)?,
-        others: project_initiatives(conn, key)?,
-        project,
-        detail: initiatives::get_initiative(
-            conn,
-            now_millis(),
-            key,
-            id,
-            Some(issues::MAX_LIMIT),
-            None,
-        )?,
-        columns: projects::list_columns(conn, key)?,
-        limit_stops: aurora_store::workflow_engine::marked_cards(conn, key)?,
-        idea: None,
-        issues: all_issues(conn, key)?,
-        types: projects::list_issue_types(conn, key)?,
-        labels: projects::list_labels(conn, key)?,
-        teams: Teams::load(conn, key)?,
-        documents: documents::in_tree_order(documents::list_documents(conn, key, false)?),
         last_event,
     })
 }
@@ -1040,7 +952,6 @@ pub fn load_document(
             .map(|notes| notes.document_id),
         revisions: documents::list_revisions(conn, key, id)?,
         issues: issues::list_issues(conn, key, &issue_filter)?.issues,
-        initiatives: project_initiatives(conn, key)?,
         last_event,
     })
 }

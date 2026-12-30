@@ -15,7 +15,6 @@ use aurora_store::{Store, StoreError, events, now_millis};
 use axum::extract::{Extension, Path, State};
 use maud::{Markup, html};
 
-use super::initiative_content::{Next, bar, legend, open_dialog, pick_dialog};
 use super::runs_view::ICON_CHECK;
 use super::settings_parts::{card, quiet};
 use super::team_picker::Teams;
@@ -993,13 +992,113 @@ fn one(data: &CycleData) -> Markup {
                                 types: &offers.types,
                                 labels: &offers.labels,
                                 teams: &offers.teams,
-                                initiative: None,
                             }))
                         }
                         @if !other_cards(cycle, offers).is_empty() { (add_cards_dialog(cycle, offers)) }
                     }
                     (how_dialog())
                 }
+            }
+        },
+    )
+}
+
+/// The line under the stages: who does what next.
+struct Next {
+    hue: usize,
+    icon: &'static str,
+    title: String,
+    text: Markup,
+    action: Markup,
+}
+
+fn open_dialog(dialog: &str, variant: &str, icon: Option<&str>, words: &str) -> Markup {
+    html! {
+        button.btn data-variant=(variant) type="button" data-action="open-dialog"
+            data-dialog=(dialog) aria-controls=(dialog) {
+            @if let Some(icon) = icon { (shell::icon(icon)) }
+            (words)
+        }
+    }
+}
+
+/// The cards by how far they are: how many, the part of the bar, the words.
+fn bar_parts(progress: &Progress) -> Vec<(i64, &'static str, String)> {
+    [
+        (progress.completed, "done", "done"),
+        (progress.started, "started", "in progress"),
+        (progress.open, "open", "not started"),
+        (progress.canceled, "canceled", "canceled"),
+    ]
+    .into_iter()
+    .filter(|(n, ..)| *n > 0)
+    .map(|(n, part, words)| (n, part, format!("{n} {words}")))
+    .collect()
+}
+
+/// One stacked bar of the cards by how far they are.
+fn bar(progress: &Progress) -> Markup {
+    let parts = bar_parts(progress);
+    let words: Vec<&str> = parts.iter().map(|(.., words)| words.as_str()).collect();
+    let mut at = 0;
+    let placed: Vec<(i64, i64, &str)> = parts
+        .iter()
+        .map(|(n, part, _)| {
+            let start = at;
+            at += n;
+            (start, *n, *part)
+        })
+        .collect();
+    html! {
+        svg.ini-bar viewBox={ "0 0 " (progress.total.max(1)) " 1" } preserveAspectRatio="none"
+            role="img" aria-label=(words.join(", ")) {
+            @for (x, width, part) in placed {
+                rect data-part=(part) x=(x) y="0" width=(width) height="1" {}
+            }
+        }
+    }
+}
+
+/// The words of a bar, with how many of the done cards are validated.
+fn legend(progress: &Progress, validated: usize) -> Markup {
+    html! {
+        ul.ini-legend aria-hidden="true" {
+            @for (_, part, words) in bar_parts(progress) {
+                li data-part=(part) {
+                    (words)
+                    @if part == "done" && validated > 0 { ", " (validated) " validated" }
+                }
+            }
+        }
+    }
+}
+
+/// A dialog with a filter over tickable lines; the script adds what is ticked.
+fn pick_dialog(
+    id: &str,
+    form: &str,
+    title: &str,
+    about: &str,
+    what: &str,
+    lines: Markup,
+) -> Markup {
+    listing::dialog(
+        id,
+        false,
+        html! {
+            form data-form=(form) {
+                (listing::dialog_parts(id, title, about, html! {
+                    section {
+                        label.input-group {
+                            (shell::icon(listing::ICON_SEARCH))
+                            input.input type="search" autocomplete="off" data-pick-filter
+                                placeholder="Filter" aria-label={ "Filter " (what) };
+                        }
+                        div.pick-list role="group" aria-label=(what) { (lines) }
+                        p.field-msg role="alert" {}
+                    }
+                    footer { (listing::cancel()) button.btn type="submit" { "Add" } }
+                }))
             }
         },
     )

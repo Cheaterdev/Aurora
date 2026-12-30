@@ -195,8 +195,8 @@ live `tools/list`, and a test checks that every tool has a section below.
 | `get_project` | **project** | yes | issues.read |
 | `list_issues` | **project**, column_id, column, state_type, label_id, label, assignee_id, parent, include_archived, archived_only, limit, offset | yes | issues.read |
 | `get_issue` | ISSUE | yes | issues.read |
-| `create_issue` | **project**, **title**, description, type_id, type, column_id, column, state_type, assignee_id, assignee, parent, initiative, priority, labels, request_id | no | issues.write |
-| `update_issue` | ISSUE, title, description, type_id, type, assignee_id, assignee, parent, initiative, priority, labels, request_id | no | issues.write |
+| `create_issue` | **project**, **title**, description, type_id, type, column_id, column, state_type, assignee_id, assignee, parent, priority, labels, request_id | no | issues.write |
+| `update_issue` | ISSUE, title, description, type_id, type, assignee_id, assignee, parent, priority, labels, request_id | no | issues.write |
 | `move_issue` | ISSUE, one of column_id / column / state_type, before, after, note, request_id | no | issues.write |
 | `triage_issue` | ISSUE, **outcome**, **reason**, title, description, type_id, labels, areas, blocked_by, related, standalone_reason, questions, duplicate_of, cards, request_id | no | not for extensions |
 | `archive_issue` | ISSUE, request_id | no | issues.write |
@@ -245,41 +245,6 @@ live `tools/list`, and a test checks that every tool has a section below.
 | `list_cycles` | **project**, state | yes | - |
 | `get_cycle` | **project**, **id** | yes | - |
 | `check_cycle` | **project**, **id** | yes | - |
-| `list_initiatives` | **project**, status | yes | - |
-| `get_initiative` | **project**, **id** | yes | - |
-| `create_initiative` | **project**, **name**, description, status, target_date, request_id | no | - |
-| `update_initiative` | **project**, **id**, name, description, status, target_date, request_id | no | - |
-| `add_initiative_requirement` | **project**, **id**, **text**, **kind**, status, request_id | no | - |
-| `update_initiative_requirement` | **project**, **id**, **requirement_id**, text, kind, status, request_id | no | - |
-| `move_initiative_requirement` | **project**, **id**, **requirement_id**, **direction**, request_id | no | - |
-| `remove_initiative_requirement` | **project**, **id**, **requirement_id**, request_id | no | - |
-| `link_initiatives` | **project**, **id**, **kind**, **to**, request_id | no | - |
-| `unlink_initiatives` | **project**, **id**, **link_id**, request_id | no | - |
-| `list_ideas` | **project** | yes | - |
-| `get_idea` | **project**, **number** | yes | - |
-| `get_idea_proposal` | **project**, initiative or number | yes | - |
-| `get_idea_discovery` | **project**, initiative or number | yes | - |
-| `record_idea_discovery` | **project**, initiative or number, **version**, **existing**, **feasibility**, **size**, dependencies, alternatives, risks, open_questions, request_id | no | - |
-| `get_idea_evaluation` | **project**, **number** | yes | - |
-| `evaluate_idea` | **project**, **number**, **note**, outcomes, request_id | no | - |
-| `confirm_idea_evaluation` | **project**, **number**, **evaluation_id**, request_id | no | - |
-| `ask_idea_questions` | **project**, initiative or number, **version**, **questions**, request_id | no | - |
-| `propose_idea_breakdown` | **project**, initiative or number, **version**, tasks, coverage, changes, removals, request_id | no | - |
-| `accept_idea_proposal` | **project**, initiative or number, **proposal_id**, request_id | no | - |
-| `refuse_idea_proposal` | **project**, initiative or number, **proposal_id**, **reason**, request_id | no | - |
-| `decide_idea_open_tasks` | **project**, **number**, **choice**, tasks, request_id | no | - |
-| `create_idea` | **project**, **title**, body, request_id | no | - |
-| `update_idea` | **project**, **number**, title, body, request_id | no | - |
-| `move_idea` | **project**, **number**, **stage**, version, request_id | no | - |
-| `add_idea_requirement` | **project**, **number**, **text**, **kind**, status, request_id | no | - |
-| `update_idea_requirement` | **project**, **number**, **requirement_id**, text, kind, status, request_id | no | - |
-| `remove_idea_requirement` | **project**, **number**, **requirement_id**, request_id | no | - |
-| `link_ideas` | **project**, **number**, **kind**, **to**, request_id | no | - |
-| `unlink_ideas` | **project**, **number**, **link_id**, request_id | no | - |
-| `attach_idea_document` | **project**, **number**, **document_id**, request_id | no | - |
-| `detach_idea_document` | **project**, **number**, **link_id**, request_id | no | - |
-| `list_idea_approvers` | **project** | yes | - |
-| `set_idea_approver` | **project**, **user_id**, **approver**, request_id | no | - |
 | `list_agents` | none | yes | - |
 | `list_teams` | none | yes | - |
 | `get_team` | **team** | yes | - |
@@ -341,7 +306,7 @@ No arguments. `{"projects": [{id, key, name, created}]}`.
 ### `get_project`
 
 `project` (key). The project, `columns` (with `state_type`), `issue_types`,
-`labels` and `initiatives` (with progress). Call it first to learn the ids.
+`labels`. Call it first to learn the ids.
 
 ```json
 {"name": "get_project", "arguments": {"project": "DEMO"}}
@@ -370,7 +335,7 @@ a task" in `api.md`). A card that covers requirements of an idea also has
 
 `project`, `title`; optional `description`, `type_id` or `type` (needed unless
 the project has one type), `column_id` / `column` / `state_type` (default first
-backlog column), `assignee_id` or `assignee` (team or user name; a person means their own team), `context_id`, `parent`, `initiative`
+backlog column), `assignee_id` or `assignee` (team or user name; a person means their own team), `context_id`, `parent`
 (id), `priority` (`urgent`, `high`, `medium`, `low`), `labels` (ids or names),
 `request_id`. Returns the issue detail.
 
@@ -381,9 +346,9 @@ backlog column), `assignee_id` or `assignee` (team or user name; a person means 
 ### `update_issue`
 
 `issue` or `project` + `number`, and at least one of `title`, `description`,
-`type_id` / `type`, `assignee_id` / `assignee`, `context_id` (null clears it), `parent`, `initiative`,
+`type_id` / `type`, `assignee_id` / `assignee`, `context_id` (null clears it), `parent`,
 `priority`, `labels` (replaces the set). Only what is passed changes; `null`
-clears `description`, `assignee_id`, `assignee`, `parent`, `initiative` and
+clears `description`, `assignee_id`, `assignee`, `parent` and
 `priority`. The column is changed with `move_issue`. Optional `request_id`.
 
 ```json
@@ -795,205 +760,6 @@ nothing.
 `issue` or `project` and `number`; optional `request_id`. Owner keys only. The
 card leaves the cycle it was in. Answers `{issue, cycle_id}`; `get_issue` and
 `list_issues` show `cycle_id` too.
-
-### `list_initiatives`
-
-`project`; optional `status`. Initiatives with progress and health.
-
-### `get_initiative`
-
-`project`, `id`. The initiative with its requirements, links, documents and
-issues. Who may change and approve what is the same as in "Initiatives" of
-`api.md`; no tool approves a sketch.
-
-### `create_initiative`
-
-`project`, `name`; optional `description`, `status` (`proposed`: a sketch),
-`target_date`, `request_id`.
-
-### `update_initiative`
-
-`project`, `id` and what to change; `null` clears `description` and
-`target_date`. Optional `request_id`.
-
-### `add_initiative_requirement`
-
-`project`, `id`, `text`, `kind`; optional `status`, `request_id`.
-
-### `update_initiative_requirement`
-
-`project`, `id`, `requirement_id` and any of `text`, `kind`, `status`.
-
-### `move_initiative_requirement`
-
-`project`, `id`, `requirement_id`, `direction` (`up` or `down`). Returns the
-requirements in their order.
-
-### `remove_initiative_requirement`
-
-`project`, `id`, `requirement_id`.
-
-### `link_initiatives`
-
-`project`, `id`, `kind`, `to`: "`id` depends on `to`".
-
-### `unlink_initiatives`
-
-`project`, `id`, `link_id` (from `get_initiative`).
-
-### `list_ideas`
-
-`project`. Read only. The ideas with stage and version, and every link between
-them. Who may change what is the same as in "Ideas" of `api.md`.
-
-The idea tools work on initiatives, since every idea is one. They take idea
-numbers, not initiative ids, and what they change shows in `get_initiative`.
-
-### `get_idea`
-
-`project`, `number`. Read only. One idea with requirements, links and
-documents, plus `coverage` (the cards of each requirement and their state),
-`progress`, `offered_done`, `delivered`, `after_delivery` and the current
-`evaluation` once it is delivered, `difference` after an edit of a planned idea and
-`open_tasks` of a dropped one, as in `api.md`.
-
-### `get_idea_proposal`
-
-`project`, and `initiative` or `number`. Read only.
-`{proposal, auto_accept, cards}`, as the `GET` of an idea's proposal in
-`api.md`; `proposal.duplicates` lists the existing cards and initiatives it
-looks like repeating.
-
-The planning tools (this one, the discovery tools, `ask_idea_questions`,
-`propose_idea_breakdown`, `accept_idea_proposal` and `refuse_idea_proposal`)
-take the initiative's id as `initiative`, or the idea's number as `number`, but
-not both. An initiative that is not planned is a conflict.
-
-### `get_idea_discovery`
-
-`project`, and `initiative` or `number`. Read only. `{reports}`, the idea's
-discovery reports, the newest version first, as the `GET` of an idea's discovery
-in `api.md`.
-
-### `record_idea_discovery`
-
-`project`, `initiative` or `number`, `version`, `existing`, `feasibility`,
-`size`, and the lists `dependencies`, `alternatives`, `risks` and `open_questions`. What the
-planner found out before it proposes, once per version of the idea. The same
-callers as `ask_idea_questions`.
-
-### `get_idea_evaluation`
-
-`project`, `number`. Read only. `{evaluations}`, the idea's evaluation notes,
-the newest (current) first, as the `GET` of an idea's evaluation in `api.md`.
-
-### `evaluate_idea`
-
-`project`, `number`, `note`, and optionally `outcomes`
-(`[{requirement_id, verdict, remark?}]`, `verdict` being `met`, `partly_met` or
-`not_met`). How the outcome of a delivered or done idea compares with its
-requirements. The owner's or an approver's note is confirmed at once; an agent
-may only propose one from a workflow run whose node has the right `plan_ideas`,
-and not once the idea has a confirmed note.
-
-### `confirm_idea_evaluation`
-
-`project`, `number`, `evaluation_id`. Confirms the agent's note, which must be
-the idea's current one. For the owner or an approver, never an agent.
-
-### `ask_idea_questions`
-
-`project`, `initiative` or `number`, `version`, `questions` (1-20 texts). Moves
-the idea to `needs_answers`. For the owner, an approver or the idea's planner run (see
-"Planning ideas" in `workflows.md`).
-
-### `propose_idea_breakdown`
-
-`project`, `initiative` or `number`, `version`; `tasks` and `coverage`, and for
-an idea that has cards also `changes` and `removals`, shaped as in `api.md`:
-
-- `tasks`: `[{key, title, goal, done_when, size, team, depends_on?}]`, `size`
-  being `small`, `medium` or `large`. `team` names the team that does the task,
-  or a person for their own team. `depends_on` names tasks of the breakdown by
-  key, or cards of the same project as `KEY-n`. A key must not look like
-  `KEY-n`.
-- `coverage`: `[{requirement_id, tasks}]`, tasks by key (or the idea's cards as
-  `KEY-n`).
-- `changes`: `[{card, title?, goal, done_when, depends_on?}]` for unfinished
-  cards of the idea; `depends_on` adds blockers as for a task.
-- `removals`: `[{card, reason}]`.
-
-A dependency on a card of another project, on a missing or archived card, on
-itself or on a card being removed is refused as invalid. A task without a team
-that can take it, a dependency cycle,
-also through the `blocks` links between the cards named, and a new or changed
-card failing the readiness checks are problems of the proposal. Checked at
-once. The same callers as `ask_idea_questions`.
-
-### `accept_idea_proposal`
-
-`project`, `initiative` or `number`, `proposal_id`. Owner or approver, never an
-agent.
-
-### `refuse_idea_proposal`
-
-`project`, `initiative` or `number`, `proposal_id`, `reason`. Owner or approver, never an agent.
-
-### `decide_idea_open_tasks`
-
-`project`, `number`, `choice` (`keep`, `park` or `remove`); optional `tasks`
-(card numbers). For a dropped idea. Owner or approver, never an agent.
-
-### `create_idea`
-
-`project`, `title`; optional `body`.
-
-### `update_idea`
-
-`project`, `number`; any of `title`, `body`.
-
-### `move_idea`
-
-`project`, `number`, `stage`; optional `version`. Moves between `draft` and
-`proposed`; people with the permission also approve, drop and confirm done.
-Done is refused unless the idea is offered as done (`offered_done`).
-
-### `add_idea_requirement`
-
-`project`, `number`, `text`, `kind`; optional `status`.
-
-### `update_idea_requirement`
-
-`project`, `number`, `requirement_id`; any of `text`, `kind`, `status`.
-
-### `remove_idea_requirement`
-
-`project`, `number`, `requirement_id`.
-
-### `link_ideas`
-
-`project`, `number`, `kind`, `to`. A cycle of `depends_on` or `part_of` links
-is refused.
-
-### `unlink_ideas`
-
-`project`, `number`, `link_id`.
-
-### `attach_idea_document`
-
-`project`, `number`, `document_id`.
-
-### `detach_idea_document`
-
-`project`, `number`, `link_id`.
-
-### `list_idea_approvers`
-
-`project`. Read only.
-
-### `set_idea_approver`
-
-`project`, `user_id`, `approver` (true or false). Owner only.
 
 ### `list_teams`
 

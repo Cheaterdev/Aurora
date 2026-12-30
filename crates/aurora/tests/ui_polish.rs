@@ -339,7 +339,7 @@ async fn bare() -> Server {
 }
 
 /// The same project with an issue type, three issues, an agent, a
-/// document and an initiative: the pages with something on them.
+/// document: the pages with something on them.
 async fn full() -> (Server, i64) {
     let server = bare().await;
     let (status, _) = server
@@ -367,14 +367,6 @@ async fn full() -> (Server, i64) {
         )
         .await;
     assert_eq!(status, 201, "{doc}");
-    let (status, initiative) = server
-        .api(
-            "POST",
-            "/projects/WEB/initiatives",
-            json!({"name": "Launch"}),
-        )
-        .await;
-    assert_eq!(status, 201, "{initiative}");
     // A paired worker, so the Workers page shows a row and its forms.
     let (status, code) = server
         .api("POST", "/workers/pairing-codes", Value::Null)
@@ -388,7 +380,7 @@ async fn full() -> (Server, i64) {
         )
         .await;
     assert_eq!(status, 201, "{worker}");
-    let _ = (agent, doc, initiative);
+    let _ = (agent, doc);
     (server, number)
 }
 
@@ -433,7 +425,6 @@ async fn every_list_page_with_no_data_says_what_is_missing_and_where_to_start() 
         .await;
     assert_eq!(status, 201);
     for (path, text) in [
-        ("/p/WEB/initiatives", "No initiatives yet."),
         ("/p/WEB/documents", "No documents yet."),
         ("/p/WEB/settings/webhooks", "No webhooks yet"),
         ("/p/WEB/settings/teams", "No team holds anything here"),
@@ -445,10 +436,7 @@ async fn every_list_page_with_no_data_says_what_is_missing_and_where_to_start() 
         assert!(resp.body.contains(text), "{path}: {text}");
     }
     // The dashed "New" row opens the dialog or sheet that creates the first one.
-    for (path, dialog) in [
-        ("/p/WEB/initiatives", "new-initiative"),
-        ("/p/WEB/documents", "new-document"),
-    ] {
+    for (path, dialog) in [("/p/WEB/documents", "new-document")] {
         let page = server.page(path).await;
         assert!(
             page.body.contains(&format!(r#"data-dialog="{dialog}""#)),
@@ -500,7 +488,6 @@ async fn main_paths(server: &Server, number: i64) -> Vec<String> {
         "/p/WEB".to_string(),
         format!("/p/WEB/{number}"),
         "/p/WEB/documents".to_string(),
-        "/p/WEB/initiatives".to_string(),
         "/p/WEB/settings".to_string(),
         "/p/WEB/settings/columns".to_string(),
         "/p/WEB/settings/types".to_string(),
@@ -550,7 +537,6 @@ async fn every_field_has_a_label_and_every_button_a_name_and_tables_have_scoped_
     let (server, number) = full().await;
     let mut paths = main_paths(&server, number).await;
     paths.push("/p/WEB/documents/1".to_string());
-    paths.push("/p/WEB/initiatives/1".to_string());
     for path in &paths {
         let resp = server.page(path).await;
         assert_eq!(resp.status, 200, "{path}");
@@ -711,25 +697,7 @@ async fn a_limit_marker_shows_on_the_card_and_only_this_site_may_dismiss_it() {
         .api("POST", "/projects/WEB/issues", json!({"title": "Second"}))
         .await;
     assert_eq!(status, 201, "{other}");
-    let (_, initiatives) = server
-        .api("GET", "/projects/WEB/initiatives", Value::Null)
-        .await;
-    let initiative = initiatives[0]["id"].as_i64().unwrap();
-    for card in [number, other["number"].as_i64().unwrap()] {
-        let (status, body) = server
-            .api(
-                "PATCH",
-                &format!("/projects/WEB/issues/{card}"),
-                json!({"initiative": initiative}),
-            )
-            .await;
-        assert_eq!(status, 200, "{body}");
-    }
-    let lists = [
-        "/p/WEB".to_string(),
-        "/p/WEB/board".to_string(),
-        format!("/p/WEB/initiatives/{initiative}"),
-    ];
+    let lists = ["/p/WEB".to_string(), "/p/WEB/board".to_string()];
     for list in &lists {
         let resp = server.page(list).await;
         assert_eq!(resp.status, 200, "{list}");

@@ -14,9 +14,6 @@ use aurora_store::cycles::{self, CyclePatch, CycleState, NewCycle};
 use aurora_store::documents::{self, DocumentMove, DocumentPatch, DocumentTarget, NewDocument};
 use aurora_store::events::{self, EventFilter, Start};
 use aurora_store::graph::{self, GraphFilter};
-use aurora_store::ideas::{LinkKind as InitiativeLinkKind, NewRequirement, RequirementPatch};
-use aurora_store::initiative_content;
-use aurora_store::initiatives::{self, InitiativePatch, InitiativeStatus, NewInitiative};
 use aurora_store::issues::{self, IssueFilter, IssuePatch, MoveTarget, NewIssue, ParentFilter};
 use aurora_store::links::{self, LinkKind};
 use aurora_store::plans;
@@ -37,7 +34,6 @@ use serde_json::json;
 use crate::auth::Access;
 use crate::completion::{self, Checks};
 use crate::gitwork::{self, Git, Provider};
-use crate::ideas;
 use crate::teams::{self, Assigning};
 use crate::{
     agents, areas, artifacts, auth, automations, chats, contexts, dashboards, extensions, idem,
@@ -962,184 +958,6 @@ fn api_tables() -> (Table, Table) {
             "/projects/{key}/cycles/{id}/state",
             &["POST"],
             post(set_cycle_state),
-        )
-        .route(
-            "/projects/{key}/initiatives",
-            &["GET", "POST"],
-            get(list_initiatives).post(create_initiative),
-        )
-        .route(
-            "/projects/{key}/initiatives/{id}",
-            &["GET", "PATCH", "DELETE"],
-            get(get_initiative)
-                .patch(update_initiative)
-                .delete(delete_initiative),
-        )
-        .route(
-            "/projects/{key}/initiatives/{id}/approve",
-            &["POST"],
-            post(approve_initiative),
-        )
-        .route(
-            "/projects/{key}/initiatives/{id}/requirements",
-            &["POST"],
-            post(add_initiative_requirement),
-        )
-        .route(
-            "/projects/{key}/initiatives/{id}/requirements/{requirement}",
-            &["PATCH", "DELETE"],
-            patch(update_initiative_requirement).delete(remove_initiative_requirement),
-        )
-        .route(
-            "/projects/{key}/initiatives/{id}/requirements/{requirement}/move",
-            &["POST"],
-            post(move_initiative_requirement),
-        )
-        .route(
-            "/projects/{key}/initiatives/{id}/links",
-            &["POST"],
-            post(add_initiative_link),
-        )
-        .route(
-            "/projects/{key}/initiatives/{id}/links/{link}",
-            &["DELETE"],
-            delete(remove_initiative_link),
-        )
-        .route(
-            "/projects/{key}/initiatives/{id}/proposal",
-            &["GET", "POST"],
-            get(ideas::initiative_proposal).post(ideas::initiative_propose),
-        )
-        .route(
-            "/projects/{key}/initiatives/{id}/proposal/accept",
-            &["POST"],
-            post(ideas::initiative_accept),
-        )
-        .route(
-            "/projects/{key}/initiatives/{id}/proposal/refuse",
-            &["POST"],
-            post(ideas::initiative_refuse),
-        )
-        .route(
-            "/projects/{key}/initiatives/{id}/questions",
-            &["POST"],
-            post(ideas::initiative_ask),
-        )
-        .route(
-            "/projects/{key}/initiatives/{id}/discovery",
-            &["GET", "POST"],
-            get(ideas::initiative_discovery).post(ideas::initiative_record_discovery),
-        )
-        .route(
-            "/projects/{key}/initiatives/{id}/plan-again",
-            &["POST"],
-            post(ideas::initiative_plan_again),
-        )
-        .route(
-            "/projects/{key}/ideas",
-            &["GET", "POST"],
-            get(ideas::list).post(ideas::create),
-        )
-        .route(
-            "/projects/{key}/ideas/{number}",
-            &["GET", "PATCH"],
-            get(ideas::read).patch(ideas::update),
-        )
-        .route(
-            "/projects/{key}/ideas/{number}/stage",
-            &["POST"],
-            post(ideas::move_stage),
-        )
-        .route(
-            "/projects/{key}/ideas/{number}/requirements",
-            &["POST"],
-            post(ideas::add_requirement),
-        )
-        .route(
-            "/projects/{key}/ideas/{number}/requirements/{id}",
-            &["PATCH", "DELETE"],
-            patch(ideas::update_requirement).delete(ideas::remove_requirement),
-        )
-        .route(
-            "/projects/{key}/ideas/{number}/links",
-            &["POST"],
-            post(ideas::add_link),
-        )
-        .route(
-            "/projects/{key}/ideas/{number}/links/{id}",
-            &["DELETE"],
-            delete(ideas::remove_link),
-        )
-        .route(
-            "/projects/{key}/ideas/{number}/documents",
-            &["POST"],
-            post(ideas::add_document),
-        )
-        .route(
-            "/projects/{key}/ideas/{number}/documents/{id}",
-            &["DELETE"],
-            delete(ideas::remove_document),
-        )
-        .route(
-            "/projects/{key}/ideas/{number}/open-tasks",
-            &["POST"],
-            post(ideas::open_tasks),
-        )
-        .route(
-            "/projects/{key}/ideas/{number}/proposal",
-            &["GET", "POST"],
-            get(ideas::proposal).post(ideas::propose),
-        )
-        .route(
-            "/projects/{key}/ideas/{number}/discovery",
-            &["GET", "POST"],
-            get(ideas::discovery).post(ideas::record_discovery),
-        )
-        .route(
-            "/projects/{key}/ideas/{number}/evaluation",
-            &["GET", "POST"],
-            get(ideas::evaluations).post(ideas::evaluate),
-        )
-        .route(
-            "/projects/{key}/ideas/{number}/evaluation/{id}/confirm",
-            &["POST"],
-            post(ideas::confirm_evaluation),
-        )
-        .route(
-            "/projects/{key}/ideas/{number}/questions",
-            &["POST"],
-            post(ideas::ask),
-        )
-        .route(
-            "/projects/{key}/ideas/{number}/proposal/accept",
-            &["POST"],
-            post(ideas::accept),
-        )
-        .route(
-            "/projects/{key}/ideas/{number}/proposal/refuse",
-            &["POST"],
-            post(ideas::refuse),
-        )
-        .route(
-            "/projects/{key}/ideas/{number}/plan-again",
-            &["POST"],
-            post(ideas::plan_again),
-        )
-        .route(
-            "/projects/{key}/ideas/{number}/auto-accept",
-            &["PUT", "DELETE"],
-            put(ideas::auto_accept_on).delete(ideas::auto_accept_off),
-        )
-        .route("/projects/{key}/idea-links", &["GET"], get(ideas::links))
-        .route(
-            "/projects/{key}/idea-approvers",
-            &["GET"],
-            get(ideas::approvers),
-        )
-        .route(
-            "/projects/{key}/idea-approvers/{user}",
-            &["PUT", "DELETE"],
-            put(ideas::add_approver).delete(ideas::remove_approver),
         )
         .route(
             "/projects/{key}/documents",
@@ -3266,205 +3084,6 @@ async fn set_card_cycle(
     .await
 }
 
-// ---- initiatives ----
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct InitiativeQuery {
-    status: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct InitiativeIssuesQuery {
-    limit: Option<i64>,
-    offset: Option<i64>,
-}
-
-async fn list_initiatives(
-    State(store): State<Store>,
-    Path(key): Path<String>,
-    ApiQuery(query): ApiQuery<InitiativeQuery>,
-) -> ApiResult<Response> {
-    let status = query
-        .status
-        .as_deref()
-        .map(|text| {
-            InitiativeStatus::parse(text).ok_or_else(|| {
-                invalid(format!(
-                    "unknown status {text}; use proposed, planned, active, paused, completed or \
-                     canceled"
-                ))
-            })
-        })
-        .transpose()?;
-    let list = store
-        .read(move |c| initiatives::list_initiatives(c, now_millis(), &key, status))
-        .await?;
-    Ok(Json(list).into_response())
-}
-
-async fn create_initiative(
-    State(store): State<Store>,
-    Extension(actor): Extension<Principal>,
-    Path(key): Path<String>,
-    ApiJson(body): ApiJson<NewInitiative>,
-) -> ApiResult<Response> {
-    idem::json(&store, StatusCode::CREATED, move |tx| {
-        initiatives::create_initiative(tx, now_millis(), &actor, &key, body)
-    })
-    .await
-}
-
-async fn get_initiative(
-    State(store): State<Store>,
-    Path((key, id)): Path<(String, i64)>,
-    ApiQuery(query): ApiQuery<InitiativeIssuesQuery>,
-) -> ApiResult<Response> {
-    let detail = store
-        .read(move |c| {
-            initiatives::get_initiative(c, now_millis(), &key, id, query.limit, query.offset)
-        })
-        .await?;
-    Ok(Json(detail).into_response())
-}
-
-async fn update_initiative(
-    State(store): State<Store>,
-    Extension(actor): Extension<Principal>,
-    Path((key, id)): Path<(String, i64)>,
-    ApiJson(body): ApiJson<InitiativePatch>,
-) -> ApiResult<Response> {
-    idem::json(&store, StatusCode::OK, move |tx| {
-        initiatives::update_initiative(tx, now_millis(), &actor, &key, id, body)
-    })
-    .await
-}
-
-async fn delete_initiative(
-    State(store): State<Store>,
-    Extension(actor): Extension<Principal>,
-    Path((key, id)): Path<(String, i64)>,
-) -> ApiResult<Response> {
-    idem::empty(&store, move |tx| {
-        initiatives::delete_initiative(tx, now_millis(), &actor, &key, id)
-    })
-    .await
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct InitiativeApproval {
-    version: Option<i64>,
-}
-
-async fn approve_initiative(
-    State(store): State<Store>,
-    Extension(actor): Extension<Principal>,
-    Path((key, id)): Path<(String, i64)>,
-    ApiJson(body): ApiJson<InitiativeApproval>,
-) -> ApiResult<Response> {
-    idem::json(&store, StatusCode::OK, move |tx| {
-        let now = now_millis();
-        initiative_content::approve_initiative(tx, now, &actor, &key, id, body.version)
-    })
-    .await
-}
-
-async fn add_initiative_requirement(
-    State(store): State<Store>,
-    Extension(actor): Extension<Principal>,
-    Path((key, id)): Path<(String, i64)>,
-    ApiJson(body): ApiJson<NewRequirement>,
-) -> ApiResult<Response> {
-    idem::json(&store, StatusCode::CREATED, move |tx| {
-        initiative_content::add_requirement(tx, now_millis(), &actor, &key, id, body)
-    })
-    .await
-}
-
-async fn update_initiative_requirement(
-    State(store): State<Store>,
-    Extension(actor): Extension<Principal>,
-    Path((key, id, requirement)): Path<(String, i64, i64)>,
-    ApiJson(body): ApiJson<RequirementPatch>,
-) -> ApiResult<Response> {
-    idem::json(&store, StatusCode::OK, move |tx| {
-        let now = now_millis();
-        initiative_content::update_requirement(tx, now, &actor, &key, id, requirement, body)
-    })
-    .await
-}
-
-async fn remove_initiative_requirement(
-    State(store): State<Store>,
-    Extension(actor): Extension<Principal>,
-    Path((key, id, requirement)): Path<(String, i64, i64)>,
-) -> ApiResult<Response> {
-    idem::empty(&store, move |tx| {
-        initiative_content::remove_requirement(tx, now_millis(), &actor, &key, id, requirement)
-    })
-    .await
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RequirementMove {
-    direction: MoveDirection,
-}
-
-#[derive(Clone, Copy, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum MoveDirection {
-    Up,
-    Down,
-}
-
-async fn move_initiative_requirement(
-    State(store): State<Store>,
-    Extension(actor): Extension<Principal>,
-    Path((key, id, requirement)): Path<(String, i64, i64)>,
-    ApiJson(body): ApiJson<RequirementMove>,
-) -> ApiResult<Response> {
-    idem::json(&store, StatusCode::OK, move |tx| {
-        let now = now_millis();
-        let up = matches!(body.direction, MoveDirection::Up);
-        initiative_content::move_requirement(tx, now, &actor, &key, id, requirement, up)
-    })
-    .await
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct NewInitiativeLink {
-    kind: InitiativeLinkKind,
-    to: i64,
-}
-
-async fn add_initiative_link(
-    State(store): State<Store>,
-    Extension(actor): Extension<Principal>,
-    Path((key, id)): Path<(String, i64)>,
-    ApiJson(body): ApiJson<NewInitiativeLink>,
-) -> ApiResult<Response> {
-    idem::json(&store, StatusCode::CREATED, move |tx| {
-        let now = now_millis();
-        initiative_content::add_link(tx, now, &actor, &key, id, body.kind, body.to)
-    })
-    .await
-}
-
-async fn remove_initiative_link(
-    State(store): State<Store>,
-    Extension(actor): Extension<Principal>,
-    Path((key, id, link)): Path<(String, i64, i64)>,
-) -> ApiResult<Response> {
-    idem::empty(&store, move |tx| {
-        initiative_content::remove_link(tx, now_millis(), &actor, &key, id, link)
-    })
-    .await
-}
-
 // ---- documents ----
 
 #[derive(Deserialize)]
@@ -3480,12 +3099,10 @@ struct RestoreBody {
     base_revision: Option<i64>,
 }
 
-/// Exactly one of the two.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DocumentLinkBody {
-    issue: Option<i64>,
-    initiative: Option<i64>,
+    issue: i64,
 }
 
 #[derive(Deserialize)]
@@ -3620,11 +3237,7 @@ async fn add_document_link(
     Path((key, id)): Path<(String, i64)>,
     ApiJson(body): ApiJson<DocumentLinkBody>,
 ) -> ApiResult<Response> {
-    let target = match (body.issue, body.initiative) {
-        (Some(number), None) => DocumentTarget::Issue(number),
-        (None, Some(initiative)) => DocumentTarget::Initiative(initiative),
-        _ => return Err(invalid("give exactly one of issue and initiative".into())),
-    };
+    let target = DocumentTarget::Issue(body.issue);
     idem::json(&store, StatusCode::CREATED, move |tx| {
         documents::add_link(tx, now_millis(), &actor, &key, id, target)
     })

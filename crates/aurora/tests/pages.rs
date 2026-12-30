@@ -1163,7 +1163,6 @@ async fn unreadable_addresses_show_not_found_in_the_shell() {
 
     for path in [
         "/p/WEB/abc",
-        "/p/WEB/initiatives/abc",
         "/agents/abc",
         "/p/WEB/documents?parent=abc",
         "/nowhere",
@@ -1662,432 +1661,6 @@ async fn stream_reports_comment_events_for_the_issue() {
     server.shutdown().await;
 }
 
-// ---- initiatives ----
-
-/// Creates an initiative in WEB and returns its id.
-async fn initiative(server: &Server, cookie: &str, body: Value) -> i64 {
-    let (status, made) = server
-        .api(cookie, "POST", "/projects/WEB/initiatives", body)
-        .await;
-    assert_eq!(status, 201, "{made}");
-    made["id"].as_i64().unwrap()
-}
-
-async fn assign(server: &Server, cookie: &str, number: i64, initiative: i64) {
-    let (status, issue) = server
-        .api(
-            cookie,
-            "PATCH",
-            &format!("/projects/WEB/issues/{number}"),
-            json!({ "initiative": initiative }),
-        )
-        .await;
-    assert_eq!(status, 200, "{issue}");
-}
-
-async fn done_column(server: &Server, cookie: &str) -> i64 {
-    let (_, columns) = server
-        .api(cookie, "GET", "/projects/WEB/columns", Value::Null)
-        .await;
-    columns
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|c| c["state_type"] == "completed")
-        .unwrap()["id"]
-        .as_i64()
-        .unwrap()
-}
-
-#[tokio::test]
-async fn initiatives_page_lists_progress_health_and_a_create_form() {
-    let server = Server::start().await;
-    let cookie = server.owner_cookie().await;
-    let numbers = seed(&server, &cookie).await;
-
-    // Nothing yet: an empty state, the form and the nav link are there.
-    let resp = get(server.addr, "/p/WEB/initiatives", Some(&cookie)).await;
-    assert_eq!(resp.status, 200);
-    assert!(resp.body.contains("No initiatives yet"));
-    assert!(resp.body.contains(r#"data-page="initiatives""#));
-    assert!(resp.body.contains(r#"data-form="new-initiative""#));
-    assert!(resp.body.contains(r#"name="target_date" type="date""#));
-    assert!(resp.body.contains(r#"href="/p/WEB/initiatives""#));
-    let board = get(server.addr, "/p/WEB", Some(&cookie)).await;
-    let sidebar = &board.body[..index_of(&board.body, "<main")];
-    assert!(
-        sidebar.contains(r#"href="/p/WEB/initiatives""#)
-            && sidebar.contains(r#"<span class="rail-name">Initiatives</span>"#),
-        "the sidebar links to the initiatives"
-    );
-
-    let launch = initiative(
-        &server,
-        &cookie,
-        json!({"name": "Launch", "status": "active", "target_date": "2999-01-01"}),
-    )
-    .await;
-    let evil = initiative(&server, &cookie, json!({"name": "<b>Evil</b> \"one\""})).await;
-    assign(&server, &cookie, numbers[0], launch).await;
-    assign(&server, &cookie, numbers[1], launch).await;
-    let done = done_column(&server, &cookie).await;
-    let (status, _) = server
-        .api(
-            &cookie,
-            "POST",
-            &format!("/projects/WEB/issues/{}/move", numbers[0]),
-            json!({ "column_id": done }),
-        )
-        .await;
-    assert_eq!(status, 200);
-
-    let resp = get(server.addr, "/p/WEB/initiatives", Some(&cookie)).await;
-    assert_eq!(resp.status, 200);
-    let body = &resp.body;
-    assert_eq!(resp.header("cache-control"), Some("no-store"));
-    assert!(body.contains(&format!(r#"href="/p/WEB/initiatives/{launch}""#)));
-    assert!(body.contains("1 of 2 cards"), "{body}");
-    assert!(body.contains(r#"aria-valuenow="50" data-value="50""#));
-    assert!(body.contains("0 of 0 cards"));
-    assert!(body.contains("Target 2999-01-01"));
-    assert!(body.contains("No target date"));
-    // Health is in words, not only a colour.
-    assert!(body.contains(r#"data-health="on_track""#), "{body}");
-    assert!(body.contains("On track"));
-    assert!(body.contains("No health signal"));
-    assert!(body.contains(r#"data-status="active""#));
-    assert!(
-        index_of(body, "Launch") < index_of(body, "Evil"),
-        "creation order"
-    );
-
-    // Escaping, and no inline script or style.
-    assert!(body.contains("&lt;b&gt;Evil&lt;/b&gt; &quot;one&quot;"));
-    assert!(!body.contains("<b>Evil"));
-    assert!(!body.contains(" style="));
-    assert!(!body.contains("<style"));
-    assert_eq!(body.matches("<script").count(), 4);
-    let _ = evil;
-
-    // The list fragment on its own, behind the session.
-    let frag = get(server.addr, "/p/WEB/initiatives/list", Some(&cookie)).await;
-    assert_eq!(frag.status, 200);
-    assert!(frag.body.starts_with("<section"), "{}", frag.body);
-    assert!(frag.body.contains(r#"id="initiative-list""#));
-    assert!(frag.body.contains("1 of 2 cards"));
-    assert!(!frag.body.contains("<html"));
-    assert_eq!(
-        get(server.addr, "/p/WEB/initiatives/list", None)
-            .await
-            .status,
-        303
-    );
-    let resp = send(
-        server.addr,
-        "GET",
-        "/p/WEB/initiatives/list",
-        &[("X-Requested-With", "aurora")],
-        "",
-    )
-    .await;
-    assert_eq!(resp.status, 401);
-    assert_eq!(
-        get(server.addr, "/p/WEB/initiatives", None).await.status,
-        303
-    );
-    assert_eq!(
-        get(server.addr, "/p/NOPE/initiatives", Some(&cookie))
-            .await
-            .status,
-        404
-    );
-    server.shutdown().await;
-}
-
-#[tokio::test]
-async fn initiative_page_adds_issues_and_documents_and_its_states_agree() {
-    let server = Server::start().await;
-    let cookie = server.owner_cookie().await;
-    seed(&server, &cookie).await;
-    let id = initiative(
-        &server,
-        &cookie,
-        json!({"name": "Offline", "status": "proposed"}),
-    )
-    .await;
-    let path = format!("/p/WEB/initiatives/{id}");
-    let api = format!("/projects/WEB/initiatives/{id}");
-    let (status, made) = server
-        .api(
-            &cookie,
-            "POST",
-            "/projects/WEB/documents",
-            json!({"title": "Plan"}),
-        )
-        .await;
-    assert_eq!(status, 201, "{made}");
-    let (status, made) = server
-        .api(
-            &cookie,
-            "POST",
-            &format!("{api}/requirements"),
-            json!({"kind": "must", "text": "Works offline"}),
-        )
-        .await;
-    assert_eq!(status, 201, "{made}");
-    let (status, made) = server
-        .api(&cookie, "POST", &format!("{api}/approve"), json!({}))
-        .await;
-    assert_eq!(status, 200, "{made}");
-
-    // The step after approval is taken on the page.
-    let body = get(server.addr, &path, Some(&cookie)).await.body;
-    assert!(body.contains("Next: add cards"), "{body}");
-    for wanted in [
-        r#"data-action="new-issue""#,
-        r#"data-form="add-issue""#,
-        r#"data-form="initiative-add-issues""#,
-        r#"data-form="new-document""#,
-        r#"data-form="initiative-add-documents""#,
-    ] {
-        assert!(body.contains(wanted), "{wanted}: {body}");
-    }
-    // A new issue starts on this initiative.
-    assert!(body.contains(&format!(r#"name="initiative" value="{id}""#)));
-
-    // A sketch again: the earlier approval no longer counts.
-    let (status, made) = server
-        .api(&cookie, "PATCH", &api, json!({"status": "proposed"}))
-        .await;
-    assert_eq!(status, 200, "{made}");
-    let body = get(server.addr, &path, Some(&cookie)).await.body;
-    assert!(body.contains("Next: approve this sketch"), "{body}");
-    assert!(body.contains(", not approved"), "{body}");
-
-    // Done says what was left open.
-    let (status, made) = server
-        .api(&cookie, "PATCH", &api, json!({"status": "completed"}))
-        .await;
-    assert_eq!(status, 200, "{made}");
-    let body = get(server.addr, &path, Some(&cookie)).await.body;
-    assert!(body.contains("Still open: 1 requirement."), "{body}");
-    assert!(!body.contains("Nothing is left to do"), "{body}");
-    server.shutdown().await;
-}
-
-#[tokio::test]
-async fn initiative_page_has_editable_fields_progress_and_its_issues() {
-    let server = Server::start().await;
-    let cookie = server.owner_cookie().await;
-    let numbers = seed(&server, &cookie).await;
-    let id = initiative(
-        &server,
-        &cookie,
-        json!({
-            "name": "Ship <it>",
-            "description": "</textarea><script>alert(2)</script>\nline two",
-            "status": "paused",
-            "target_date": "2031-02-03"
-        }),
-    )
-    .await;
-    assign(&server, &cookie, numbers[0], id).await;
-    assign(&server, &cookie, numbers[2], id).await;
-    assign(&server, &cookie, numbers[1], id).await;
-    let (status, _) = server
-        .api(
-            &cookie,
-            "POST",
-            "/projects/WEB/issues/2/archive",
-            Value::Null,
-        )
-        .await;
-    assert_eq!(status, 200);
-    let done = done_column(&server, &cookie).await;
-    server
-        .api(
-            &cookie,
-            "POST",
-            "/projects/WEB/issues/3/move",
-            json!({ "column_id": done }),
-        )
-        .await;
-
-    let resp = get(
-        server.addr,
-        &format!("/p/WEB/initiatives/{id}"),
-        Some(&cookie),
-    )
-    .await;
-    assert_eq!(resp.status, 200);
-    let body = &resp.body;
-    assert!(body.contains(r#"data-page="initiative""#));
-    assert!(body.contains(&format!(r#"data-initiative-id="{id}""#)));
-    assert!(body.contains(r#"data-form="initiative-edit""#));
-    assert!(body.contains(r#"data-field="target_date""#));
-    assert!(body.contains(r#"type="date" value="2031-02-03""#));
-    // The stage it has is named; the menu and the next step offer the others.
-    assert!(body.contains("<strong>Paused</strong>"), "{body}");
-    assert!(body.contains(r#"data-status="active""#));
-    assert!(!body.contains(r#"data-status="paused""#));
-    assert!(body.contains(r#"data-action="delete-initiative""#));
-
-    // Progress counts the two live issues (one done); the archived one is out.
-    assert!(body.contains("1 of 2 done"), "{body}");
-    assert!(body.contains(r#"aria-label="1 done, 1 not started""#));
-    assert!(body.contains(r#"href="/p/WEB/1""#));
-    assert!(body.contains(r#"href="/p/WEB/3""#));
-    assert!(
-        !body.contains(r#"href="/p/WEB/2""#),
-        "archived issues are not listed"
-    );
-    assert!(body.contains(r#"data-state="completed""#));
-    assert!(body.contains(r#"href="/p/WEB/initiatives""#));
-
-    // Escaping.
-    assert!(body.contains("Ship &lt;it&gt;"));
-    assert!(!body.contains("Ship <it>"));
-    assert!(body.contains("&lt;/textarea&gt;&lt;script&gt;alert(2)&lt;/script&gt;"));
-    assert_eq!(body.matches("<script").count(), 4);
-    assert!(!body.contains(" style="));
-
-    // An empty initiative says so and offers no broken bar.
-    let empty = initiative(&server, &cookie, json!({"name": "Empty"})).await;
-    let resp = get(
-        server.addr,
-        &format!("/p/WEB/initiatives/{empty}"),
-        Some(&cookie),
-    )
-    .await;
-    assert!(resp.body.contains("No cards yet"));
-    assert!(!resp.body.contains("ini-bar"));
-
-    // Unknown ids, and ids of other projects, are 404 pages.
-    for path in [
-        format!("/p/WEB/initiatives/{}", id + 100),
-        format!("/p/NOPE/initiatives/{id}"),
-    ] {
-        assert_eq!(
-            get(server.addr, &path, Some(&cookie)).await.status,
-            404,
-            "{path}"
-        );
-    }
-    let (status, _) = server
-        .api(
-            &cookie,
-            "POST",
-            "/projects",
-            json!({"key": "OTH", "name": "Other"}),
-        )
-        .await;
-    assert_eq!(status, 201);
-    assert_eq!(
-        get(
-            server.addr,
-            &format!("/p/OTH/initiatives/{id}"),
-            Some(&cookie)
-        )
-        .await
-        .status,
-        404
-    );
-    server.shutdown().await;
-}
-
-#[tokio::test]
-async fn cards_no_longer_show_their_initiative_but_the_activity_still_names_it() {
-    let server = Server::start().await;
-    let cookie = server.owner_cookie().await;
-    let numbers = seed(&server, &cookie).await;
-    let id = initiative(&server, &cookie, json!({"name": "Launch <1>"})).await;
-
-    assign(&server, &cookie, numbers[0], id).await;
-    let resp = get(server.addr, "/p/WEB/1", Some(&cookie)).await;
-    assert!(!resp.body.contains("f-initiative"), "{}", resp.body);
-    // The history stays.
-    assert!(resp.body.contains("initiative: none"), "{}", resp.body);
-    assert!(resp.body.contains("Launch &lt;1&gt;"));
-    let frag = get(server.addr, "/p/WEB/1/activity", Some(&cookie)).await;
-    assert!(frag.body.contains("initiative: none"));
-
-    let board = get(server.addr, "/p/WEB/board", Some(&cookie)).await;
-    assert!(!board.body.contains("chip-initiative"), "{}", board.body);
-    assert!(!board.body.contains("Launch &lt;1&gt;"));
-
-    // The script still knows the initiative pages.
-    let js = get(server.addr, "/assets/app.js", None).await.body;
-    for needle in [
-        "'new-initiative'",
-        "delete-initiative",
-        "/initiatives",
-        "/list'",
-        "swapInitiative",
-        "initiativeId",
-        "initiative.deleted",
-        "page === 'initiatives'",
-    ] {
-        assert!(js.contains(needle), "app.js lacks {needle}");
-    }
-    server.shutdown().await;
-}
-
-#[tokio::test]
-async fn stream_reports_initiative_and_issue_events() {
-    let server = Server::start().await;
-    let cookie = server.owner_cookie().await;
-    let numbers = seed(&server, &cookie).await;
-    let mut sse = Sse::open(server.addr, "/events/stream?project=WEB", &cookie, None).await;
-
-    let id = initiative(&server, &cookie, json!({"name": "Live"})).await;
-    sse.read_until("initiative.created").await;
-    assign(&server, &cookie, numbers[0], id).await;
-    sse.read_until("issue.updated").await;
-    let (status, _) = server
-        .api(
-            &cookie,
-            "PATCH",
-            &format!("/projects/WEB/initiatives/{id}"),
-            json!({"status": "active"}),
-        )
-        .await;
-    assert_eq!(status, 200);
-    sse.read_until("initiative.updated").await;
-    let (status, _) = server
-        .api(
-            &cookie,
-            "DELETE",
-            &format!("/projects/WEB/initiatives/{id}"),
-            Value::Null,
-        )
-        .await;
-    assert_eq!(status, 204);
-    sse.read_until("initiative.deleted").await;
-
-    let events = sse.events();
-    let created = events
-        .iter()
-        .find(|e| e["kind"] == "initiative.created")
-        .unwrap();
-    // The page reacts to events whose entity is its initiative, or an issue.
-    assert_eq!(created["entity_kind"], "initiative");
-    assert_eq!(created["entity_id"], id);
-    let kinds: Vec<&str> = events.iter().map(|e| e["kind"].as_str().unwrap()).collect();
-    assert_eq!(
-        kinds,
-        [
-            "initiative.created",
-            "issue.updated",
-            "initiative.updated",
-            "issue.updated",
-            "initiative.deleted"
-        ]
-    );
-    assert_eq!(events[1]["entity_kind"], "issue");
-    assert!(!sse.seen.contains("Live"), "the stream carries no names");
-    server.shutdown().await;
-}
-
 // ---- documents ----
 
 async fn document(server: &Server, cookie: &str, body: Value) -> i64 {
@@ -2268,7 +1841,7 @@ async fn documents_pages_list_a_tree_render_safely_and_show_history() {
 }
 
 #[tokio::test]
-async fn document_fragments_need_a_session_and_issue_and_initiative_pages_list_documents() {
+async fn document_fragments_need_a_session_and_issue_pages_list_documents() {
     let server = Server::start().await;
     let cookie = server.owner_cookie().await;
     let numbers = seed(&server, &cookie).await;
@@ -2278,21 +1851,15 @@ async fn document_fragments_need_a_session_and_issue_and_initiative_pages_list_d
         json!({"title": "Spec <b>", "body": "text"}),
     )
     .await;
-    let initiative_id = initiative(&server, &cookie, json!({"name": "Launch"})).await;
-    for target in [
-        json!({"issue": numbers[0]}),
-        json!({"initiative": initiative_id}),
-    ] {
-        let (status, link) = server
-            .api(
-                &cookie,
-                "POST",
-                &format!("/projects/WEB/documents/{id}/links"),
-                target,
-            )
-            .await;
-        assert_eq!(status, 201, "{link}");
-    }
+    let (status, link) = server
+        .api(
+            &cookie,
+            "POST",
+            &format!("/projects/WEB/documents/{id}/links"),
+            json!({"issue": numbers[0]}),
+        )
+        .await;
+    assert_eq!(status, 201, "{link}");
 
     for path in [
         "/p/WEB/documents/list".to_string(),
@@ -2326,10 +1893,7 @@ async fn document_fragments_need_a_session_and_issue_and_initiative_pages_list_d
     );
 
     // Both sides show the link, with the title escaped and an unlink button.
-    for path in [
-        format!("/p/WEB/{}", numbers[0]),
-        format!("/p/WEB/initiatives/{initiative_id}"),
-    ] {
+    for path in [format!("/p/WEB/{}", numbers[0])] {
         let resp = get(server.addr, &path, Some(&cookie)).await;
         assert_eq!(resp.status, 200, "{path}");
         assert!(resp.body.contains("Documents"), "{path}");
@@ -2352,11 +1916,6 @@ async fn document_fragments_need_a_session_and_issue_and_initiative_pages_list_d
     )
     .await;
     assert!(doc_page.body.contains(&format!("/p/WEB/{}", numbers[0])));
-    assert!(
-        doc_page
-            .body
-            .contains(&format!("/p/WEB/initiatives/{initiative_id}"))
-    );
     assert!(doc_page.body.contains(r#"data-form="add-doc-link""#));
 
     // An archived document is not offered an editor or a link form.
@@ -2591,7 +2150,6 @@ async fn every_signed_in_page_carries_the_command_search_and_one_control_for_it(
         "/search",
         "/p/WEB",
         "/p/WEB/1",
-        "/p/WEB/initiatives",
         "/p/WEB/999",
     ] {
         let body = get(server.addr, path, Some(&cookie)).await.body;
@@ -2813,7 +2371,6 @@ async fn pages_have_landmarks_unique_titles_and_mark_the_current_section() {
         "/settings/teams",
         "/p/WEB",
         "/p/WEB/documents",
-        "/p/WEB/initiatives",
         "/p/WEB/workflows",
         "/p/WEB/settings/webhooks",
     ];
@@ -2846,7 +2403,6 @@ async fn pages_have_landmarks_unique_titles_and_mark_the_current_section() {
         ("/runs", "href=\"/runs\" aria-current=\"page\""),
         ("/p/WEB/documents", "/documents\" aria-current=\"page\""),
         ("/p/WEB/workflows", "/workflows\" aria-current=\"page\""),
-        ("/p/WEB/initiatives", "/initiatives\" aria-current=\"page\""),
     ] {
         let resp = get(server.addr, path, Some(&cookie)).await;
         assert!(resp.body.contains(link), "{path}: {link}");
@@ -3140,7 +2696,6 @@ async fn every_signed_in_page_has_the_rail_and_the_stylesheet_fits_it_to_a_phone
         "/settings/mcp",
         "/search?q=a",
         "/p/WEB",
-        "/p/WEB/initiatives",
         "/p/WEB/cycles",
         "/p/WEB/documents",
         "/p/WEB/graph",
@@ -3210,7 +2765,6 @@ async fn the_sidebar_and_top_bar_keep_every_link_with_a_name_and_an_icon() {
     ];
     let project = [
         "/p/WEB",
-        "/p/WEB/initiatives",
         "/p/WEB/cycles",
         "/p/WEB/documents",
         "/p/WEB/graph",

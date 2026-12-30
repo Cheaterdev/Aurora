@@ -264,27 +264,6 @@ impl Script {
             Some("SELECT COUNT(*) FROM document_link"),
         )?;
 
-        let initiative = self
-            .write(
-                "POST",
-                "/api/v1/projects/TRK/initiatives",
-                Some(json!({"name": "Launch"})),
-                Some("SELECT COUNT(*) FROM initiative WHERE name = 'Launch'"),
-            )?
-            .json();
-        let initiative_id = initiative["id"].as_i64().unwrap_or(0);
-        self.write(
-            "PATCH",
-            "/api/v1/projects/TRK/issues/3",
-            Some(json!({"initiative": initiative_id})),
-            None,
-        )?;
-        self.expect(
-            "/api/v1/projects/TRK/issues/3",
-            "/initiative_id",
-            json!(initiative_id),
-        );
-
         self.write(
             "PUT",
             "/api/v1/consumers/c1",
@@ -497,7 +476,7 @@ fn the_script_runs_to_the_end_when_no_failpoint_is_armed() {
     let mut script = Script::new(&server.addr, &key);
     assert!(script.run().is_some(), "the script did not finish");
     assert!(
-        script.acked >= 26,
+        script.acked >= 24,
         "only {} writes acknowledged",
         script.acked
     );

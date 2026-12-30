@@ -5,14 +5,12 @@
 //! actions are plain forms (see `inbox_actions`), so the page works without
 //! the script.
 
-use std::collections::HashMap;
 use std::future::Future;
 
 use aurora_store::auth::{self as store_auth, Principal, User};
-use aurora_store::ideas::{self, RequirementKind, RequirementStatus};
-use aurora_store::inbox::{Kind, Ranked, Signal, SubjectKind};
+use aurora_store::inbox::{Kind, Ranked, Signal};
 use aurora_store::inbox_triage::{self, Entry, Triaged};
-use aurora_store::{Store, idea_planning, now_millis, projects};
+use aurora_store::{Store, now_millis, projects};
 use axum::Extension;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
@@ -169,15 +167,6 @@ impl Filter {
     }
 }
 
-/// What the actions on an idea need: its open questions, the proposal that
-/// waits and whether this person may decide on it.
-#[derive(Default)]
-struct IdeaParts {
-    questions: Vec<(i64, String)>,
-    proposal: Option<i64>,
-    may_approve: bool,
-}
-
 struct Data {
     user: User,
     /// Every project: key and name.
@@ -193,8 +182,6 @@ struct Data {
     deferred: Vec<Triaged>,
     /// The human teams an item can be given to.
     teams: Teams,
-    /// By project key and idea number.
-    ideas: HashMap<(String, i64), IdeaParts>,
     history: Vec<Entry>,
     notice: Option<&'static str>,
     error: Option<String>,
@@ -315,7 +302,6 @@ fn actions(data: &Data, item: &aurora_store::inbox::Item) -> Markup {
     let base = dom_id(item);
     let mut kinds: Vec<Kind> = item.signals.iter().map(|s| s.kind).collect();
     kinds.dedup();
-    let idea = data.ideas.get(&(item.project.clone(), item.number));
     let hidden = |name: &str, value: i64| html! { input type="hidden" name=(name) value=(value); };
     html! {
         div.inbox-actions {
@@ -399,44 +385,8 @@ fn actions(data: &Data, item: &aurora_store::inbox::Item) -> Markup {
                     Kind::Held => {
                         p.hint { "Remove the hold label on the card to let the workflow take it." }
                     }
-                    Kind::IdeaQuestions => {
-                        @if let Some(idea) = idea {
-                            details.inbox-more {
-                                summary {
-                                    "Answer " (listing::count(idea.questions.len(), "question", "questions"))
-                                    span.sr-only { " " (item.label) }
-                                }
-                                @for (id, question) in &idea.questions {
-                                    @let field = format!("{base}-q{id}");
-                                    form.inline-form method="post" action="/inbox/act" data-busy="Working\u{2026}" {
-                                        (item_fields(item, filter))
-                                        input type="hidden" name="action" value="answer_question";
-                                        (hidden("question", *id))
-                                        label.label for=(field) { (question) }
-                                        textarea.textarea #(field) name="text" rows="2" maxlength="20000" {}
-                                        div.row {
-                                            button.btn data-variant="outline" data-size="sm" type="submit" { "Answer" }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Kind::IdeaBreakdown => {
-                        @match idea {
-                            Some(IdeaParts { proposal: Some(proposal), may_approve: true, .. }) => {
-                                (button_form(item, filter, "accept", hidden("proposal", *proposal),
-                                    "primary", "Accept breakdown"))
-                                (text_form(item, filter, "refuse", hidden("proposal", *proposal),
-                                    &format!("{base}-refuse"), "Refuse",
-                                    "Why (the initiative goes back to planning with it)", "Refuse breakdown"))
-                            }
-                            Some(IdeaParts { proposal: Some(_), .. }) => {
-                                p.hint { "Only the owner or an approver of this project can accept or refuse the breakdown." }
-                            }
-                            _ => {}
-                        }
-                    }
+                    // Kept so old history can be named; nothing raises them.
+                    Kind::IdeaQuestions | Kind::IdeaBreakdown => {}
                 }
             }
         }
@@ -578,7 +528,7 @@ fn project_group(
                     (items.len()) span.sr-only { " waiting" }
                 }
             }
-            @for kind in Kind::ALL {
+            @for kind in listed_kinds() {
                 @let of_kind: Vec<&&Triaged> = items.iter().filter(|t| group_of(t) == kind).collect();
                 @if !of_kind.is_empty() {
                     @let id = format!("inbox-{key}-{}", kind.as_str());
@@ -592,6 +542,13 @@ fn project_group(
             }
         }
     }
+}
+
+/// The idea kinds are only in old history; nothing raises them.
+fn listed_kinds() -> impl Iterator<Item = Kind> {
+    Kind::ALL
+        .into_iter()
+        .filter(|k| !matches!(k, Kind::IdeaQuestions | Kind::IdeaBreakdown))
 }
 
 fn filters(data: &Data) -> Markup {
@@ -613,7 +570,7 @@ fn filters(data: &Data) -> Markup {
                 label.label for="inbox-kind" { "Kind" }
                 select.select #inbox-kind name="kind" {
                     option value="" selected[filter.kind.is_none()] { "Every kind" }
-                    @for kind in Kind::ALL {
+                    @for kind in listed_kinds() {
                         option value=(kind.as_str())
                             selected[filter.kind.as_deref() == Some(kind.as_str())] {
                             (kind_parts(kind).0)
@@ -781,34 +738,6 @@ pub(super) async fn render(
                 .into_iter()
                 .filter(|t| filter.keeps(&t.ranked))
                 .collect();
-            let mut idea_parts = HashMap::new();
-            for triaged in items.iter().chain(&deferred) {
-                let item = &triaged.ranked.item;
-                if item.subject != SubjectKind::Idea {
-                    continue;
-                }
-                let detail = ideas::get_idea(c, &item.project, item.number)?;
-                let questions = detail
-                    .requirements
-                    .iter()
-                    .filter(|r| {
-                        r.kind == RequirementKind::Question && r.status == RequirementStatus::Open
-                    })
-                    .map(|r| (r.id, r.text.clone()))
-                    .collect();
-                let proposal = idea_planning::current_proposal(c, &item.project, item.number)?
-                    .filter(|p| p.accepted.is_none())
-                    .map(|p| p.id);
-                let may_approve = ideas::may_approve(c, &principal, detail.idea.project_id)?;
-                idea_parts.insert(
-                    (item.project.clone(), item.number),
-                    IdeaParts {
-                        questions,
-                        proposal,
-                        may_approve,
-                    },
-                );
-            }
             let teams = Teams::of_people(c)?;
             Ok(Data {
                 user: store_auth::get_user(c, id)?,
@@ -819,7 +748,6 @@ pub(super) async fn render(
                 items,
                 deferred,
                 teams,
-                ideas: idea_parts,
                 history: inbox_triage::history(c, HISTORY_SHOWN)?,
                 notice: done,
                 error,

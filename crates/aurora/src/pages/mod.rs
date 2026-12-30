@@ -4,9 +4,9 @@
 //!
 //! Pages are plain HTML from [`view`]; the little script in
 //! `assets/app.js` talks to the JSON API and re-fetches the board, activity,
-//! comments and initiative fragments (`/p/{key}/board`, `/p/{key}/{n}/activity`,
-//! `/p/{key}/{n}/comments`, `/p/{key}/initiatives/list`,
-//! `/p/{key}/initiatives/{id}`, `/p/{key}/documents/list`,
+//! and comment fragments (`/p/{key}/board`, `/p/{key}/{n}/activity`,
+//! `/p/{key}/{n}/comments`,
+//! `/p/{key}/documents/list`,
 //! `/p/{key}/documents/{id}/content`, `/dashboard/live`) when
 //! `/events/stream` reports a change. Pages need the session cookie; a request
 //! without one is redirected to `/sign-in` (or to `/setup` while there is no
@@ -34,12 +34,9 @@ mod diff_view;
 mod document_history;
 mod forms;
 mod graph;
-mod ideas;
-mod ideas_view;
 mod image_size;
 mod inbox;
 mod inbox_actions;
-mod initiative_content;
 mod keys;
 mod keys_view;
 mod listing;
@@ -153,9 +150,11 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
         .route("/agents/{id}/contexts/{*rest}", get(agent_page))
         .route("/p/{key}", get(board_page))
         .route("/p/{key}/board", get(board_fragment))
-        .route("/p/{key}/initiatives", get(initiatives_page))
-        .route("/p/{key}/initiatives/list", get(initiatives_fragment))
-        .route("/p/{key}/initiatives/{id}", get(initiative_page))
+        // The initiatives and ideas pages are gone; old addresses lead to the board.
+        .route("/p/{key}/initiatives", get(to_board))
+        .route("/p/{key}/initiatives/{*rest}", get(to_board))
+        .route("/p/{key}/ideas", get(to_board))
+        .route("/p/{key}/ideas/{*rest}", get(to_board))
         .route("/p/{key}/cycles", get(cycles::list_page))
         .route("/p/{key}/cycles/{id}", get(cycles::cycle_page))
         .route("/p/{key}/documents", get(documents_page))
@@ -167,10 +166,6 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
             "/p/{key}/documents/{id}/history/{number}",
             get(revision_page),
         )
-        // The ideas pages became the initiatives; old addresses lead there.
-        .route("/p/{key}/ideas", get(to_initiatives))
-        .route("/p/{key}/ideas/graph", get(to_initiatives))
-        .route("/p/{key}/ideas/{number}", get(ideas::moved))
         .route("/p/{key}/graph", get(graph::page))
         .route("/p/{key}/settings", get(project_settings::index))
         .route("/p/{key}/settings/{section}", get(project_settings::page))
@@ -306,53 +301,6 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
         .route(
             "/p/{key}/settings/teams/archive",
             post(project_teams::archive),
-        )
-        .route("/p/{key}/ideas/{number}/save", post(ideas::save))
-        .route("/p/{key}/ideas/{number}/decide", post(ideas::decide))
-        .route(
-            "/p/{key}/ideas/{number}/requirements",
-            post(ideas::add_requirement),
-        )
-        .route(
-            "/p/{key}/ideas/{number}/requirements/{id}/save",
-            post(ideas::save_requirement),
-        )
-        .route(
-            "/p/{key}/ideas/{number}/requirements/{id}/status",
-            post(ideas::set_status),
-        )
-        .route(
-            "/p/{key}/ideas/{number}/requirements/{id}/move",
-            post(ideas::move_requirement),
-        )
-        .route(
-            "/p/{key}/ideas/{number}/requirements/{id}/remove",
-            post(ideas::remove_requirement),
-        )
-        .route(
-            "/p/{key}/ideas/{number}/requirements/{id}/answer",
-            post(ideas::answer),
-        )
-        .route(
-            "/p/{key}/ideas/{number}/proposal/accept",
-            post(ideas::accept),
-        )
-        .route(
-            "/p/{key}/ideas/{number}/proposal/refuse",
-            post(ideas::refuse),
-        )
-        .route(
-            "/p/{key}/ideas/{number}/plan-again",
-            post(ideas::plan_again),
-        )
-        .route(
-            "/p/{key}/ideas/{number}/open-tasks",
-            post(ideas::open_tasks),
-        )
-        .route("/p/{key}/ideas/{number}/evaluation", post(ideas::evaluate))
-        .route(
-            "/p/{key}/ideas/{number}/evaluation/confirm",
-            post(ideas::confirm_evaluation),
         )
         .route("/p/{key}/workflow-new", post(workflow_editor::create))
         .route("/p/{key}/workflow-import", post(workflow_editor::import))
@@ -973,6 +921,11 @@ async fn load_board(
         .await?)
 }
 
+async fn to_board(Path(params): Path<std::collections::HashMap<String, String>>) -> Redirect {
+    let key = params.get("key").map_or("", String::as_str);
+    Redirect::to(&format!("/p/{key}"))
+}
+
 async fn board_page(
     State(store): State<Store>,
     Extension(principal): Extension<Principal>,
@@ -989,55 +942,6 @@ async fn board_fragment(
 ) -> PageResult {
     let board = load_board(&store, principal, key).await?;
     Ok(ok(view::board_fragment(&board)))
-}
-
-async fn load_initiatives(
-    store: &Store,
-    principal: Principal,
-    key: String,
-) -> Result<data::InitiativesData, PageError> {
-    Ok(store
-        .read(move |c| data::load_initiatives(c, &principal, &key))
-        .await?)
-}
-
-async fn to_initiatives(Path(key): Path<String>) -> Redirect {
-    Redirect::to(&format!("/p/{key}/initiatives"))
-}
-
-async fn initiatives_page(
-    State(store): State<Store>,
-    Extension(principal): Extension<Principal>,
-    Path(key): Path<String>,
-) -> PageResult {
-    let data = load_initiatives(&store, principal, key).await?;
-    Ok(ok(view::initiatives_page(&data)))
-}
-
-async fn initiatives_fragment(
-    State(store): State<Store>,
-    Extension(principal): Extension<Principal>,
-    Path(key): Path<String>,
-) -> PageResult {
-    let data = load_initiatives(&store, principal, key).await?;
-    Ok(ok(view::initiatives_fragment(&data)))
-}
-
-#[derive(Deserialize)]
-struct InitiativePageQuery {
-    done: Option<String>,
-}
-
-async fn initiative_page(
-    State(store): State<Store>,
-    Extension(principal): Extension<Principal>,
-    Path((key, id)): Path<(String, i64)>,
-    Query(query): Query<InitiativePageQuery>,
-) -> PageResult {
-    let data = store
-        .read(move |c| ideas::load_page(c, &principal, &key, id, query.done.as_deref()))
-        .await?;
-    Ok(no_store(ok(view::initiative_page(&data))))
 }
 
 #[derive(Deserialize)]

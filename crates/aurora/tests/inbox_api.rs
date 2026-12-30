@@ -134,7 +134,6 @@ impl Server {
 /// - DEMO-3 has a workflow link waiting for confirmation;
 /// - DEMO-4 has a "Waiting for a person" marker;
 /// - DEMO-5 carries the hold label of the enabled workflow `build`;
-/// - DEMO idea 1 has an open question, idea 2 a proposed breakdown;
 /// - OTHER-1 waits for confirmation.
 async fn seeded() -> Fixture {
     let server = Server::start().await;
@@ -276,30 +275,6 @@ async fn seeded() -> Fixture {
         .await;
     server
         .sql(
-            "INSERT INTO initiative (id, project_id, name, created, updated)
-             VALUES (101, 1, 'A faster board', ?1, ?1), (102, 1, 'Dark exports', ?1, ?1)",
-            vec![now - 4 * DAY],
-        )
-        .await;
-    server
-        .sql(
-            "INSERT INTO idea_record (id, project_id, number, initiative_id, stage, author_id,
-                                      author_kind, created, updated)
-             VALUES (1, 1, 1, 101, 'needs_answers', 1, 'person', ?1, ?1),
-                    (2, 1, 2, 102, 'breakdown_proposed', 1, 'person', ?1, ?1)",
-            vec![now - 4 * DAY],
-        )
-        .await;
-    server
-        .sql(
-            "INSERT INTO initiative_requirement (initiative_id, text, kind, position, author_id,
-                                                 author_kind, created, updated)
-             VALUES (101, 'Which boards?', 'question', 1, 1, 'assistant', ?1, ?1)",
-            vec![now - 4 * DAY],
-        )
-        .await;
-    server
-        .sql(
             "INSERT INTO inbox_triage (project_id, subject, number, deferred_until, deferred)
              VALUES (1, 'card', 8, ?1, ?2)",
             vec![now + 2 * DAY, now],
@@ -325,20 +300,13 @@ async fn the_api_lists_every_item_in_the_inbox_order() {
     let Fixture { server, .. } = seeded().await;
     let (status, inbox) = server.inbox(&server.owner, "").await;
     assert_eq!(status, 200, "{inbox}");
-    assert_eq!(inbox["count"], 8, "{inbox}");
+    assert_eq!(inbox["count"], 6, "{inbox}");
     let items = labels(&inbox["items"]);
-    assert_eq!(items.len(), 8, "{items:?}");
+    assert_eq!(items.len(), 6, "{items:?}");
     // The one holding up the most open cards first, then by what it holds up.
     assert_eq!(items[0], "DEMO-1");
     assert_eq!(items[1], "DEMO-2");
-    for wanted in [
-        "DEMO-3",
-        "DEMO-4",
-        "DEMO-5",
-        "DEMO idea 1",
-        "DEMO idea 2",
-        "OTHER-1",
-    ] {
+    for wanted in ["DEMO-3", "DEMO-4", "DEMO-5", "OTHER-1"] {
         assert!(items.iter().any(|l| l == wanted), "{wanted}: {items:?}");
     }
     assert_eq!(labels(&inbox["deferred"]), vec!["DEMO-8"]);
@@ -366,10 +334,10 @@ async fn the_api_takes_the_page_filters() {
 
     let (status, demo) = server.inbox(&owner, "?project=DEMO").await;
     assert_eq!(status, 200, "{demo}");
-    assert_eq!(labels(&demo["items"]).len(), 7);
+    assert_eq!(labels(&demo["items"]).len(), 5);
     assert!(!labels(&demo["items"]).contains(&"OTHER-1".to_string()));
     // The count is the caller's whole inbox, before the filters.
-    assert_eq!(demo["count"], 8);
+    assert_eq!(demo["count"], 6);
 
     let (_, held) = server.inbox(&owner, "?kind=held").await;
     assert_eq!(labels(&held["items"]), vec!["DEMO-5"]);
@@ -383,7 +351,7 @@ async fn the_api_takes_the_page_filters() {
 
     // Empty values are no filter, as on the page's form.
     let (_, blank) = server.inbox(&owner, "?project=&kind=").await;
-    assert_eq!(labels(&blank["items"]).len(), 8);
+    assert_eq!(labels(&blank["items"]).len(), 6);
 
     // A project nobody has is simply empty for a person.
     let (status, none) = server.inbox(&owner, "?project=NOPE").await;
@@ -405,9 +373,9 @@ async fn a_restricted_agent_reads_only_its_projects() {
     let Fixture { server, bot, .. } = seeded().await;
     let (status, inbox) = server.inbox(&bot, "").await;
     assert_eq!(status, 200, "{inbox}");
-    assert_eq!(inbox["count"], 7, "{inbox}");
+    assert_eq!(inbox["count"], 5, "{inbox}");
     let items = labels(&inbox["items"]);
-    assert_eq!(items.len(), 7, "{items:?}");
+    assert_eq!(items.len(), 5, "{items:?}");
     assert!(items.iter().all(|l| l.starts_with("DEMO")), "{items:?}");
     assert_eq!(labels(&inbox["deferred"]), vec!["DEMO-8"]);
 
@@ -433,7 +401,7 @@ async fn the_mcp_tool_answers_like_the_api() {
     assert_eq!(labels(&data["items"]), labels(&rest["items"]));
     assert_eq!(labels(&data["deferred"]), labels(&rest["deferred"]));
     let text = asked["content"][0]["text"].as_str().unwrap();
-    assert!(text.contains("7 item(s) wait, 1 put aside"), "{text}");
+    assert!(text.contains("5 item(s) wait, 1 put aside"), "{text}");
     assert!(text.contains("DEMO-1: ready for confirmation"), "{text}");
 
     let held = server
@@ -464,7 +432,7 @@ async fn the_mcp_tool_answers_like_the_api() {
 
     // The owner sees every project through the tool too.
     let all = server.mcp(&server.owner, "get_inbox", json!({})).await;
-    assert_eq!(all["structuredContent"]["count"], 8, "{all}");
+    assert_eq!(all["structuredContent"]["count"], 6, "{all}");
 }
 
 #[tokio::test]

@@ -150,17 +150,6 @@ pub(super) fn new_row(dialog: &str, title: &str, about: &str) -> Markup {
     }
 }
 
-/// The same as a dashed card at the end of a grid.
-pub(super) fn new_card(dialog: &str, title: &str, about: &str) -> Markup {
-    html! {
-        button.new-card type="button" data-action="open-dialog" data-dialog=(dialog) aria-controls=(dialog) {
-            span.project-tile { (shell::icon(ICON_PLUS)) }
-            span.new-card-name { (title) }
-            span.meta { (about) }
-        }
-    }
-}
-
 /// The "more" button of a row and its menu.
 pub(super) fn menu(id: &str, label: &str, items: Markup) -> Markup {
     html! {

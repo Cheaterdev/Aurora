@@ -6,8 +6,6 @@
 use std::net::SocketAddr;
 
 use aurora_store::auth::{Principal, Role, Scope};
-use aurora_store::idea_planning::{self, Breakdown, Coverage, Size, Task};
-use aurora_store::ideas::{self, NewIdea, NewRequirement, RequirementKind, Stage, StageMove};
 use aurora_store::{Store, agents, inbox, issues, projects, workflows};
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -87,32 +85,9 @@ fn encode(fields: &[(&str, &str)]) -> String {
         .join("&")
 }
 
-fn breakdown(requirement_id: i64) -> Breakdown {
-    Breakdown {
-        changes: Vec::new(),
-        removals: Vec::new(),
-        tasks: vec![Task {
-            key: "one".into(),
-            title: "Task one".into(),
-            goal: "A goal".into(),
-            done_when: "It works".into(),
-            size: Size::Small,
-            team: "owner".into(),
-            depends_on: Vec::new(),
-        }],
-        coverage: vec![Coverage {
-            requirement_id,
-            tasks: vec!["one".into()],
-        }],
-    }
-}
-
-/// What the world holds: the firings of cards 4, 5 and 6, the question of
-/// idea 1 and the proposals of ideas 2 and 3.
+/// What the world holds: the firings of cards 4, 5 and 6.
 struct Made {
     firings: [i64; 3],
-    question: i64,
-    proposals: [i64; 2],
 }
 
 struct Server {
@@ -138,8 +113,7 @@ impl Server {
     ///
     /// - cards 1 and 2 wait for confirmation;
     /// - card 3's run ended needing a person;
-    /// - cards 4 and 5 have a workflow link waiting, card 6 a limit marker;
-    /// - idea 1 has one open question, ideas 2 and 3 a proposed breakdown.
+    /// - cards 4 and 5 have a workflow link waiting, card 6 a limit marker.
     async fn start() -> Server {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path().join("test.db")).unwrap();
@@ -339,65 +313,7 @@ fn world(tx: &aurora_store::rusqlite::Transaction<'_>) -> Result<Made, aurora_st
         firings[slot] = tx.last_insert_rowid();
     }
 
-    let mut question = 0;
-    let mut proposals = [0; 2];
-    for (n, title) in ["Export", "Import", "Sync"].into_iter().enumerate() {
-        let idea = ideas::create_idea(
-            tx,
-            at,
-            &owner,
-            KEY,
-            NewIdea {
-                title: title.into(),
-                body: None,
-            },
-        )?;
-        let number = idea.idea.number;
-        let must = ideas::add_requirement(
-            tx,
-            at,
-            &owner,
-            KEY,
-            number,
-            NewRequirement {
-                text: "Does the thing".into(),
-                kind: RequirementKind::Must,
-                status: None,
-            },
-        )?;
-        let wanted = StageMove {
-            stage: Stage::Approved,
-            version: None,
-        };
-        ideas::move_stage(tx, at, &owner, KEY, number, wanted)?;
-        let version = ideas::get_idea(tx, KEY, number)?.idea.version;
-        if n == 0 {
-            let asked = idea_planning::ask(
-                tx,
-                at,
-                &owner,
-                KEY,
-                number,
-                version,
-                &["Which format?".to_string()],
-            )?;
-            question = asked
-                .requirements
-                .iter()
-                .find(|r| r.kind == RequirementKind::Question)
-                .map(|r| r.id)
-                .unwrap_or_default();
-        } else {
-            let proposal =
-                idea_planning::propose(tx, at, &owner, KEY, number, version, breakdown(must.id))?;
-            proposals[n - 1] = proposal.id;
-        }
-    }
-    Ok(Made {
-        firings,
-        question,
-        proposals,
-    })
+    Ok(Made { firings })
 }
 
 #[tokio::test]
@@ -411,9 +327,6 @@ async fn the_page_offers_the_actions_of_each_kind() {
         "confirm_link",
         "reject_link",
         "dismiss",
-        "answer_question",
-        "accept",
-        "refuse",
     ] {
         assert!(
             body.contains(&format!("name=\"action\" value=\"{action}\"")),
@@ -422,7 +335,6 @@ async fn the_page_offers_the_actions_of_each_kind() {
     }
     assert!(body.contains("action=\"/inbox/assign\""));
     assert!(body.contains("action=\"/inbox/defer\""));
-    assert!(body.contains("Which format?"), "the open question is shown");
     // No history yet.
     assert!(!body.contains("Recently done from the inbox"));
 }
@@ -595,72 +507,6 @@ async fn workflow_links_and_markers_are_settled_by_their_firing() {
         0
     );
     assert_eq!(s.count("SELECT COUNT(*) FROM inbox_history").await, 3);
-}
-
-#[tokio::test]
-async fn idea_questions_and_breakdowns_are_decided_as_on_the_idea_page() {
-    let s = Server::start().await;
-    let question = s.made.question.to_string();
-    let [accepted, refused] = s.made.proposals.map(|id| id.to_string());
-
-    s.act(
-        "idea",
-        1,
-        "answer_question",
-        &[("question", &question), ("text", "CSV")],
-    )
-    .await;
-    assert!(!s.waits("idea", 1).await);
-    assert!(
-        s.text("SELECT text FROM idea_requirement WHERE kind = 'question'")
-            .await
-            .ends_with("Answer: CSV")
-    );
-
-    // A member who may not approve is refused, as on the idea page.
-    let (_, member) = s.member("pat").await;
-    let denied = s
-        .post_as(
-            &member,
-            "/inbox/act",
-            &[
-                ("project", KEY),
-                ("subject", "idea"),
-                ("number", "2"),
-                ("action", "accept"),
-                ("proposal", &accepted),
-            ],
-        )
-        .await;
-    assert_eq!(denied.status, 403, "{}", denied.body);
-    assert!(s.waits("idea", 2).await);
-    assert_eq!(
-        s.count("SELECT COUNT(*) FROM inbox_history WHERE action = 'breakdown_accepted'")
-            .await,
-        0
-    );
-    let member_page = send(s.addr, "GET", "/inbox", &[("Cookie", &member)], "").await;
-    assert!(
-        member_page
-            .body
-            .contains("Only the owner or an approver of this project")
-    );
-
-    s.act("idea", 2, "accept", &[("proposal", &accepted)]).await;
-    assert!(!s.waits("idea", 2).await);
-    assert_eq!(
-        s.count("SELECT COUNT(*) FROM idea_proposal WHERE accepted IS NOT NULL")
-            .await,
-        1
-    );
-    s.act(
-        "idea",
-        3,
-        "refuse",
-        &[("proposal", &refused), ("text", "Too small.")],
-    )
-    .await;
-    assert!(!s.waits("idea", 3).await);
 }
 
 #[tokio::test]

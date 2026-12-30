@@ -493,29 +493,7 @@ const SIGNALS: &str = concat!(
      WHERE w.enabled = 1 AND w.hold_label IS NOT NULL AND ",
     open_card!(),
     "
-     UNION ALL
-     SELECT 'idea_questions', p.key, 'idea', d.number, d.title,
-            COALESCE((SELECT MAX(q.created) FROM idea_requirement q
-                      WHERE q.idea_id = d.id AND q.kind = 'question' AND q.status = 'open'),
-                     d.updated),
-            (SELECT COUNT(*) FROM idea_requirement q
-             WHERE q.idea_id = d.id AND q.kind = 'question' AND q.status = 'open')
-                || ' open question(s) about the idea',
-            'planning of the idea does not go on until the questions are answered',
-            NULL, NULL, NULL, NULL
-     FROM idea d
-     JOIN project p ON p.id = d.project_id
-     WHERE d.stage = 'needs_answers'
-     UNION ALL
-     SELECT 'idea_breakdown', p.key, 'idea', d.number, d.title,
-            COALESCE((SELECT MAX(o.created) FROM idea_proposal o WHERE o.idea_id = d.id),
-                     d.updated),
-            'a breakdown of the idea into tasks is proposed',
-            'no cards are made for the idea until the breakdown is accepted or refused',
-            NULL, NULL, NULL, NULL
-     FROM idea d
-     JOIN project p ON p.id = d.project_id
-     WHERE d.stage = 'breakdown_proposed'"
+"
 );
 
 /// The numbers of the project's cards that already wait for a person for

@@ -92,16 +92,6 @@ async fn documents_over_http() {
         )
         .await;
     let read_key = read_key["key"].as_str().unwrap().to_string();
-    let (status, initiative) = api
-        .call(
-            "POST",
-            "/projects/TRK/initiatives",
-            Some(json!({"name": "Launch"})),
-        )
-        .await;
-    assert_eq!(status, 201, "{initiative}");
-    let initiative_id = initiative["id"].as_i64().unwrap();
-
     // Authentication and scope.
     let (status, _) = api
         .call_as(None, "GET", "/projects/TRK/documents", None)
@@ -383,37 +373,15 @@ async fn documents_over_http() {
     let issue_link = link["id"].as_i64().unwrap();
     let (status, _) = api.call("POST", &links, Some(json!({"issue": 1}))).await;
     assert_eq!(status, 409, "a duplicate link");
-    let (status, _) = api
-        .call("POST", &links, Some(json!({"issue": 1, "initiative": 1})))
-        .await;
-    assert_eq!(status, 422);
     let (status, _) = api.call("POST", &links, Some(json!({}))).await;
     assert_eq!(status, 422);
     let (status, _) = api.call("POST", &links, Some(json!({"issue": 99}))).await;
     assert_eq!(status, 422, "an unknown issue");
-    let (status, _) = api
-        .call("POST", &links, Some(json!({"initiative": 9999})))
-        .await;
-    assert_eq!(status, 422, "an unknown initiative");
-    let (status, initiative_link) = api
-        .call("POST", &links, Some(json!({"initiative": initiative_id})))
-        .await;
-    assert_eq!(status, 201, "{initiative_link}");
-
     let (_, issue) = api.call("GET", "/projects/TRK/issues/1", None).await;
     assert_eq!(issue["documents"][0]["id"], a_id);
     assert_eq!(issue["documents"][0]["title"], "Design");
-    let (_, initiative) = api
-        .call(
-            "GET",
-            &format!("/projects/TRK/initiatives/{initiative_id}"),
-            None,
-        )
-        .await;
-    assert_eq!(initiative["documents"][0]["id"], a_id);
     let (_, detail) = api.call("GET", &path, None).await;
     assert_eq!(detail["links"]["issues"][0]["number"], 1);
-    assert_eq!(detail["links"]["initiatives"][0]["id"], initiative_id);
 
     let (status, _) = api
         .call("DELETE", &format!("{links}/{issue_link}"), None)
@@ -425,18 +393,6 @@ async fn documents_over_http() {
     assert_eq!(status, 404);
     let (_, issue) = api.call("GET", "/projects/TRK/issues/1", None).await;
     assert_eq!(issue["documents"], json!([]));
-
-    // Deleting the initiative takes the link with it.
-    let (status, _) = api
-        .call(
-            "DELETE",
-            &format!("/projects/TRK/initiatives/{initiative_id}"),
-            None,
-        )
-        .await;
-    assert_eq!(status, 204);
-    let (_, detail) = api.call("GET", &path, None).await;
-    assert_eq!(detail["links"]["initiatives"], json!([]));
 
     // Preview: rendered by the same renderer, nothing executable, write scope.
     let (status, preview) = api

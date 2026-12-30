@@ -76,18 +76,16 @@ pub enum Kind {
     Issue,
     Comment,
     Document,
-    Idea,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 4] = [Kind::Issue, Kind::Comment, Kind::Document, Kind::Idea];
+    pub const ALL: [Kind; 3] = [Kind::Issue, Kind::Comment, Kind::Document];
 
     pub fn as_str(self) -> &'static str {
         match self {
             Kind::Issue => "issue",
             Kind::Comment => "comment",
             Kind::Document => "document",
-            Kind::Idea => "idea",
         }
     }
 
@@ -96,7 +94,6 @@ impl Kind {
             "issue" => Some(Kind::Issue),
             "comment" => Some(Kind::Comment),
             "document" => Some(Kind::Document),
-            "idea" => Some(Kind::Idea),
             _ => None,
         }
     }
@@ -108,7 +105,7 @@ impl Kind {
             let part = part.trim();
             let kind = Kind::parse(part).ok_or_else(|| {
                 invalid(format!(
-                    "unknown kind {part:?}; use issue, comment, document or idea"
+                    "unknown kind {part:?}; use issue, comment or document"
                 ))
             })?;
             if !kinds.contains(&kind) {
@@ -152,12 +149,6 @@ pub struct DocumentHit {
     pub title: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct IdeaHit {
-    pub number: i64,
-    pub title: String,
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Hit {
     pub kind: Kind,
@@ -170,9 +161,7 @@ pub struct Hit {
     pub comment_id: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub document: Option<DocumentHit>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub idea: Option<IdeaHit>,
-    /// The title of the issue, document or idea with the matches marked; empty
+    /// The title of the issue or document with the matches marked; empty
     /// for a comment.
     pub title: Vec<Segment>,
     /// Some words around the match in the body (the start of the body when
@@ -383,7 +372,7 @@ impl Plan {
         };
         let kinds = match &query.kinds {
             Some(kinds) if kinds.is_empty() => {
-                return Err(invalid("kind must name issue, comment, document or idea"));
+                return Err(invalid("kind must name issue, comment or document"));
             }
             Some(kinds) => kinds.clone(),
             None => Kind::ALL.to_vec(),
@@ -415,7 +404,8 @@ impl Plan {
                 .join(", ");
             conds.push_str(&format!(" AND project_id IN ({list})"));
         }
-        if kinds.len() < Kind::ALL.len() {
+        // Always said: the index still holds rows of kinds no longer searched.
+        {
             let list = Kind::ALL
                 .into_iter()
                 .filter(|k| kinds.contains(k))
@@ -444,7 +434,7 @@ impl Plan {
             "SELECT s.kind, p.key, s.archived, h.score,
                     highlight(search_index, 4, char(1), char(2)),
                     snippet(search_index, 5, char(1), char(2), '\u{2026}', {SNIPPET_WORDS}),
-                    i.number, i.title, c.id, d.id, d.title, m.number, m.title
+                    i.number, i.title, c.id, d.id, d.title
              FROM (SELECT rowid AS id, kind, ref_id,
                           bm25(search_index, 0.0, 0.0, 0.0, 0.0, 8.0, 1.0, 2.0) AS score
                    FROM search_index WHERE {conds}
@@ -456,7 +446,6 @@ impl Plan {
              LEFT JOIN issue i ON i.id = CASE s.kind WHEN 'issue' THEN s.ref_id
                                                      WHEN 'comment' THEN c.issue_id END
              LEFT JOIN document d ON s.kind = 'document' AND d.id = s.ref_id
-             LEFT JOIN idea m ON s.kind = 'idea' AND m.id = s.ref_id
              ORDER BY h.score, h.kind, h.ref_id",
             limit_at + 1
         );
@@ -538,7 +527,6 @@ fn exact_hit(issue: ExactIssue) -> Hit {
         project: issue.project,
         comment_id: None,
         document: None,
-        idea: None,
         title: plain(issue.title),
         snippet: plain(text),
         archived: issue.archived,
@@ -559,11 +547,6 @@ fn row_hit(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<Hit>> {
     let comment_id: Option<i64> = row.get(8)?;
     let document_id: Option<i64> = row.get(9)?;
     let document_title: Option<String> = row.get(10)?;
-    let idea_number: Option<i64> = row.get(11)?;
-    let idea_title: Option<String> = row.get(12)?;
-    let idea = idea_number
-        .zip(idea_title)
-        .map(|(number, title)| IdeaHit { number, title });
     let Some(kind) = Kind::parse(&kind) else {
         return Ok(None);
     };
@@ -585,7 +568,6 @@ fn row_hit(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<Hit>> {
         Kind::Issue => issue.is_some(),
         Kind::Comment => issue.is_some() && comment_id.is_some(),
         Kind::Document => document.is_some(),
-        Kind::Idea => idea.is_some(),
     };
     if !complete {
         return Ok(None);
@@ -600,7 +582,6 @@ fn row_hit(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<Hit>> {
             None
         },
         document,
-        idea,
         title: segments(&title),
         snippet: segments(&snippet),
         archived: archived != 0,

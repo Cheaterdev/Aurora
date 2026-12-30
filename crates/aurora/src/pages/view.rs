@@ -15,9 +15,7 @@ use aurora_store::comments::{Comment, CommentAuthor, mention_ranges};
 use aurora_store::cycles::{Cycle, CycleState};
 use aurora_store::documents::{Document, DocumentDetail, DocumentSummary, LinkedDocument};
 use aurora_store::events::Event;
-use aurora_store::idea_tracing::Served;
-use aurora_store::ideas::{Idea, RequirementKind, Stage};
-use aurora_store::initiatives::{Health, Initiative, InitiativeStatus, InitiativeView};
+use aurora_store::initiatives::{Initiative, InitiativeStatus};
 use aurora_store::intake::{LineChange, TriageStatus, line_changes};
 use aurora_store::issues::{Issue, Priority};
 use aurora_store::links::{Blocker, IssueLinks, LinkedIssue};
@@ -34,12 +32,9 @@ use super::assets;
 use super::contexts::fresh_request_id;
 use super::data::{
     ActivityData, BoardData, CommentsData, DocumentData, DocumentsData, HistoryData, HomeData,
-    InitiativeData, InitiativesData, IssueData, RunPageData, RunsData, SEARCH_PAGE_SIZE,
-    SearchData, SearchOutcome,
+    IssueData, RunPageData, RunsData, SEARCH_PAGE_SIZE, SearchData, SearchOutcome,
 };
 use super::forms::{self, FieldError, error_summary, field_error, label_text};
-use super::ideas_view::stage_badge;
-use super::initiative_content;
 use super::listing;
 use super::shell;
 use super::team_picker::{self, Pick, Teams};
@@ -56,18 +51,9 @@ const PRIORITIES: [Priority; 4] = [
     Priority::Low,
 ];
 
-const STATUSES: [InitiativeStatus; 6] = [
-    InitiativeStatus::Proposed,
-    InitiativeStatus::Planned,
-    InitiativeStatus::Active,
-    InitiativeStatus::Paused,
-    InitiativeStatus::Completed,
-    InitiativeStatus::Canceled,
-];
-
 pub struct Frame<'a> {
     pub title: &'a str,
-    /// `board`, `issue`, `changes`, `run`, `runs`, `dashboard`,`initiatives`, `initiative`, `cycles`, `cycle`, `documents`, `document`, `history`,
+    /// `board`, `issue`, `changes`, `run`, `runs`, `dashboard`,`cycles`, `cycle`, `documents`, `document`, `history`,
     /// `revision`, `home`, `settings`, `sign-in` or `setup`; the script picks its behaviour from it.
     pub page: &'static str,
     pub user: Option<&'a User>,
@@ -75,7 +61,6 @@ pub struct Frame<'a> {
     pub last_event: Option<i64>,
     pub issue_id: Option<i64>,
     pub issue_number: Option<i64>,
-    pub initiative_id: Option<i64>,
     pub document_id: Option<i64>,
     pub run_id: Option<i64>,
     /// Links about the page as a whole, shown in the top bar.
@@ -96,7 +81,6 @@ impl<'a> Frame<'a> {
             last_event: None,
             issue_id: None,
             issue_number: None,
-            initiative_id: None,
             document_id: None,
             run_id: None,
             actions: None,
@@ -131,7 +115,6 @@ pub(super) fn layout(frame: &Frame<'_>, content: Markup) -> Markup {
                 data-last-event=[frame.last_event]
                 data-issue-id=[frame.issue_id]
                 data-issue-number=[frame.issue_number]
-                data-initiative-id=[frame.initiative_id]
                 data-document-id=[frame.document_id]
                 data-run-id=[frame.run_id] {
                 a.skip href="#main" { "Skip to content" }
@@ -299,7 +282,6 @@ fn kind_label(kind: Kind) -> &'static str {
         Kind::Issue => "Card",
         Kind::Comment => "Comment",
         Kind::Document => "Document",
-        Kind::Idea => "Initiative",
     }
 }
 
@@ -602,7 +584,6 @@ fn project_menu(project: &Project) -> Markup {
             div id={ (id) "-popover" } data-popover aria-hidden="true" data-align="end" {
                 div role="menu" id=(id) aria-labelledby={ (id) "-trigger" } {
                     a role="menuitem" href=(base) { (shell::icon(ICON_BOARD)) "Open board" }
-                    a role="menuitem" href={ (base) "/initiatives" } { (shell::icon(ICON_FLAG)) "Initiatives" }
                     a role="menuitem" href={ (base) "/documents" } { (shell::icon(ICON_DOC)) "Documents" }
                     hr role="separator";
                     button role="menuitem" type="button" data-action="copy-key" data-key=(project.key) {
@@ -981,14 +962,13 @@ fn filter_menu(data: &BoardData) -> Markup {
     }
 }
 
-/// What the new-issue dialog offers, and the initiative it starts on.
+/// What the new-issue dialog offers.
 pub(super) struct NewIssue<'a> {
     pub project: &'a Project,
     pub columns: &'a [Column],
     pub types: &'a [IssueType],
     pub labels: &'a [Label],
     pub teams: &'a Teams,
-    pub initiative: Option<i64>,
 }
 
 /// The library's dialog behind every column's "+": each field an issue can be
@@ -1088,10 +1068,6 @@ pub(super) fn new_issue_dialog(data: &NewIssue<'_>) -> Markup {
                                     }
                                 }
                             }
-                        }
-                        // The initiative's own page starts a card on it.
-                        @if let Some(id) = data.initiative {
-                            input type="hidden" name="initiative" value=(id);
                         }
                         div.field {
                             label for="ni-parent" { "Parent card" }
@@ -1572,7 +1548,6 @@ fn board(data: &BoardData, settings: Option<Markup>) -> Markup {
                         types: &data.types,
                         labels: &data.labels,
                         teams: &data.teams,
-                        initiative: None,
                     }))
                 }
             }
@@ -1581,28 +1556,7 @@ fn board(data: &BoardData, settings: Option<Markup>) -> Markup {
     )
 }
 
-// ---- initiatives ----
-
-pub(super) fn health_key(health: Health) -> &'static str {
-    match health {
-        Health::OnTrack => "on_track",
-        Health::AtRisk => "at_risk",
-        Health::OffTrack => "off_track",
-        Health::None => "none",
-    }
-}
-
-/// Words, so health never relies on colour alone.
-pub(super) fn health_text(health: Health) -> &'static str {
-    match health {
-        Health::OnTrack => "On track",
-        Health::AtRisk => "At risk",
-        Health::OffTrack => "Off track",
-        Health::None => "No health signal",
-    }
-}
-
-const INITIATIVE_ABOUT: &str = "A goal that groups cards, from a first sketch on.";
+// ---- progress and status ----
 
 /// The status as the board draws a column's state, with a shape of its own for paused.
 pub(super) fn status_icon(status: InitiativeStatus) -> Markup {
@@ -1629,324 +1583,9 @@ pub(super) fn status_icon(status: InitiativeStatus) -> Markup {
     }
 }
 
-fn status_word(status: InitiativeStatus) -> Markup {
-    html! { span.state { (status_icon(status)) (capitalized(status_name(status))) } }
-}
-
-/// The stage a status is called on the pages.
-fn status_name(status: InitiativeStatus) -> &'static str {
-    match status {
-        InitiativeStatus::Proposed => "sketch",
-        InitiativeStatus::Active => "in progress",
-        InitiativeStatus::Completed => "done",
-        other => other.as_str(),
-    }
-}
-
-/// An idea's own stage, where it says more than the initiative's.
-fn idea_stage(idea: Option<&Idea>) -> Markup {
-    html! {
-        @if let Some(idea) = idea {
-            @if !matches!(idea.stage, Stage::InDelivery | Stage::Done | Stage::Dropped) {
-                (stage_badge(idea.stage))
-            }
-            @if idea.planner_attention.is_some() {
-                span.badge data-variant="destructive" { "Planner needs attention" }
-            }
-        }
-    }
-}
-
-/// Health in words beside a dot, so it never relies on colour alone.
-fn health_line(health: Health) -> Markup {
-    html! {
-        span.health data-health=(health_key(health)) {
-            span.dot aria-hidden="true" {}
-            (health_text(health))
-        }
-    }
-}
-
-/// A bar the script sizes: the pages allow no inline style.
-fn percent_bar(label: &str, percent: i64) -> Markup {
-    let percent = percent.clamp(0, 100);
-    html! {
-        div.progress role="progressbar" aria-label=(label) aria-valuemin="0" aria-valuemax="100"
-            aria-valuenow=(percent) data-value=(percent) { span {} }
-    }
-}
-
-fn initiative_when(initiative: &Initiative) -> Markup {
-    html! {
-        @if let Some(date) = &initiative.target_date {
-            "Target " (date)
-        } @else {
-            "No target date"
-        }
-    }
-}
-
-/// Whether the reader may change the status or delete: an idea's stage moves on
-/// its page only, and a sketch only for an approver.
-pub(super) fn may_change(initiative: &Initiative, is_idea: bool, may_approve: bool) -> bool {
-    !is_idea && (may_approve || !initiative.sketch)
-}
-
-/// The menu items that give an initiative each of the other statuses.
-pub(super) fn status_items(initiative: &Initiative) -> Markup {
-    html! {
-        @for status in STATUSES {
-            @if status != initiative.status {
-                button role="menuitem" type="button" data-action="set-initiative-status"
-                    data-initiative-id=(initiative.id) data-status=(status.as_str()) {
-                    (status_icon(status)) "Mark " (status_name(status))
-                }
-            }
-        }
-    }
-}
-
-fn initiative_menu(initiative: &Initiative, key: &str, changeable: bool) -> Markup {
-    let id = format!("initiative-menu-{}", initiative.id);
-    html! {
-        (listing::menu(&id, &initiative.name, html! {
-            a role="menuitem" href={ "/p/" (key) "/initiatives/" (initiative.id) } {
-                (shell::icon(listing::ICON_EDIT)) "Open and edit"
-            }
-            @if changeable {
-                hr role="separator";
-                (status_items(initiative))
-                hr role="separator";
-                button.danger-item role="menuitem" type="button" data-action="delete-initiative-row"
-                    data-initiative-id=(initiative.id) data-name=(initiative.name) {
-                    (shell::icon(listing::ICON_TRASH)) "Delete"
-                }
-            }
-        }))
-    }
-}
-
-fn initiative_filter_text(initiative: &Initiative) -> String {
-    format!("{} {}", initiative.name, initiative.description).to_lowercase()
-}
-
-/// A card that opens the initiative; the name's link covers the whole card.
-fn initiative_card(data: &InitiativesData, view: &InitiativeView) -> Markup {
-    let key = data.project.key.as_str();
-    let initiative = &view.initiative;
-    let idea = data.ideas.get(&initiative.id);
-    let progress = &view.progress;
-    html! {
-        article.card.project.initiative data-filter=(initiative_filter_text(initiative))
-            data-status=(initiative.status.as_str()) data-health=(health_key(view.health)) {
-            header {
-                (listing::tile(listing::hue(initiative.id), listing::ICON_FLAG))
-                div.project-name {
-                    h2 { a href={ "/p/" (key) "/initiatives/" (initiative.id) } { (initiative.name) } }
-                    p.meta {
-                        (status_word(initiative.status))
-                        (idea_stage(idea))
-                        span { (initiative_when(initiative)) }
-                    }
-                }
-                (initiative_menu(initiative, key, may_change(initiative, idea.is_some(), data.may_approve)))
-            }
-            section {
-                @if initiative.description.trim().is_empty() {
-                    p.blurb.meta { "No description." }
-                } @else {
-                    p.blurb { (initiative.description) }
-                }
-            }
-            section {
-                p.bar-label {
-                    span { "Done" }
-                    span { (progress.done) " of " (listing::count(usize::try_from(progress.total).unwrap_or(0), "card", "cards")) }
-                }
-                (percent_bar(&format!("Progress of {}", initiative.name), progress.percent))
-            }
-            footer {
-                (health_line(view.health))
-                span.meta { "Updated " (when_tag(initiative.updated)) }
-            }
-        }
-    }
-}
-
-fn initiative_row(data: &InitiativesData, view: &InitiativeView) -> Markup {
-    let key = data.project.key.as_str();
-    let initiative = &view.initiative;
-    let progress = &view.progress;
-    html! {
-        article.item.project-row data-variant="outline" role="listitem"
-            data-filter=(initiative_filter_text(initiative))
-            data-status=(initiative.status.as_str()) data-health=(health_key(view.health)) {
-            figure { (listing::tile(listing::hue(initiative.id), listing::ICON_FLAG)) }
-            section {
-                h2 { a href={ "/p/" (key) "/initiatives/" (initiative.id) } { (initiative.name) } }
-                p.meta {
-                    (status_word(initiative.status))
-                    (idea_stage(data.ideas.get(&initiative.id)))
-                    span { (initiative_when(initiative)) }
-                    (health_line(view.health))
-                }
-            }
-            aside {
-                span.meta { (progress.done) " of " (progress.total) }
-                (percent_bar(&format!("Progress of {}", initiative.name), progress.percent))
-            }
-        }
-    }
-}
-
-fn initiative_list(data: &InitiativesData) -> Markup {
-    html! {
-        section #initiative-list aria-label="Initiatives" {
-            div.project-grid {
-                @for view in &data.initiatives { (initiative_card(data, view)) }
-                (listing::new_card("new-initiative", "New initiative", INITIATIVE_ABOUT))
-            }
-            div.item-group.project-rows role="list" {
-                @for view in &data.initiatives { (initiative_row(data, view)) }
-                (listing::new_row("new-initiative", "New initiative", INITIATIVE_ABOUT))
-            }
-        }
-    }
-}
-
-/// The list alone; also what `GET /p/{key}/initiatives/list` returns for live refreshes.
-pub fn initiatives_fragment(data: &InitiativesData) -> Markup {
-    initiative_list(data)
-}
-
-fn initiatives_summary(data: &InitiativesData) -> Option<Markup> {
-    let all = &data.initiatives;
-    if all.is_empty() {
-        return Some(html! { "No initiatives yet." });
-    }
-    let active = all
-        .iter()
-        .filter(|v| v.initiative.status == InitiativeStatus::Active)
-        .count();
-    let risk = all
-        .iter()
-        .filter(|v| matches!(v.health, Health::AtRisk | Health::OffTrack))
-        .count();
-    Some(html! {
-        (listing::count(all.len(), "initiative", "initiatives"))
-        @if active > 0 { " · " (active) " in progress" }
-        @if risk > 0 { " · " (risk) " at risk or off track" }
-    })
-}
-
-fn initiatives_filter_menu() -> Markup {
-    let statuses = STATUSES
-        .iter()
-        .map(|s| ("status", s.as_str().to_string(), status_word(*s)))
-        .collect();
-    let health = [
-        Health::OnTrack,
-        Health::AtRisk,
-        Health::OffTrack,
-        Health::None,
-    ]
-    .iter()
-    .map(|h| ("health", health_key(*h).to_string(), health_line(*h)))
-    .collect();
-    listing::rules_menu(
-        "initiative-filter",
-        "Filter",
-        &[("Stage", statuses), ("Health", health)],
-    )
-}
-
-fn new_initiative_dialog() -> Markup {
-    // The first is preselected.
-    let statuses: Vec<(String, Markup)> = [
-        InitiativeStatus::Proposed,
-        InitiativeStatus::Planned,
-        InitiativeStatus::Active,
-        InitiativeStatus::Paused,
-    ]
-    .iter()
-    .map(|s| (s.as_str().to_string(), status_word(*s)))
-    .collect();
-    listing::dialog(
-        "new-initiative",
-        false,
-        html! {
-            form data-form="new-initiative" {
-                (listing::dialog_parts("new-initiative", "New initiative",
-                    "A title and a few lines are enough for a sketch; it is planned once approved.",
-                    html! {
-                    section {
-                        div.field {
-                            label for="initiative-name" { "Title" }
-                            input.input #initiative-name name="name" required maxlength="200"
-                                placeholder="Offline mode" autocomplete="off";
-                        }
-                        div.field {
-                            label for="initiative-description" { "A few lines " span.meta { "(optional)" } }
-                            textarea.textarea #initiative-description name="description" rows="3"
-                                placeholder="What and why. Markdown works." {}
-                        }
-                        div.issue-props {
-                            (picker_field("initiative-status", "status", "Stage", &statuses))
-                            div.field {
-                                label for="initiative-target" { "Target date " span.meta { "(optional)" } }
-                                input.input #initiative-target name="target_date" type="date";
-                            }
-                        }
-                        p.field-msg role="alert" {}
-                    }
-                    footer {
-                        (listing::cancel())
-                        button.btn data-variant="primary" type="submit" { "Create initiative" }
-                    }
-                }))
-            }
-        },
-    )
-}
-
-pub fn initiatives_page(data: &InitiativesData) -> Markup {
-    let mut frame = Frame::new("Initiatives", "initiatives");
-    frame.user = Some(&data.user);
-    frame.project = Some(&data.project);
-    frame.last_event = Some(data.last_event);
-    layout(
-        &frame,
-        html! {
-            section.page.projects-page.list-page #list-page data-view="cards" {
-                (listing::head("Initiatives", initiatives_summary(data), html! {
-                    (listing::filter("Filter initiatives", "Filter initiatives by name"))
-                    (initiatives_filter_menu())
-                    div.button-group role="group" aria-label="View" {
-                        (view_button("cards", "Cards", ICON_GRID, true))
-                        (view_button("list", "List", ICON_LIST, false))
-                    }
-                }))
-                (initiative_list(data))
-                (listing::none_found("initiative", "Filter by name or description, or clear the stage and health ticks."))
-                (new_initiative_dialog())
-            }
-        },
-    )
-}
-
-pub fn initiative_page(data: &InitiativeData) -> Markup {
-    let initiative = &data.detail.view.initiative;
-    let mut frame = Frame::new(&initiative.name, "initiative");
-    frame.user = Some(&data.user);
-    frame.project = Some(&data.project);
-    frame.last_event = Some(data.last_event);
-    frame.initiative_id = Some(initiative.id);
-    layout(&frame, initiative_content::body(data))
-}
-
 // ---- documents ----
 
-/// The documents linked to an issue or an initiative.
+/// The documents linked to an issue.
 fn documents_section(documents: &[LinkedDocument], key: &str) -> Markup {
     html! {
         section #documents.related.empty-section[documents.is_empty()] aria-labelledby="documents-heading" {
@@ -2180,7 +1819,7 @@ fn doc_side(data: &DocumentData) -> Markup {
     let owner = data.user.role == Role::Owner;
     let pinned = data.pinned == Some(doc.id);
     let links = &detail.links;
-    let link_count = links.issues.len() + links.initiatives.len();
+    let link_count = links.issues.len();
     let created_by = data.revisions.last().and_then(|r| r.author.as_deref());
     let places = document_places(&data.documents, Some(doc.id));
     let parent = doc.parent.map(|p| p.to_string()).unwrap_or_default();
@@ -2248,17 +1887,12 @@ fn doc_side(data: &DocumentData) -> Markup {
                                 html! { span.ident { (issue.identifier) } " " (issue.title) },
                                 (!doc.archived).then_some((issue.link_id, issue.identifier.as_str()))))
                         }
-                        @for initiative in &links.initiatives {
-                            (doc_side_line(4, ICON_FLAG, &format!("/p/{key}/initiatives/{}", initiative.id),
-                                html! { (initiative.name) },
-                                (!doc.archived).then_some((initiative.link_id, initiative.name.as_str()))))
-                        }
                     }
                 }
                 @if !doc.archived {
                     button.btn.side-add data-variant="ghost" data-size="sm" type="button" data-action="open-dialog"
                         data-dialog="doc-link" {
-                        (shell::icon(ICON_LINK)) "Link a card or initiative"
+                        (shell::icon(ICON_LINK)) "Link a card"
                     }
                 }
             }
@@ -2266,14 +1900,10 @@ fn doc_side(data: &DocumentData) -> Markup {
     }
 }
 
-/// The link window: the project's issues and initiatives, already linked ones
+/// The link window: the project's issues, already linked ones
 /// shown but not choosable.
 fn doc_link_dialog(data: &DocumentData) -> Markup {
     let links = &data.detail.links;
-    let tabs = [
-        ("issue", "Card", ICON_ISSUE),
-        ("initiative", "Initiative", ICON_FLAG),
-    ];
     listing::dialog(
         "doc-link",
         false,
@@ -2282,53 +1912,23 @@ fn doc_link_dialog(data: &DocumentData) -> Markup {
                 (listing::dialog_parts("doc-link", "Link this document",
                     "The agent working on a linked card gets this document.", html! {
                     section {
-                        div.tabs #doc-link-tabs {
-                            nav role="tablist" aria-orientation="horizontal" {
-                                @for (n, (id, label, icon)) in tabs.iter().enumerate() {
-                                    button type="button" role="tab" id={ "doc-link-tab-" (id) }
-                                        aria-controls={ "doc-link-panel-" (id) } aria-selected=((n == 0).to_string())
-                                        tabindex=(if n == 0 { "0" } else { "-1" }) {
-                                        (shell::icon(icon)) (label)
-                                    }
-                                }
-                            }
-                            div role="tabpanel" #doc-link-panel-issue aria-labelledby="doc-link-tab-issue" {
-                                label.input-group {
-                                    (shell::icon(ICON_SEARCH))
-                                    input.input #doc-link-filter type="search" autocomplete="off" data-pick-filter
-                                        placeholder="Filter by number or title" aria-label="Filter cards";
-                                }
-                                div.pick-list role="radiogroup" aria-label="Cards" {
-                                    @for issue in &data.issues {
-                                        @let linked = links.issues.iter().any(|l| l.number == issue.number);
-                                        label data-filter=(format!("{} {}", issue.identifier, issue.title).to_lowercase()) {
-                                            input type="radio" name="target" value={ "issue:" (issue.number) } disabled[linked];
-                                            span.ident { (issue.identifier) }
-                                            span.name { (issue.title) }
-                                            @if linked { span.linked { "linked" } }
-                                        }
-                                    }
-                                }
-                                p.hint { "Not in the list? Type the card's number and press Link." }
-                            }
-                            div role="tabpanel" #doc-link-panel-initiative aria-labelledby="doc-link-tab-initiative" hidden {
-                                @if data.initiatives.is_empty() {
-                                    p.none { "This project has no initiatives." }
-                                } @else {
-                                    div.pick-list role="radiogroup" aria-label="Initiatives" {
-                                        @for initiative in &data.initiatives {
-                                            @let linked = links.initiatives.iter().any(|l| l.id == initiative.id);
-                                            label {
-                                                input type="radio" name="target" value={ "initiative:" (initiative.id) } disabled[linked];
-                                                (shell::icon(ICON_FLAG))
-                                                span.name { (initiative.name) }
-                                                @if linked { span.linked { "linked" } }
-                                            }
-                                        }
-                                    }
+                        label.input-group {
+                            (shell::icon(ICON_SEARCH))
+                            input.input #doc-link-filter type="search" autocomplete="off" data-pick-filter
+                                placeholder="Filter by number or title" aria-label="Filter cards";
+                        }
+                        div.pick-list role="radiogroup" aria-label="Cards" {
+                            @for issue in &data.issues {
+                                @let linked = links.issues.iter().any(|l| l.number == issue.number);
+                                label data-filter=(format!("{} {}", issue.identifier, issue.title).to_lowercase()) {
+                                    input type="radio" name="target" value={ "issue:" (issue.number) } disabled[linked];
+                                    span.ident { (issue.identifier) }
+                                    span.name { (issue.title) }
+                                    @if linked { span.linked { "linked" } }
                                 }
                             }
                         }
+                        p.hint { "Not in the list? Type the card's number and press Link." }
                         p.field-msg role="alert" {}
                     }
                     footer {
@@ -3208,7 +2808,6 @@ fn relations(data: &IssueData, key: &str, lookup: &Lookup<'_>) -> Markup {
             }
         }
         (links_section(&data.detail.links, issue.blocked, key, lookup))
-        (served_section(&data.detail.serves, key))
         @let changes_tab = data
             .integrates_here
             .then(|| format!("/p/{key}/{}/changes", issue.number));
@@ -4598,29 +4197,6 @@ fn side_facts(data: &IssueData, key: &str) -> Markup {
     }
 }
 
-/// The idea requirements a card serves; nothing for a card from no idea.
-fn served_section(serves: &[Served], key: &str) -> Markup {
-    html! {
-        @if !serves.is_empty() {
-            section.related #serves aria-labelledby="serves-heading" {
-                h2 #serves-heading { "Requirements served" }
-                ul {
-                    @for served in serves {
-                        li data-requirement=(served.requirement_id) {
-                            @if served.kind == RequirementKind::Must { "Must: " } @else { "Should: " }
-                            (served.text) " (from "
-                            a href={ "/p/" (key) "/ideas/" (served.idea) "#req-" (served.requirement_id) } {
-                                "initiative #" (served.idea) " " (served.idea_title)
-                            }
-                            ", planned from version " (served.idea_version) ")"
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
 // Line icons of the issue page, on a 24 by 24 grid (see `shell::icon`).
 const ICON_PENCIL: &str = "M12 20h9 M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z";
 const ICON_MORE: &str = "M4.5 12a1 1 0 1 0 2 0a1 1 0 1 0-2 0z M11 12a1 1 0 1 0 2 0a1 1 0 1 0-2 0z M17.5 12a1 1 0 1 0 2 0a1 1 0 1 0-2 0z";
@@ -4633,7 +4209,6 @@ const ICON_FOLDER: &str = "M3 6h6l2 2h10v11H3z";
 const ICON_FOLDERS: &str = "M4 7h5l2 2h9v10H4z M7 4h4l2 2h8v2";
 const ICON_BRANCH: &str = "M6 4a2 2 0 1 0 0 4 2 2 0 1 0 0-4z M6 16a2 2 0 1 0 0 4 2 2 0 1 0 0-4z M18 6a2 2 0 1 0 0 4 2 2 0 1 0 0-4z M6 8v8 M18 10c0 4-6 3-11 6.5";
 const ICON_BOARD: &str = "M4 4h16v16H4z M9 8v8 M12 8v4 M15 8v6";
-const ICON_FLAG: &str = "M6 21V4 M6 4h12l-3 4 3 4H6";
 const ICON_DOC: &str = "M6 3h8l4 4v14H6z M14 3v4h4 M9 12h6 M9 16h6";
 const ICON_COPY: &str = "M8 8h12v12H8z M16 8V4H4v12h4";
 const ICON_RUN_WAITING: &str = "M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18z";

@@ -17,7 +17,7 @@ use super::{listing, shell};
 /// How many roles a tile names before it says "+N".
 const TILE_ROLES: usize = 4;
 
-/// "Batch check" for `batch-check`; the name of a file stays as written.
+/// "Card webhook" for `card-webhook`; the name of a file stays as written.
 fn title(template: &str) -> String {
     if workflow_templates::shipped(template).is_none() {
         return template.to_string();
@@ -577,7 +577,7 @@ mod tests {
         assert_eq!(value_words(&json!({ "role": "Tester" })), "done by Tester");
         assert!(says_nothing(&json!({ "mode": "none", "cards": [] })));
         assert!(!says_nothing(&json!({ "max": 0 })));
-        assert_eq!(title("batch-check"), "Batch check");
+        assert_eq!(title("card-webhook"), "Card webhook");
         assert_eq!(title("my-own"), "my-own");
     }
 }
