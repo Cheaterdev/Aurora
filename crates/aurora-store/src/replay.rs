@@ -342,9 +342,9 @@ fn apply_registry(s: &mut Snapshot, e: &Event) -> Res<bool> {
                     "timeout_seconds" => agent.timeout_seconds = int(to)?,
                     // Budget limits are not modelled here.
                     "max_cost_micros" | "max_run_seconds" => {}
-                    // Context settings are not modelled here.
+                    // Nor are context settings and rights.
                     "context_mode" | "manage_contexts" | "manage_automations"
-                    | "manage_workflows" | "role" | "auto_restart" => {}
+                    | "manage_workflows" | "role" | "auto_restart" | "creates_tasks" => {}
                     "projects" => agent.projects = strings(to)?,
                     "placement" => agent.placement = text(to)?,
                     "tool" => agent.tool = to.as_str().map(str::to_string),
@@ -1139,6 +1139,7 @@ fn apply(s: &mut Snapshot, e: &Event) -> Res<()> {
         // The policy and a refused move change no modelled state (the refusal's
         // comment is its own `comment.created` event).
         "completion_policy.updated"
+        | "issue.check_failed"
         | "issue.completion_refused"
         | "issue.move_refused"
         | "issue.confirmation_required"
@@ -1237,6 +1238,36 @@ fn apply(s: &mut Snapshot, e: &Event) -> Res<()> {
         other => return Err(format!("the replay does not know the event kind {other}")),
     }
     Ok(())
+}
+
+/// Makes every test of this crate that writes an event fail when the replay
+/// does not know its kind: `aurora check` would then fail on healthy data.
+#[cfg(test)]
+pub(crate) fn assert_known(
+    project_id: Option<i64>,
+    entity: (&str, i64),
+    kind: &str,
+    payload: &Value,
+) {
+    let event = Event {
+        id: 0,
+        project_id,
+        project: None,
+        kind: kind.to_string(),
+        entity_kind: entity.0.to_string(),
+        entity_id: entity.1,
+        actor: None,
+        payload: payload.clone(),
+        created: 0,
+    };
+    // Other errors only say that the empty model lacks what the event changes.
+    if let Err(why) = apply(&mut Snapshot::default(), &event) {
+        let unknown = ["does not know", "unknown", "has no project"];
+        assert!(
+            !unknown.iter().any(|part| why.contains(part)),
+            "{kind}: {why}; add it to the replay"
+        );
+    }
 }
 
 // ---- the same model, read from the tables ----

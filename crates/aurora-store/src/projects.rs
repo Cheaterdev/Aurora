@@ -508,6 +508,8 @@ pub(crate) fn append_event(
     kind: &str,
     payload: &Value,
 ) -> Result<(), StoreError> {
+    #[cfg(test)]
+    crate::replay::assert_known(project_id, entity, kind, payload);
     conn.execute(
         "INSERT INTO event (time, actor_id, project_id, entity_kind, entity_id, kind, payload_json)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",

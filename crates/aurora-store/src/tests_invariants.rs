@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use rusqlite::Connection;
 
-use crate::agents::{self, NewAgent};
+use crate::agents::{self, AgentPatch, NewAgent};
 use crate::comments::{self, NewComment};
 use crate::events::{self, Start};
 use crate::invariants::{self, INVARIANTS, Report};
@@ -192,6 +192,62 @@ async fn a_pristine_database_passes_every_check() {
     assert!(state.details.contains("events reproduce"), "{state:?}");
     let names: std::collections::BTreeSet<_> = report.checks.iter().map(|c| c.name).collect();
     assert_eq!(names.len(), report.checks.len(), "check names are unique");
+}
+
+/// Names every field on purpose: a new setting has to be added here, and then
+/// the check has to know it.
+#[tokio::test]
+async fn changing_every_agent_setting_passes_every_check() {
+    let (_dir, path) = seeded().await;
+    let store = Store::open(&path).unwrap();
+    let changes: String = store
+        .write(|tx| {
+            let id = tx.query_row("SELECT id FROM agent", [], |row| row.get(0))?;
+            let was = agents::agent_config(tx, id)?;
+            let patch = AgentPatch {
+                description: Some("new".into()),
+                command: Some("y".into()),
+                args: Some(vec!["--new".into()]),
+                model: Some(Some("new".into())),
+                instructions: Some("new".into()),
+                work_dir: Some(Some("C:\\new".into())),
+                max_concurrent: Some(was.max_concurrent + 1),
+                timeout_seconds: Some(was.timeout_seconds + 1),
+                max_cost_micros: Some(Some(5)),
+                max_run_seconds: Some(Some(5)),
+                on_assign: Some(!was.on_assign),
+                on_mention: Some(!was.on_mention),
+                enabled: Some(!was.enabled),
+                context_mode: Some(other(&was.context_mode, "single", "multi")),
+                manage_contexts: Some(!was.manage_contexts),
+                manage_automations: Some(!was.manage_automations),
+                manage_workflows: Some(!was.manage_workflows),
+                role: Some(other(&was.role, "worker", "coordinator")),
+                placement: Some(other(&was.placement, "server", "worker")),
+                tool: Some(Some("new".into())),
+                auto_restart: Some(!was.auto_restart),
+                creates_tasks: Some(!was.creates_tasks),
+                projects: Some(vec!["OTH".into()]),
+            };
+            agents::update_agent(tx, 90, &test_actor(tx), id, patch)?;
+            Ok::<_, StoreError>(tx.query_row(
+                "SELECT payload_json FROM event WHERE kind = 'agent.updated'",
+                [],
+                |row| row.get(0),
+            )?)
+        })
+        .await
+        .unwrap();
+    store.close().await;
+    let changes: serde_json::Value = serde_json::from_str(&changes).unwrap();
+    let changed = changes["changes"].as_object().unwrap().len();
+    assert_eq!(changed, 23, "every setting must really change: {changes}");
+    let report = invariants::check_file(&path).unwrap();
+    assert!(report.ok(), "{report:#?}");
+}
+
+fn other(now: &str, one: &str, two: &str) -> String {
+    if now == one { two } else { one }.to_string()
 }
 
 #[tokio::test]
