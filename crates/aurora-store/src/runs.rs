@@ -1053,12 +1053,26 @@ pub fn create_question_run(
     create(tx, now, actor, new, pick, Kind::Question)
 }
 
+/// [`create_question_run`] for a run that answers the message
+/// `new.comment_id` of the chat `chat_id` (see [`crate::card_chats`]).
+pub fn create_chat_run(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: Option<i64>,
+    new: NewRun,
+    pick: &contexts::Pick,
+    chat_id: i64,
+) -> Result<Created, StoreError> {
+    create(tx, now, actor, new, pick, Kind::Chat(chat_id))
+}
+
 /// What a run is for, as far as creating it goes.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Work,
     PlanCheck,
     Question,
+    Chat(i64),
 }
 
 /// [`create_run_choosing`] for the validator of a workflow's plan. It changes
@@ -1082,7 +1096,13 @@ fn create(
     kind: Kind,
 ) -> Result<Created, StoreError> {
     let plan_check = kind == Kind::PlanCheck;
-    let question_id = new.comment_id.filter(|_| kind == Kind::Question);
+    let chat_id = match kind {
+        Kind::Chat(id) => Some(id),
+        _ => None,
+    };
+    let question_id = new
+        .comment_id
+        .filter(|_| kind == Kind::Question || chat_id.is_some());
     if let Some(event) = new.trigger_event_id {
         let existing: Option<i64> = tx
             .query_row(
@@ -1258,7 +1278,9 @@ fn create(
         None => (RunStatus::Starting, None, None),
     };
     let (queued_at, comment, requested_branch) = if queued {
-        (Some(now), new.comment_id, new.base_branch.clone())
+        // A chat's run answers no comment.
+        let comment = new.comment_id.filter(|_| chat_id.is_none());
+        (Some(now), comment, new.base_branch.clone())
     } else {
         (None, None, None)
     };
@@ -1268,9 +1290,9 @@ fn create(
                           finished, created, created_by, queued_at, trigger_comment_id,
                           requested_base_branch, context_id, context_reason, project_context_id,
                           project_context_name, project_context_revision, context_model, context_effort,
-                          question_id)
+                          question_id, chat_id)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-                 ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)",
+                 ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)",
         params![
             agent.id,
             issue_id,
@@ -1298,6 +1320,7 @@ fn create(
             selected.model,
             selected.effort,
             question_id,
+            chat_id,
         ],
     )
     .map_err(|err| {
@@ -2721,7 +2744,10 @@ pub fn finish_run(
         "run.finished",
         &payload,
     )?;
-    if question {
+    if question && crate::card_chats::of_run(tx, run_id)?.is_some() {
+        let said = outcome.answer.as_deref();
+        crate::card_chats::answer(tx, now, run_id, outcome.status, said)?;
+    } else if question {
         crate::questions::answer(
             tx,
             now,

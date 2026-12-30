@@ -39,9 +39,9 @@ use crate::gitwork::{self, Git, Provider};
 use crate::ideas;
 use crate::teams::{self, Assigning};
 use crate::{
-    agents, areas, artifacts, auth, automations, contexts, dashboards, extensions, idem, inbox,
-    markdown, notes, prompts, runs, test_definitions, validation, validation_policy, webhooks,
-    why_blocked, worker_runs, workers, workflows,
+    agents, areas, artifacts, auth, automations, chats, contexts, dashboards, extensions, idem,
+    inbox, markdown, notes, prompts, runs, test_definitions, validation, validation_policy,
+    webhooks, why_blocked, worker_runs, workers, workflows,
 };
 
 const DEFAULT_LABEL_COLOR: &str = "#808080";
@@ -214,6 +214,14 @@ fn api_tables() -> (Table, Table) {
                 .delete(agents::delete_agent),
         )
         .route("/agents/{id}/enable", &["POST"], post(agents::enable_agent))
+        .route("/agents/{id}/chat-rules", &["PUT"], put(chats::set_rules))
+        .route(
+            "/projects/{key}/issues/{number}/chats",
+            &["POST"],
+            post(chats::open),
+        )
+        .route("/chats/{id}", &["GET"], get(chats::get))
+        .route("/chats/{id}/messages", &["POST"], post(chats::say))
         .route(
             "/agents/{id}/disable",
             &["POST"],

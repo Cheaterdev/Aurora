@@ -1,0 +1,252 @@
+//! The chats of a card: the lines of the card window's list, the dialog that
+//! starts one, and one chat (see `aurora_store::card_chats`).
+
+use aurora_store::agents::Agent;
+use aurora_store::card_chats::{Chat, ChatDetail, Message};
+use aurora_store::runs::RunStatus;
+use maud::{Markup, html};
+
+use super::project_settings_view::head_text;
+use super::{listing, shell, window};
+use crate::markdown;
+
+/// What a person's card window offers: their chats and who can be asked.
+pub struct CardChats {
+    pub chats: Vec<Chat>,
+    pub teams: Vec<Agent>,
+}
+
+const DIALOG: &str = "card-chat-new";
+
+pub(super) fn section_name(chat: &Chat) -> String {
+    format!("chat-{}", chat.id)
+}
+
+pub(super) fn nav(card: &CardChats, shown: &str) -> Markup {
+    html! {
+        div.window-group {
+            p { "Chats" }
+            @for chat in &card.chats {
+                (window::line(&section_name(chat), shown, html! {
+                    (shell::icon(listing::ICON_BOT))
+                    span { (chat.team) }
+                }))
+            }
+            button type="button" data-action="open-dialog" data-dialog=(DIALOG) {
+                (shell::icon(listing::ICON_BOT))
+                span { "Ask a team\u{2026}" }
+            }
+        }
+    }
+}
+
+/// The way into the planning of a card that is still an idea.
+pub(super) fn plan_button(card: &CardChats) -> Markup {
+    html! {
+        @if let Some(chat) = card.chats.last() {
+            button.btn data-variant="primary" data-size="sm" type="button"
+                data-show=(section_name(chat)) { "Continue planning" }
+        } @else {
+            button.btn data-variant="primary" data-size="sm" type="button"
+                data-action="open-dialog" data-dialog=(DIALOG) { "Start planning" }
+        }
+    }
+}
+
+pub(super) fn new_dialog(card: &CardChats) -> Markup {
+    html! {
+        dialog.dialog id=(DIALOG) aria-labelledby="card-chat-new-h" {
+            div {
+                header {
+                    h2 #card-chat-new-h { "Ask a team" }
+                    p { "It answers in a chat on this card." }
+                }
+                @if card.teams.is_empty() {
+                    section {
+                        p { "No agent team works in this project yet." }
+                    }
+                    footer {
+                        button.btn type="button" data-variant="outline" data-action="close-dialog" {
+                            "Cancel"
+                        }
+                        a.btn data-variant="primary" href="/agents" data-leave { "Set up a team" }
+                    }
+                } @else {
+                    form data-form="chat-new" {
+                        section {
+                            label.label for="card-chat-team" { "Team" }
+                            select.select #card-chat-team name="agent" {
+                                @for team in &card.teams {
+                                    option value=(team.id) { (team.name) }
+                                }
+                            }
+                            p.field-msg role="alert" {}
+                        }
+                        footer {
+                            button.btn type="button" data-variant="outline" data-action="close-dialog" {
+                                "Cancel"
+                            }
+                            button.btn type="submit" data-variant="primary" { "Start chat" }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn message(message: &Message) -> Markup {
+    let mine = !message.from_team;
+    html! {
+        div data-slot="message" data-align=[mine.then_some("end")] {
+            div data-slot="message-content" {
+                div data-slot="bubble" data-variant=(if mine { "muted" } else { "ghost" })
+                    data-align=[mine.then_some("end")] {
+                    div data-slot="bubble-content" {
+                        @if mine { p.chat-said { (message.body) } }
+                        @else { (markdown::render(&message.body)) }
+                        @if message.comment_id.is_some() {
+                            p.meta { "Posted to the card\u{2019}s comments" }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// How the run for the newest message stands, when it left no answer.
+fn state(detail: &ChatDetail) -> Markup {
+    let Some(turn) = &detail.turn else {
+        return html! {};
+    };
+    let team = &detail.chat.team;
+    let answered = detail.messages.last().is_some_and(|last| last.from_team);
+    let run = format!("/p/{}/runs/{}", detail.chat.project, turn.run_id);
+    html! {
+        @match turn.status {
+            RunStatus::Queued => {
+                p.meta { (team) " will answer when it is free. " a href=(run) { "Run " (turn.run_id) } }
+            }
+            RunStatus::Starting | RunStatus::Running => {
+                p.meta { (team) " is answering\u{2026} " a href=(run) { "Watch" } }
+            }
+            RunStatus::Succeeded if answered => {}
+            status => {
+                div.alert data-variant="destructive" {
+                    (shell::icon(listing::ICON_WARN))
+                    h2 { (team) " did not answer" }
+                    section {
+                        p {
+                            @if let Some(error) = &turn.error { (error) }
+                            @else if status == RunStatus::Canceled { "The run was canceled." }
+                            @else { "The run ended without an answer." }
+                        }
+                        p { a href=(run) { "Open run " (turn.run_id) } " \u{b7} send a message to try again." }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One chat, fetched into its section of the card window.
+pub fn part(detail: &ChatDetail) -> Markup {
+    let chat = &detail.chat;
+    let team = &chat.team;
+    let waiting = detail
+        .turn
+        .as_ref()
+        .is_some_and(|turn| turn.status.is_active());
+    html! {
+        div.window-section data-part data-issue-number=(chat.number) {
+            (head_text(&format!("Chat with {team}"), html! {
+                "You and " (team) ". Separate from the comments. Kept with this card, \
+                 so you can continue it later."
+            }, html! {}))
+            div.card-chat data-chat=(chat.id) {
+                div.chat {
+                    div.chat-viewport tabindex="0" {
+                        div.chat-content data-chat-log role="log" aria-label={ "Chat with " (team) }
+                            data-waiting[waiting] {
+                            @if detail.messages.is_empty() {
+                                p.meta { "Nothing said yet. Write what you want to settle." }
+                            }
+                            @for said in &detail.messages { (message(said)) }
+                            (state(detail))
+                        }
+                    }
+                }
+                details {
+                    summary { "What " (team) " is told first" }
+                    @if detail.rules.is_empty() {
+                        p { "The card, this chat, and that it only answers. " (team) " has no chat rules of its own yet; the owner adds them under Settings \u{203a} Teams." }
+                    } @else {
+                        p.chat-said { (detail.rules) }
+                    }
+                }
+                form data-form="chat-say" data-chat=(chat.id) {
+                    textarea.textarea name="body" rows="3" maxlength="8000" required
+                        aria-label={ "Message to " (team) } placeholder={ "Ask " (team) } {}
+                    div.card-chat-foot {
+                        span.meta { "Enter sends. Shift+Enter adds a line." }
+                        button.btn type="submit" data-variant="outline" data-size="sm" { "Send" }
+                    }
+                    p.field-msg role="alert" {}
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use aurora_store::card_chats::Turn;
+
+    use super::*;
+
+    fn detail(status: RunStatus, from_team: bool) -> ChatDetail {
+        ChatDetail {
+            chat: Chat {
+                id: 4,
+                project: "AA".into(),
+                number: 1,
+                agent_id: 2,
+                team: "UI".into(),
+                person_id: 1,
+                created: 0,
+            },
+            messages: vec![Message {
+                id: 1,
+                from_team,
+                body: "<b>Blue</b>".into(),
+                comment_id: from_team.then_some(9),
+                created: 0,
+            }],
+            turn: Some(Turn {
+                run_id: 7,
+                status,
+                error: None,
+            }),
+            rules: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_chat_shows_what_was_said_and_how_the_answer_stands() {
+        let waiting = part(&detail(RunStatus::Running, false)).into_string();
+        for wanted in [
+            "data-part",
+            "data-waiting",
+            "UI is answering",
+            "&lt;b&gt;Blue",
+        ] {
+            assert!(waiting.contains(wanted), "{wanted} is missing: {waiting}");
+        }
+        let answered = part(&detail(RunStatus::Succeeded, true)).into_string();
+        assert!(answered.contains("Posted to the card"), "{answered}");
+        assert!(!answered.contains("did not answer"), "{answered}");
+        let failed = part(&detail(RunStatus::Failed, false)).into_string();
+        assert!(failed.contains("UI did not answer"), "{failed}");
+    }
+}

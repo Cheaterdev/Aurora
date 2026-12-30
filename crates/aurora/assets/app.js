@@ -2362,6 +2362,31 @@
   // The forms of the project settings are with their window, below.
   var formHandlers = {
     'mcp-key': createMcpKey,
+    'chat-new': function (form) {
+      var card = panelCard;
+      var path = '/projects/' + encodeURIComponent(project) + '/issues/' + card.number + '/chats';
+      return api('POST', path, { agent: Number(form.elements.agent.value) }).then(function (chat) {
+        form.closest('dialog').close();
+        if (panelCard !== card) { return; }
+        return loadPanel(card).then(function () { showPart($('#card-panel'), 'chat-' + chat.id); });
+      });
+    },
+    'chat-say': function (form) {
+      var area = form.elements.body;
+      var body = area.value.trim();
+      if (!body) { return Promise.resolve(); }
+      return api('POST', '/chats/' + form.dataset.chat + '/messages', { body: body }).then(function () {
+        area.value = '';
+        return refreshChats();
+      });
+    },
+    'chat-rules': function (form) {
+      return api('PUT', '/agents/' + form.dataset.agent + '/chat-rules', { rules: form.elements.rules.value })
+        .then(function () {
+          form.elements.rules.defaultValue = form.elements.rules.value;
+          message($('.field-msg', form), 'Saved.', 'saved');
+        });
+    },
     'card-run': function (form) {
       var card = panelCard;
       return api('POST', '/agents/' + form.elements.agent.value + '/runs', { issue: project + '-' + card.number })
@@ -3703,11 +3728,43 @@
   var lastEvent = Number(body.dataset.lastEvent || 0);
   var source = null;
 
-  // What an event changes on the card shown, on its page or in the panel.
+  // Redraws what was said in the chats that were opened; what is being typed
+  // stays.
+  function refreshChats() {
+    return Promise.all($$('#card-panel [data-section^="chat-"][data-loaded]').map(function (section) {
+      // Not the ticket of `loadPart`: a redraw must not drop a part still loading.
+      var ticket = String(Number(section.dataset.redraw || 0) + 1);
+      section.dataset.redraw = ticket;
+      return fetchFragment(section.dataset.src).then(function (html) {
+        if (section.dataset.redraw !== ticket) { return; }
+        var fresh = html ? partOf(html) : null;
+        var log = $('[data-chat-log]', section);
+        var next = fresh && $('[data-chat-log]', fresh);
+        if (!log || !next) { return; }
+        var view = log.parentElement;
+        var atEnd = view.scrollHeight - view.scrollTop - view.clientHeight < 40;
+        log.replaceWith(next);
+        localizeTimes(next);
+        if (atEnd) { view.scrollTop = view.scrollHeight; }
+      });
+    }));
+  }
+
+  document.addEventListener('keydown', function (event) {
+    var form = event.target.closest && event.target.closest('form[data-form="chat-say"]');
+    if (!form || event.target.tagName !== 'TEXTAREA' || event.key !== 'Enter' ||
+        event.shiftKey || event.ctrlKey || event.metaKey || event.altKey || event.isComposing) { return; }
+    event.preventDefault();
+    form.requestSubmit();
+  });
+
   function onCardEvent(data) {
     // A panel still loading may get a page older than this event: look again.
     if (panelCard && panelCard.loading) { panelCard.missed = true; return; }
     var id = page === 'issue' ? body.dataset.issueId : panelCard.id;
+    if (data.entity_kind === 'run' || (typeof data.kind === 'string' && data.kind.indexOf('chat.') === 0)) {
+      refreshChats();
+    }
     if (data.entity_kind === 'run') {
       refreshRuns();
     } else if (data.entity_kind === 'issue' && String(data.entity_id) === id) {
@@ -3882,6 +3939,8 @@
     localizeTimes(fresh);
     showDiffTools(fresh);
     initOutput($('#run-output', fresh));
+    var chat = $('.chat-viewport', fresh);
+    if (chat) { chat.scrollTop = chat.scrollHeight; }
   }
 
   // Next to a list the part takes its place.

@@ -5,9 +5,11 @@
 
 use aurora_store::agents::Agent;
 use aurora_store::comments::Comment;
+use aurora_store::projects::StateType;
 use aurora_store::runs::{Run, RunStatus};
 use maud::{Markup, html};
 
+use super::super::chats_view::{self, CardChats};
 use super::super::data::{IssueData, RunPageData};
 use super::super::project_settings_view::{ICON_BACK, head_text};
 use super::super::team_picker::Teams;
@@ -43,7 +45,7 @@ pub(super) fn frame() -> Markup {
 }
 
 /// What the script puts in the frame.
-pub fn issue_window(data: &IssueData, agents: &[Agent]) -> Markup {
+pub fn issue_window(data: &IssueData, agents: &[Agent], chats: Option<&CardChats>) -> Markup {
     let issue = &data.detail.issue;
     let links = &data.detail.links;
     let base = format!("/p/{}/{}", data.project.key, issue.number);
@@ -88,6 +90,7 @@ pub fn issue_window(data: &IssueData, agents: &[Agent]) -> Markup {
                 (window::group("Around it", &[
                     Entry::new("links", "Links", ICON_LINK).counting(related),
                 ], TASK))
+                @if let Some(chats) = chats { (chats_view::nav(chats, TASK)) }
                 div.window-foot {
                     a.btn data-variant="ghost" data-size="sm" href=(base) data-leave {
                         (shell::icon(ICON_BOARD)) "Open as a page"
@@ -105,7 +108,7 @@ pub fn issue_window(data: &IssueData, agents: &[Agent]) -> Markup {
             }
             div.window-main {
                 div.window-body tabindex="-1" {
-                    (part(TASK, "Details", &issue.identifier, task(data)))
+                    (part(TASK, "Details", &issue.identifier, task(data, chats)))
                     (part("comments", "Comments", &issue.identifier, html! {
                         (head_text("Comments", html! {}, html! {}))
                         (comments_list(&data.comments, &data.user, &data.teams))
@@ -130,9 +133,14 @@ pub fn issue_window(data: &IssueData, agents: &[Agent]) -> Markup {
                         (head_text("Links", html! { "What this card belongs to, waits for and uses." }, html! {}))
                         div.card-links { (relations(data, &data.project.key, &lookup)) }
                     }))
+                    @for chat in chats.iter().flat_map(|card| &card.chats) {
+                        (window::fetched(&chats_view::section_name(chat), &chat.team, &issue.identifier,
+                            &format!("{base}/chats/{}", chat.id), TASK))
+                    }
                 }
             }
             (window::close_button())
+            @if let Some(chats) = chats { (chats_view::new_dialog(chats)) }
         }
     }
 }
@@ -147,8 +155,12 @@ fn part(name: &str, title: &str, list: &str, inner: Markup) -> Markup {
     }
 }
 
-fn task(data: &IssueData) -> Markup {
+fn task(data: &IssueData, chats: Option<&CardChats>) -> Markup {
     let issue = &data.detail.issue;
+    let idea = data
+        .columns
+        .iter()
+        .any(|c| c.id == issue.column_id && c.state_type == StateType::Idea);
     html! {
         div.window-head {
             div {
@@ -163,6 +175,9 @@ fn task(data: &IssueData) -> Markup {
                         span.badge data-variant="destructive" { "Removal requested" }
                     }
                 }
+            }
+            @if idea && !issue.archived {
+                @if let Some(chats) = chats { (chats_view::plan_button(chats)) }
             }
             button.btn data-variant="ghost" data-size="icon-sm" type="button" data-action="edit-card"
                 aria-controls="card-edit" title="Edit" {

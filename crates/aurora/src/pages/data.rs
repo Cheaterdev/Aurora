@@ -510,6 +510,7 @@ pub struct AgentData {
     pub max_runs: Option<i64>,
     /// The context a run gets when no rule matches; owner only.
     pub default_context: Option<String>,
+    pub chat_rules: String,
 }
 
 /// What the first message templates of an agent team show.
@@ -553,6 +554,7 @@ pub fn load_agent(conn: &Connection, reader: &Principal, id: i64) -> Result<Agen
     };
     Ok(AgentData {
         default_context,
+        chat_rules: aurora_store::card_chats::rules(conn, id)?,
         owner: reader.is_owner(),
         agent,
         projects: all_projects,

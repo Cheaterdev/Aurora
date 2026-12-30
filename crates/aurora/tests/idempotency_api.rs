@@ -304,6 +304,8 @@ fn id(value: &Value) -> i64 {
 
 /// The ids of the entities the samples act on.
 struct World {
+    /// The owner's chat with a team, with nothing said yet.
+    chat: i64,
     /// An agent that can be the coordinator's model, and a card of TRK it
     /// proposed.
     model_agent: i64,
@@ -1033,6 +1035,13 @@ async fn build_world(s: &Server) -> World {
         )
         .await;
     let agent_runs = id(&runs_agent);
+    let chat = id(&s
+        .ok(
+            "POST",
+            "/api/v1/projects/TRK/issues/8/chats",
+            Some(json!({"agent": agent_runs})),
+        )
+        .await);
     let boot = s.runner.boot_id().to_string();
     let run_cancel = s
         .store
@@ -1545,6 +1554,7 @@ async fn build_world(s: &Server) -> World {
         proposals,
         unplanned,
         agent_runs,
+        chat,
         run_cancel,
         run_held,
         run_waiting,
@@ -2416,6 +2426,27 @@ fn samples(w: &World) -> Vec<Sample> {
             201,
         )
         .body(json!({"issue": "TRK-6"}), json!({"issue": "TRK-7"})),
+        sample(
+            "PUT",
+            "/agents/{id}/chat-rules",
+            &format!("/agents/{}/chat-rules", w.agent_patch),
+            204,
+        )
+        .body(json!({"rules": "Ask first."}), json!({"rules": "Other rules."})),
+        sample(
+            "POST",
+            "/projects/{key}/issues/{number}/chats",
+            "/projects/TRK/issues/9/chats",
+            201,
+        )
+        .body(json!({"agent": w.agent_runs}), json!({"agent": w.agent_patch})),
+        sample(
+            "POST",
+            "/chats/{id}/messages",
+            &format!("/chats/{}/messages", w.chat),
+            201,
+        )
+        .body(json!({"body": "hello"}), json!({"body": "other words"})),
         sample(
             "POST",
             "/agents/{id}/contexts",

@@ -564,6 +564,7 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | PUT | `/agents/{id}/templates` | Owner | - |
 | DELETE | `/agents/{id}/templates/{template_id}` | Owner | - |
 | POST | `/agents/{id}/prompt-preview` | Person | - |
+| PUT | `/agents/{id}/chat-rules` | Owner | - |
 | GET | `/prompt/variables` | Any | - |
 | GET | `/agents/{id}/contexts` | Any (an agent: its own) | - |
 | POST | `/agents/{id}/contexts` | Person; an agent with `manage_contexts` for itself | - |
@@ -583,6 +584,9 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | Method | Path | Who | Extension |
 |---|---|---|---|
 | POST | `/agents/{id}/runs` | Person | - |
+| POST | `/projects/{key}/issues/{number}/chats` | Person | - |
+| GET | `/chats/{id}` | Person (their own) | - |
+| POST | `/chats/{id}/messages` | Person (their own) | - |
 | GET | `/notifications` | Any (their own) | - |
 | POST | `/notifications/read` | Any (their own) | - |
 | GET | `/runs` | Any (an agent: its projects) | runs.read |
@@ -3746,6 +3750,46 @@ example}` with `type` one of `text`, `number`, `boolean`, `list`; a list also
 has `item` (`text` or `record`) and, for records, `fields: [{name, type,
 description}]`. `limits` has `max_template_chars`, `max_depth`,
 `max_output_chars`, `max_comments` and `max_comment_chars`.
+
+### `PUT /api/v1/agents/{id}/chat-rules`
+
+Owner only. Body `{"rules": "..."}`, at most 4000 characters, empty to remove
+them. The text is added to the first message of every [chat](#chats) with the
+team. `204`. One `agent.chat_rules_changed` event when the text changes. Takes a
+request id.
+
+## Chats
+
+A chat is between one person and one team, belonging to a card and separate
+from its comments. Aurora keeps the messages. Each message of the person starts a
+run that only reads and answers (a read-only key and no working copy); it is not
+the card's active run and is not held by blockers, cycles or the idea state. A
+run whose saved session has seen the chat is sent what is new, any other run the
+whole conversation. An answer may end with a line starting `COMMENT:`; what
+follows is posted to the card's comments as the team's. Only the person whose
+chat it is can read or write it.
+
+A chat with its messages is `{id, project, number, agent_id, team, person_id,
+created, messages: [{id, from_team, body, comment_id, created}], turn, rules}`.
+`turn` is `null` or `{run_id, status, error}`: the run for the newest message.
+
+### `POST /api/v1/projects/{key}/issues/{number}/chats`
+
+A person only (`403` for an agent's key). Body `{"agent": id}`. `201` with the
+person's chat with that team on the card, made when there is none. `422` when
+the team is off or does not work in the project. A new chat writes one
+`chat.started` event. Takes a request id.
+
+### `GET /api/v1/chats/{id}`
+
+The chat with its messages. `404` for anyone but its person.
+
+### `POST /api/v1/chats/{id}/messages`
+
+Body `{"body": "..."}`, 1 to 8000 characters. `201` with the chat. `404` for
+anyone but its person, `409` while the message before is not answered yet, `503`
+on a server without a runner. One `chat.said` event, and the run's own events.
+Takes a request id.
 
 ## Agent contexts
 

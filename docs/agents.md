@@ -727,6 +727,18 @@ runs in that project use the issue tag and agent link to select a context. A con
 that only lists paths, with no instructions or linked agents, does not switch
 this on.
 
+## Chats on a card
+
+A person can talk with a team from a card's window: **Ask a team**, or **Start
+planning** on a card that is still an idea. The chat is separate from the
+comments and is kept, so it can be closed and continued later. The team only
+reads and answers. What it decides or thinks, it posts to the card's comments.
+Each message is a run of the team, so it counts toward its limits and costs.
+
+The owner can give a team **chat rules** (Settings › Teams, the team, Chats):
+text added to the first message of every chat with it, for example what to ask
+before deciding. Protocol and API: [api.md](api.md#chats).
+
 ## Teams and assignment
 
 Work is assigned to teams. Every agent is an **agent team** with the same name,

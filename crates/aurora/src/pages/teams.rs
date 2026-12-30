@@ -38,6 +38,7 @@ pub(super) const QUEUE: &str = "queue";
 pub(super) const SESSION: &str = "session";
 pub(super) const ENGINE: &str = "engine";
 pub(super) const KEYS: &str = "keys";
+pub(super) const CHATS: &str = "chats";
 
 pub(super) fn window_id(team: i64) -> String {
     format!("team-window-{team}")
@@ -126,6 +127,7 @@ fn section_name(name: Option<&str>) -> String {
         SESSION,
         ENGINE,
         KEYS,
+        CHATS,
     ]
     .into_iter()
     .find(|known| Some(*known) == name)

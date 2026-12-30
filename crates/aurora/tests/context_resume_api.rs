@@ -1782,3 +1782,127 @@ async fn a_team_that_did_not_work_on_a_card_is_summoned_and_only_proposes() {
     assert_eq!(server.sql::<i64>(workflow_spoke), 0);
     server.shutdown().await;
 }
+
+// ---- chats ----
+
+#[tokio::test]
+async fn a_chat_on_an_idea_card_goes_on_later_and_posts_to_the_comments() {
+    let mut server = Server::boot().await;
+    let said = json!({"type": "result", "subtype": "success",
+                      "result": "Which colour?\nCOMMENT: Blue was picked."})
+    .to_string();
+    let (team, team_key) = server.agent("ui", &["--say", &said], json!({})).await;
+    server
+        .owner(
+            "PUT",
+            &format!("/agents/{team}/chat-rules"),
+            Some(json!({"rules": "Ask before you decide."})),
+        )
+        .await;
+    let column = server
+        .owner(
+            "POST",
+            "/projects/AA/columns",
+            Some(json!({"name": "Idea", "state_type": "idea"})),
+        )
+        .await;
+    server
+        .owner(
+            "POST",
+            "/projects/AA/issues/1/move",
+            Some(json!({"column_id": id_of(&column)})),
+        )
+        .await;
+
+    let chats = "/projects/AA/issues/1/chats";
+    let chat = id_of(
+        &server
+            .owner("POST", chats, Some(json!({"agent": team})))
+            .await,
+    );
+    let again = server
+        .owner("POST", chats, Some(json!({"agent": team})))
+        .await;
+    assert_eq!(id_of(&again), chat, "one chat per team and person");
+    let refused = server
+        .api("POST", chats, &team_key, Some(json!({"agent": team})))
+        .await;
+    assert_eq!(refused.status, 403, "{}", refused.body);
+    let hidden = server
+        .api("GET", &format!("/chats/{chat}"), &team_key, None)
+        .await;
+    assert_eq!(hidden.status, 404, "{}", hidden.body);
+
+    let say = format!("/chats/{chat}/messages");
+    let turn = async |words: &str| {
+        let sent = server
+            .owner("POST", &say, Some(json!({"body": words})))
+            .await;
+        let run = sent["turn"]["run_id"].as_i64().unwrap();
+        server.wait_status(run, "succeeded").await
+    };
+    let first = turn("what should the button say?").await;
+    let message = text(&first, "message");
+    for part in [
+        "Ask before you decide.",
+        "### Person\nwhat should the button say?",
+        "COMMENT:",
+    ] {
+        assert!(message.contains(part), "{part}: {message}");
+    }
+
+    let second = turn("call it blue").await;
+    let message = text(&second, "message");
+    assert_eq!(second["context_resumed"], true, "{second}");
+    assert!(message.contains("call it blue"), "{message}");
+    assert!(
+        !message.contains("what should the button say?"),
+        "{message}"
+    );
+
+    // The program's own session is gone: the chat is told again.
+    std::fs::remove_dir_all(server.sessions.path()).unwrap();
+    std::fs::create_dir_all(server.sessions.path()).unwrap();
+    let third = turn("thanks").await;
+    let message = text(&third, "message");
+    for part in ["what should the button say?", "call it blue", "thanks"] {
+        assert!(message.contains(part), "{part}: {message}");
+    }
+
+    // Another run of the team replaced the session: it has not seen the chat.
+    std::fs::remove_dir_all(server.sessions.path()).unwrap();
+    std::fs::create_dir_all(server.sessions.path()).unwrap();
+    let backlog = server
+        .owner(
+            "POST",
+            "/projects/AA/columns",
+            Some(json!({"name": "Later", "state_type": "backlog"})),
+        )
+        .await;
+    server
+        .owner(
+            "POST",
+            "/projects/AA/issues/1/move",
+            Some(json!({"column_id": id_of(&backlog)})),
+        )
+        .await;
+    let work = server.start(team, 1, None).await;
+    let work = server.wait_status(id_of(&work), "succeeded").await;
+    let fourth = turn("still blue?").await;
+    assert_eq!(fourth["context_id"], work["context_id"], "{fourth} {work}");
+    assert_eq!(fourth["context_resumed"], true, "{fourth}");
+    let message = text(&fourth, "message");
+    assert!(message.contains("what should the button say?"), "{message}");
+
+    let detail = server.owner("GET", &format!("/chats/{chat}"), None).await;
+    let messages = detail["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 8, "{detail}");
+    assert_eq!(messages[1]["body"], "Which colour?", "{detail}");
+    let comments = server
+        .owner("GET", "/projects/AA/issues/1/comments", None)
+        .await
+        .to_string();
+    assert!(comments.contains("Blue was picked."), "{comments}");
+    assert!(!comments.contains("Which colour?"), "{comments}");
+    server.shutdown().await;
+}

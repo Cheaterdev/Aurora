@@ -7,6 +7,7 @@ pub mod auth;
 pub mod automations;
 pub mod backups;
 mod base_freshness;
+mod chats;
 pub mod check;
 pub mod claude_args;
 pub mod compact;

@@ -20,6 +20,7 @@ pub mod auth;
 pub mod automations;
 mod backup;
 pub mod blocker_hold;
+pub mod card_chats;
 pub mod changes;
 pub mod comments;
 pub mod completion;

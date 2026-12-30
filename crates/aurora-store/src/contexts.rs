@@ -691,7 +691,10 @@ pub fn record_use(
     // A question continues a saved session and never starts the one that is
     // saved. Nor is it the run that owns the context: a run that does work may
     // have been queued before it.
-    if crate::questions::is_question(tx, run_id)? {
+    // A chat is a session of its own to go on with, so it may start one.
+    if crate::questions::is_question(tx, run_id)?
+        && crate::card_chats::of_run(tx, run_id)?.is_none()
+    {
         tx.execute(
             "UPDATE agent_context
              SET last_used = ?1,

@@ -89,6 +89,8 @@ use std::time::Duration;
 use aurora_exec::platform;
 use aurora_exec::vcs::{Prepared, RevisionId};
 use aurora_store::agents::{self, Trigger, TriggerReason};
+use aurora_store::auth::Principal;
+use aurora_store::card_chats;
 use aurora_store::contexts;
 use aurora_store::events::{self, EventFilter, Start};
 use aurora_store::failpoints::{self, Point};
@@ -413,6 +415,13 @@ fn budget_text(stop: &BudgetStop) -> String {
     }
 }
 
+/// What a run that only answers is answering.
+#[derive(Clone, Copy)]
+enum Answering {
+    Question,
+    Chat(i64),
+}
+
 /// What a question's run answered: the text of the session's result line, or
 /// all it printed for a program whose output is not read.
 pub(crate) fn answer_of(
@@ -473,7 +482,7 @@ impl aurora_store::workflow_engine::NodeStarter for Runner {
                 fresh: false,
             },
             Some(&request.mark),
-            question.is_some(),
+            question.map(|_| Answering::Question),
         )
     }
 }
@@ -654,49 +663,79 @@ impl Runner {
         now: i64,
         request: &StartRequest,
     ) -> Result<Created, StoreError> {
-        self.create_marked(tx, now, request, None, false)
+        self.create_marked(tx, now, request, None, None)
     }
 
-    /// `question`: the run only answers the comment `request.comment_id`.
+    /// Keeps the person's message in their chat and creates the run that
+    /// answers it, in the transaction `tx`.
+    pub fn chat_in_tx(
+        &self,
+        tx: &Transaction<'_>,
+        now: i64,
+        actor: &Principal,
+        chat_id: i64,
+        body: &str,
+    ) -> Result<Created, StoreError> {
+        let (chat, message) = card_chats::say(tx, now, actor, chat_id, body)?;
+        let request = StartRequest {
+            agent_id: chat.agent_id,
+            project: chat.project,
+            number: chat.number,
+            // As a person's mention: asked even where no work may start.
+            reason: RunReason::Mentioned,
+            trigger_event_id: None,
+            comment_id: Some(message),
+            actor: Some(actor.user_id),
+            // Written once the run has its id.
+            message: Some("(chat)".to_string()),
+            base_branch: None,
+            context_id: None,
+            context_name: None,
+            fresh: false,
+        };
+        self.create_marked(tx, now, &request, None, Some(Answering::Chat(chat_id)))
+    }
+
+    /// `answering`: the run only answers what `request.comment_id` names.
     fn create_marked(
         &self,
         tx: &Transaction<'_>,
         now: i64,
         request: &StartRequest,
         mark: Option<&aurora_store::workflow_engine::Mark<'_>>,
-        question: bool,
+        answering: Option<Answering>,
     ) -> Result<Created, StoreError> {
         let edited = request.message.is_some();
-        let create = if mark.is_some_and(|mark| mark.is_plan_check()) {
-            runs::create_plan_check_run
-        } else if question {
-            runs::create_question_run
-        } else {
-            runs::create_run_choosing
+        let new = NewRun {
+            agent_id: request.agent_id,
+            project: request.project.clone(),
+            number: request.number,
+            reason: request.reason,
+            trigger_event_id: request.trigger_event_id,
+            message: request.message.clone(),
+            template_source: edited.then(|| "inline".to_string()),
+            template_id: None,
+            edited,
+            boot_id: self.inner.boot_id.clone(),
+            failed: None,
+            worktree_root: self.inner.config.data_dir.to_str().map(str::to_string),
+            base_branch: request.base_branch.clone(),
+            comment_id: request.comment_id,
+            limits: Some(self.limits()),
         };
-        let mut created = create(
-            tx,
-            now,
-            request.actor,
-            NewRun {
-                agent_id: request.agent_id,
-                project: request.project.clone(),
-                number: request.number,
-                reason: request.reason,
-                trigger_event_id: request.trigger_event_id,
-                message: request.message.clone(),
-                template_source: edited.then(|| "inline".to_string()),
-                template_id: None,
-                edited,
-                boot_id: self.inner.boot_id.clone(),
-                failed: None,
-                worktree_root: self.inner.config.data_dir.to_str().map(str::to_string),
-                base_branch: request.base_branch.clone(),
-                comment_id: request.comment_id,
-                limits: Some(self.limits()),
-            },
-            &request.pick(),
-        )?;
+        let pick = request.pick();
+        let actor = request.actor;
+        let mut created = if mark.is_some_and(|mark| mark.is_plan_check()) {
+            runs::create_plan_check_run(tx, now, actor, new, &pick)?
+        } else {
+            match answering {
+                Some(Answering::Question) => runs::create_question_run(tx, now, actor, new, &pick)?,
+                Some(Answering::Chat(chat)) => {
+                    runs::create_chat_run(tx, now, actor, new, &pick, chat)?
+                }
+                None => runs::create_run_choosing(tx, now, actor, new, &pick)?,
+            }
+        };
         if let Some(mark) = mark
             && !created.duplicate
         {
@@ -877,8 +916,12 @@ fn render_fresh(
             .map_err(StoreError::from)?;
         prompt::handoffs_block(tx, project, detail.run.issue_number)?
     };
+    // The session is gone: a chat is told again from what Aurora kept.
+    let chat = card_chats::of_run(tx, run_id)?
+        .map(|_| card_chats::run_message(tx, run_id, false))
+        .transpose()?;
     if edited && detail.run.project_context_id.is_none() {
-        return Ok((None, note));
+        return Ok((chat, note));
     }
     let run = detail.run;
     let comment_id: Option<i64> = tx
@@ -905,7 +948,8 @@ fn render_fresh(
         if let Some((_, version)) = &plan.instructions {
             contexts::mark_instructions_sent(tx, context_id, run_id, *version)?;
         }
-        return Ok((Some(format!("{block}\n\n{}", detail.message)), note));
+        let message = chat.unwrap_or(detail.message);
+        return Ok((Some(format!("{block}\n\n{message}")), note));
     }
     let rendered = prompt::render_prompt_with(
         tx,
@@ -955,8 +999,23 @@ fn join_thread(tx: &Transaction<'_>, now: i64, run_id: i64) -> Result<(), StoreE
     Ok(())
 }
 
+/// Writes what a chat's run is sent: what is new for a session that has seen
+/// the chat, else the whole conversation.
+fn set_chat_message(tx: &Transaction<'_>, run_id: i64) -> Result<(), StoreError> {
+    if card_chats::of_run(tx, run_id)?.is_none() {
+        return Ok(());
+    }
+    let resumed = match runs::get_run(tx, run_id)?.run.context_id {
+        Some(id) => contexts::plan_run(tx, &contexts::context_config(tx, id)?, run_id)?.resume,
+        None => false,
+    };
+    let text = card_chats::run_message(tx, run_id, resumed)?;
+    runs::set_message(tx, run_id, &text, "inline", None)
+}
+
 fn settle_context_state(tx: &Transaction<'_>, now: i64, run_id: i64) -> Result<(), StoreError> {
     join_thread(tx, now, run_id)?;
+    set_chat_message(tx, run_id)?;
     let detail = runs::get_run(tx, run_id)?;
     let Some(context) = detail.run.context_id else {
         return Ok(());
@@ -1349,7 +1408,8 @@ impl Runner {
                         request.agent_id,
                     )?);
                 }
-                runner.create_marked(tx, now_millis(), &request, None, question.is_some())
+                let answering = question.map(|_| Answering::Question);
+                runner.create_marked(tx, now_millis(), &request, None, answering)
             })
             .await;
         match outcome {

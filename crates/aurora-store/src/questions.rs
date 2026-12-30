@@ -58,7 +58,7 @@ pub(crate) fn asked_before(
 ) -> Result<bool, StoreError> {
     Ok(conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM run WHERE issue_id = ?1 AND agent_id = ?2
-                        AND question_id IS NOT NULL)",
+                        AND question_id IS NOT NULL AND chat_id IS NULL)",
         [issue_id, agent_id],
         |row| row.get(0),
     )?)
@@ -494,5 +494,7 @@ pub(crate) fn answer(
         &runs::redact_keys(&body.replace('\0', "")),
         comments::MAX_BODY_CHARS,
     );
-    comments::add_answer(tx, now, &actor, &project, issue_id, parent, &body, run_id)
+    let parent = Some(parent);
+    comments::add_answer(tx, now, &actor, &project, issue_id, parent, &body, run_id)?;
+    Ok(())
 }

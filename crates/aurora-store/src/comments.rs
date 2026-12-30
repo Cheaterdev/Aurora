@@ -695,10 +695,10 @@ pub(crate) fn add_answer(
     actor: &Principal,
     project_key: &str,
     issue_id: i64,
-    parent: i64,
+    parent: Option<i64>,
     body: &str,
     run_id: i64,
-) -> Result<(), StoreError> {
+) -> Result<i64, StoreError> {
     let body = clean_body(body)?;
     let project = get_project(tx, project_key)?;
     tx.execute(
@@ -726,7 +726,8 @@ pub(crate) fn add_answer(
             "mentions": [],
             "answer": run_id,
         }),
-    )
+    )?;
+    Ok(comment.id)
 }
 
 /// Writes a checked comment (`body` already cleaned, `parent` already

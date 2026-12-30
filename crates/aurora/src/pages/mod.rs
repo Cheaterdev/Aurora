@@ -22,6 +22,7 @@ mod automations;
 mod automations_view;
 mod blocks;
 mod changes_view;
+mod chats_view;
 mod claude_form;
 mod contexts;
 mod cycles;
@@ -207,6 +208,7 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
         .route("/p/{key}/runs/{id}/live", get(run_fragment))
         .route("/p/{key}/{number}", get(issue_page))
         .route("/p/{key}/{number}/changes", get(changes_page))
+        .route("/p/{key}/{number}/chats/{chat}", get(chat_fragment))
         .route("/p/{key}/{number}/artifacts", get(artifacts_page))
         .route("/p/{key}/{number}/runs", get(runs_fragment))
         .route("/p/{key}/{number}/activity", get(activity_fragment))
@@ -1143,7 +1145,7 @@ async fn issue_page(
 ) -> PageResult {
     let window = project_settings::scripted(&headers);
     let url = store.public_url();
-    let (mut issue, agents) = store
+    let (mut issue, agents, chats) = store
         .read(move |c| {
             let mut issue = data::load_issue(c, principal.user_id, &key, number)?;
             let people = issue.teams.people(issue.detail.issue.assignee_id).is_some();
@@ -1158,9 +1160,17 @@ async fn issue_page(
             }
             // Who a run can be started with, from the window.
             let mut agents = Vec::new();
+            let mut chats = None;
             if window {
                 agents = aurora_store::agents::list_agents(c, &principal)?;
                 agents.retain(|agent| agent.enabled && agent.projects.contains(&key));
+                // A chat only answers, so any team can be asked.
+                if issue.user.kind == "human" {
+                    chats = Some(chats_view::CardChats {
+                        chats: aurora_store::card_chats::list(c, principal.user_id, &key, number)?,
+                        teams: agents.clone(),
+                    });
+                }
                 // On a card a human team holds, only a role team may act.
                 if people {
                     agents.retain(|agent| {
@@ -1171,12 +1181,12 @@ async fn issue_page(
                     });
                 }
             }
-            Ok((issue, agents))
+            Ok((issue, agents, chats))
         })
         .await?;
     issue.link_answer = query.link;
     Ok(ok(if window {
-        view::issue_window(&issue, &agents)
+        view::issue_window(&issue, &agents, chats.as_ref())
     } else {
         view::issue_page(&issue)
     }))
@@ -2370,6 +2380,23 @@ async fn activity_fragment(
         .read(move |c| data::load_activity(c, &key, number))
         .await?;
     Ok(ok(view::activity_fragment(&activity)))
+}
+
+async fn chat_fragment(
+    State(store): State<Store>,
+    Extension(principal): Extension<Principal>,
+    Path((key, number, chat)): Path<(String, i64, i64)>,
+) -> PageResult {
+    let detail = store
+        .read(move |c| {
+            let detail = aurora_store::card_chats::detail(c, principal.user_id, chat)?;
+            if detail.chat.project != key || detail.chat.number != number {
+                return Err(aurora_store::Rejection::NotFound("chat".into()).into());
+            }
+            Ok(detail)
+        })
+        .await?;
+    Ok(no_store(ok(chats_view::part(&detail))))
 }
 
 async fn comments_fragment(

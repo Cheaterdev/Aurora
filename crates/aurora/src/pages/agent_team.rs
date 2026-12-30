@@ -15,8 +15,8 @@ use super::data::{AgentData, PromptData};
 use super::forms::flash;
 use super::team_areas::{self, Projects};
 use super::teams::{
-    ENGINE, HISTORY, INSTRUCTIONS, KEYS, OVERVIEW, PROJECTS, PageData, QUEUE, RIGHTS, SESSION,
-    window_id,
+    CHATS, ENGINE, HISTORY, INSTRUCTIONS, KEYS, OVERVIEW, PROJECTS, PageData, QUEUE, RIGHTS,
+    SESSION, window_id,
 };
 use super::teams_view;
 use super::view::{cost_text, run_variant};
@@ -360,6 +360,22 @@ fn templates_dialog(data: &AgentData, prompt: &PromptData) -> Markup {
     )
 }
 
+fn chat_rules(data: &AgentData) -> Markup {
+    html! {
+        form.surface-list data-form="chat-rules" data-agent=(data.agent.id) {
+            div.field {
+                label.label for="a-chat-rules" { "Chat rules" }
+                textarea.textarea #a-chat-rules name="rules" rows="8" maxlength="4000" {
+                    (data.chat_rules)
+                }
+                p.hint { "Added to the first message of every chat with this team." }
+            }
+            p.field-msg role="alert" {}
+            button.btn type="submit" data-variant="primary" data-size="sm" { "Save chat rules" }
+        }
+    }
+}
+
 fn rights(agent: &Agent) -> Markup {
     html! {
         section.window-block {
@@ -671,6 +687,7 @@ pub(super) fn window(shown: &Shown<'_>) -> Markup {
             (window::group("Team", &[
                 Entry::new(OVERVIEW, "Overview", listing::ICON_INFO),
                 Entry::new(INSTRUCTIONS, "Instructions", listing::ICON_DOC),
+                Entry::new(CHATS, "Chats", listing::ICON_BOT),
                 Entry::new(HISTORY, "History", listing::ICON_LOG),
             ], open))
             (window::group("Work", &[
@@ -726,6 +743,8 @@ pub(super) fn window(shown: &Shown<'_>) -> Markup {
                 (run_now(agent))
             }))
             (section(KEYS, "Keys", "For a program that acts as this team from outside.", open, keys(data)))
+            (section(CHATS, "Chats", "What the team is told when a person chats with it on a card.", open,
+                chat_rules(data)))
         } @else {
             (section(OVERVIEW, "Overview", "Who it is and what it is for.", open, facts(shown)))
             (section(QUEUE, "Queue", "What runs and waits now.", open, queue(data)))
