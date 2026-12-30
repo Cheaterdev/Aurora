@@ -2,6 +2,7 @@
 //! again adds nothing.
 
 use crate::auth::Principal;
+use crate::automations::{NewRule, Trigger};
 use crate::documents::{self, DocumentTarget, NewDocument};
 use crate::events::{self, EventFilter};
 use crate::ideas::{self, LinkKind, NewIdea, NewRequirement, RequirementKind};
@@ -11,6 +12,7 @@ use crate::issues::{self, NewIssue};
 use crate::projects::StateType;
 use crate::tests_support::projects::{create_issue_type, create_project};
 use crate::tests_support::test_actor;
+use crate::workflows::{initiative_switch, rule_view};
 use crate::{Store, StoreError, initiative_cards, invariants, replay};
 
 async fn write<T: Send + 'static>(
@@ -319,4 +321,95 @@ async fn an_open_proposal_and_the_ideas_notes_are_carried_over_with_nothing_star
     let busy = comments("Busy").await.unwrap();
     assert!(busy.contains("Proposed tasks:\n- First"), "{busy}");
     assert_eq!(strings("SELECT status FROM run").await.unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn the_upgrade_switches_off_what_waited_for_a_finished_initiative() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("test.db")).unwrap();
+    write(&store, |tx, actor| {
+        create_project(tx, 1, "TRK", "Tracker", None)?;
+        create_issue_type(tx, 1, "TRK", "Task")?;
+        initiatives::create_initiative(
+            tx,
+            2,
+            actor,
+            "TRK",
+            named("Big", InitiativeStatus::Planned),
+        )?;
+        let todo: i64 = tx.query_row(
+            "SELECT id FROM \"column\" WHERE state_type = 'unstarted'",
+            [],
+            |r| r.get(0),
+        )?;
+        let make = serde_json::json!({"kind": "create_card", "title": "Check", "column_id": todo});
+        let say = serde_json::json!({"kind": "comment", "text": "Hello"});
+        for (name, event, action) in [
+            ("After the initiative", "initiative.completed", make),
+            ("On a new card", "issue.created", say),
+        ] {
+            let rule = NewRule {
+                name: name.into(),
+                trigger: Trigger {
+                    event: event.into(),
+                },
+                condition: None,
+                actions: vec![action],
+                enabled: None,
+            };
+            rule_view::create_rule(tx, 3, actor, "TRK", rule)?;
+        }
+        Ok(())
+    })
+    .await;
+
+    let workflows = || {
+        store.read(|c| {
+            let found = c
+                .prepare(
+                    "SELECT w.name, w.enabled, w.off_reason <> '', l.body_json
+                     FROM workflow w JOIN workflow_link l ON l.workflow_id = w.id
+                     ORDER BY w.name",
+                )?
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, bool>(1)?,
+                        r.get::<_, bool>(2)?,
+                        r.get::<_, String>(3)?,
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(found)
+        })
+    };
+    let before = workflows().await.unwrap();
+    write(&store, |tx, _| initiative_switch::run(tx)).await;
+    let after = workflows().await.unwrap();
+    checks_green(&store).await;
+
+    let states: Vec<_> = after.iter().map(|w| (w.0.as_str(), w.1, w.2)).collect();
+    assert_eq!(
+        states,
+        [
+            ("After the initiative", false, true),
+            ("On a new card", true, false),
+        ]
+    );
+    // What they would do is kept for a person to redo.
+    for (old, new) in before.iter().zip(&after) {
+        assert_eq!(old.3, new.3);
+    }
+
+    write(&store, |tx, _| initiative_switch::run(tx)).await;
+    assert_eq!(workflows().await.unwrap(), after);
+    let counts: (i64, i64) = write(&store, |tx, _| {
+        Ok(tx.query_row(
+            "SELECT (SELECT count(*) FROM issue), (SELECT count(*) FROM run)",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?)
+    })
+    .await;
+    assert_eq!(counts, (1, 0));
 }

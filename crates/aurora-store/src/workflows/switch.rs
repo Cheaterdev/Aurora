@@ -94,7 +94,7 @@ pub(crate) fn run(tx: &Transaction<'_>) -> Result<(), StoreError> {
 }
 
 /// A rule which could not act as things stand is not left looking as if it did.
-fn switch_off(
+pub(super) fn switch_off(
     tx: &Transaction<'_>,
     now: i64,
     project: &Project,

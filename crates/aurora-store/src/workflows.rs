@@ -55,6 +55,7 @@ use crate::validation_policy::Trigger;
 use crate::workflow_checks;
 
 mod convert;
+pub mod initiative_switch;
 pub mod rule_view;
 pub(crate) mod switch;
 pub(crate) mod validation_switch;
