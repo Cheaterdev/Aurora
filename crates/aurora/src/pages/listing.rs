@@ -24,6 +24,7 @@ pub(super) const ICON_WARN: &str = "M12 3 2 20h20z M12 10v4 M12 17h.01";
 pub(super) const ICON_ZAP: &str = "M13 2 4 14h7l-1 8 9-12h-7z";
 pub(super) const ICON_HOOK: &str = "M18 16.98h-5.99c-1.1 0-1.95.94-2.48 1.9A4 4 0 0 1 2 17c.01-.7.2-1.4.57-2 M6 17l3.13-5.78c.53-.97.1-2.18-.5-3.1a4 4 0 1 1 6.89-4.06 M12 6l3.13 5.73C15.66 12.7 16.9 13 18 13a4 4 0 0 1 0 8";
 pub(super) const ICON_IDEA: &str = "M9 17c0-3-3-4-3-8a6 6 0 0 1 12 0c0 4-3 5-3 8z M10 21h4";
+pub(super) const ICON_TREE: &str = "M5 4v15h6 M5 9h6 M14 7h6v4h-6z M14 17h6v4h-6z";
 pub(super) const ICON_GRAPH: &str = "M6 3.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 1 0 0-5z M18 5.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 1 0 0-5z M9 15.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 1 0 0-5z M8.3 7.2l7.3.4 M7 8.4l1.4 7.2 M16.5 10l-5.6 6.4";
 pub(super) const ICON_AT: &str =
     "M12 8a4 4 0 1 0 0 8 4 4 0 1 0 0-8z M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8";

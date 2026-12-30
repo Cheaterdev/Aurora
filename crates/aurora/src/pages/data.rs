@@ -12,6 +12,7 @@ use aurora_store::events::{self, Event};
 use aurora_store::initiatives::{self, Initiative, InitiativeDetail, InitiativeView};
 use aurora_store::issues::{self, Issue, IssueDetail, IssueFilter};
 use aurora_store::links::{self, Blocker};
+use aurora_store::plans;
 use aurora_store::projects::{self, Column, IssueType, Label, Project};
 use aurora_store::prompt::{self, PromptTemplate, TemplateSource, VariableInfo};
 use aurora_store::run_list;
@@ -257,6 +258,9 @@ pub fn load_run(
 pub struct DashboardData {
     pub user: User,
     pub dashboard: Dashboard,
+    pub plans: plans::Overview,
+    /// Where a new idea can go.
+    pub projects: Vec<Project>,
     /// Read before the rest, so a stream started after it misses nothing.
     pub last_event: i64,
 }
@@ -268,6 +272,8 @@ pub fn load_dashboard(conn: &Connection, user_id: i64) -> Result<DashboardData, 
     Ok(DashboardData {
         user: auth::get_user(conn, user_id)?,
         dashboard: dashboard::dashboard(conn, now_millis(), None)?,
+        plans: plans::overview(conn, now_millis(), user_id)?,
+        projects: projects::list_projects(conn)?,
         last_event,
     })
 }

@@ -377,6 +377,21 @@
     return true;
   }
 
+  // The person's approval of an idea's tree: the card leaves the idea state.
+  function approvePlan(button) {
+    var card = panelCard;
+    var path = '/projects/' + encodeURIComponent(project) + '/issues/' + card.number + '/move';
+    button.disabled = true;
+    api('POST', path, { column_id: Number(button.dataset.column) }).then(function () {
+      toast('The plan is approved.', 'success');
+      refreshBoard(false);
+      if (panelCard === card) { return loadPanel(card); }
+    }).catch(function (error) {
+      button.disabled = false;
+      toast(error.message, 'error');
+    });
+  }
+
   function startPanel() {
     var panel = $('#card-panel');
     if (!panel || typeof panel.showModal !== 'function') { return; }
@@ -406,6 +421,12 @@
       var action = button && button.dataset.action;
       if (action === 'card-runs') {
         showRuns();
+      } else if (action === 'approve-plan') {
+        approvePlan(button);
+      } else if (action === 'pick-cycle') {
+        showPart(panel, 'task');
+        var cycle = $('#f-cycle', panel);
+        if (cycle) { cycle.focus(); }
       } else if (action === 'card-leave') {
         $('#card-panel-leave').close();
         var next = panelNext;
@@ -2371,6 +2392,14 @@
         return loadPanel(card).then(function () { showPart($('#card-panel'), 'chat-' + chat.id); });
       });
     },
+    'new-idea': function (form) {
+      var path = '/projects/' + encodeURIComponent(form.elements.project.value) + '/idea-cards';
+      var idea = { title: form.elements.title.value, description: form.elements.description.value };
+      return api('POST', path, idea).then(function () {
+        form.closest('dialog').close();
+        return refreshDashboard();
+      });
+    },
     'chat-say': function (form) {
       var area = form.elements.body;
       var body = area.value.trim();
@@ -3628,6 +3657,8 @@
       fresh.classList.add('refreshed');
       showDashboardRange(fresh);
       current.replaceWith(fresh);
+      var summary = $('#dash-summary');
+      if (summary) { summary.textContent = fresh.dataset.summary; }
       localizeTimes(fresh);
       tickElapsed();
     });
@@ -3711,6 +3742,20 @@
       pollRunList();
     }
     if (page !== 'dashboard') { return; }
+    // Opens the chat with the planner, which lives in the card's window.
+    document.addEventListener('click', function (event) {
+      var button = event.target.closest('[data-action="start-planning"]');
+      if (!button) { return; }
+      var data = button.dataset;
+      var path = '/projects/' + encodeURIComponent(data.project) + '/issues/' + data.number + '/chats';
+      button.disabled = true;
+      api('POST', path, { agent: Number(data.agent) }).then(function (chat) {
+        location.href = '/p/' + encodeURIComponent(data.project) + '#card-' + data.number + '/chat-' + chat.id;
+      }).catch(function (error) {
+        button.disabled = false;
+        toast(error.message, 'error');
+      });
+    });
     document.addEventListener('click', function (event) {
       var button = event.target.closest('[data-dash-range]');
       if (!button) { return; }
@@ -3758,10 +3803,36 @@
     form.requestSubmit();
   });
 
+  var planTimer = null;
+
+  // Redraws the tree and what it says about the card in the open window; the
+  // rest of the card, and whatever is being typed there, stays.
+  function refreshPlan() {
+    var card = panelCard;
+    if (!card || !$('#card-panel [data-plan="tree"]')) { return; }
+    fetchFragment(card.href).then(function (html) {
+      if (html === null || panelCard !== card) { return; }
+      var fresh = new DOMParser().parseFromString(html, 'text/html').querySelector('.window-box');
+      if (!fresh || fresh.dataset.issueNumber !== card.number) { return; }
+      ['[data-plan="tree"]', '[data-plan="summary"]', '[data-count-of="tree"]'].forEach(function (part) {
+        var old = $('#card-panel ' + part);
+        var next = $(part, fresh);
+        if (old && next) { old.replaceWith(document.importNode(next, true)); }
+      });
+    });
+  }
+
+  function schedulePlanRefresh() {
+    clearTimeout(planTimer);
+    planTimer = setTimeout(refreshPlan, 300);
+  }
+
   function onCardEvent(data) {
     // A panel still loading may get a page older than this event: look again.
     if (panelCard && panelCard.loading) { panelCard.missed = true; return; }
     var id = page === 'issue' ? body.dataset.issueId : panelCard.id;
+    // Any card may be one of the tree's.
+    if (panelCard && (data.entity_kind === 'run' || data.entity_kind === 'issue')) { schedulePlanRefresh(); }
     if (data.entity_kind === 'run' || (typeof data.kind === 'string' && data.kind.indexOf('chat.') === 0)) {
       refreshChats();
     }
@@ -3778,7 +3849,7 @@
     try { data = JSON.parse(event.data); } catch (err) { return; }
     if (typeof data.id === 'number') { lastEvent = Math.max(lastEvent, data.id); }
     if (page === 'dashboard') {
-      if (data.entity_kind === 'run') { scheduleDashboardRefresh(); }
+      if (data.entity_kind === 'run' || data.entity_kind === 'issue') { scheduleDashboardRefresh(); }
     } else if (page === 'runs') {
       if (data.entity_kind === 'run') { scheduleRunListRefresh(); }
     } else if (page === 'board') {

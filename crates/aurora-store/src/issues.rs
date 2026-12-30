@@ -784,7 +784,17 @@ fn create(
         }
         None => default_column(tx, &project)?,
     };
-    let routed = intake::route_new(tx, actor, project.id)?;
+    // An idea is not work yet, so the intake gate does not take it elsewhere.
+    let idea: bool = tx.query_row(
+        "SELECT state_type = ?2 FROM \"column\" WHERE id = ?1",
+        params![asked, StateType::Idea],
+        |row| row.get(0),
+    )?;
+    let routed = if idea {
+        None
+    } else {
+        intake::route_new(tx, actor, project.id)?
+    };
     let column_id = routed.unwrap_or(asked);
     crate::completion::guard_create(tx, actor, &project, column_id)?;
     let assignee_id = match new.assignee_id {

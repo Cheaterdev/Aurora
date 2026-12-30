@@ -3,11 +3,13 @@
 //! Bars are SVG with sizes in attributes, so the page needs no inline style.
 
 use aurora_store::dashboard::{Bucket, Dashboard, Outcome};
+use aurora_store::plans::Overview;
 use aurora_store::runs::{RunStatus, UsageTotals};
 use maud::{Markup, html};
 
 use super::data::DashboardData;
 use super::listing;
+use super::plans_view;
 use super::runs_view::{ICON_CHECK, ICON_X, short_count};
 use super::shell;
 use super::time::{utc_iso, utc_text, when_tag};
@@ -27,7 +29,7 @@ pub fn dashboard_page(data: &DashboardData) -> Markup {
             section.page.projects-page.dash-page {
                 (listing::head("Dashboard", Some(html! {
                     span.dash-pulse aria-hidden="true" {}
-                    "Live \u{b7} what the agents are doing right now"
+                    span #dash-summary { (summary_words(&data.plans)) }
                 }), html! {
                     a.btn data-variant="outline" href="/dashboards" {
                         (shell::icon(ICON_DASHBOARDS)) "Dashboards"
@@ -35,18 +37,27 @@ pub fn dashboard_page(data: &DashboardData) -> Markup {
                     a.btn data-variant="outline" href="/runs" {
                         (shell::icon(listing::ICON_PLAY)) "All runs"
                     }
+                    (plans_view::new_idea_button())
                 }))
-                (dashboard_fragment(&data.dashboard))
+                (dashboard_fragment(&data.dashboard, &data.plans))
+                (plans_view::new_idea_dialog(&data.projects))
             }
         },
     )
 }
 
+fn summary_words(plans: &Overview) -> String {
+    let words = plans_view::summary(plans)
+        .unwrap_or_else(|| "what the agents are doing right now".to_string());
+    format!("Live \u{b7} {words}")
+}
+
 /// Everything that changes: the page script replaces this element when a run
 /// changes. The `elapsed` spans carry their start time for the script's clock.
-pub fn dashboard_fragment(d: &Dashboard) -> Markup {
+pub fn dashboard_fragment(d: &Dashboard, plans: &Overview) -> Markup {
     html! {
-        div #dashboard.dashboard data-now=(d.now) {
+        div #dashboard.dashboard data-now=(d.now) data-summary=(summary_words(plans)) {
+            (plans_view::blocks(plans))
             (figures(d))
             div.card.dash-now {
                 (working(d))
@@ -193,7 +204,7 @@ pub(super) fn quiet(icon: &str, words: Markup) -> Markup {
     }
 }
 
-fn card_head(id: &str, title: &str, count: Option<i64>, tools: Markup) -> Markup {
+pub(super) fn card_head(id: &str, title: &str, count: Option<i64>, tools: Markup) -> Markup {
     html! {
         header {
             h2 #(id) {

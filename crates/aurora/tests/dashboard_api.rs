@@ -243,6 +243,84 @@ fn len(data: &Value, field: &str) -> usize {
 }
 
 #[tokio::test]
+async fn an_idea_goes_from_the_dashboard_to_an_approved_plan() {
+    let mut server = Server::start(2).await;
+    server.project("AA", &[]).await;
+    let empty = server.page("/dashboard").await.body;
+    for text in ["Nothing planned yet", "New idea", "id=\"new-idea\""] {
+        assert!(empty.contains(text), "missing {text:?}: {empty}");
+    }
+
+    let idea = server
+        .send_json(
+            "POST",
+            "/projects/AA/idea-cards",
+            json!({"title": "Saved baskets"}),
+        )
+        .await;
+    assert_eq!(idea["number"], 1);
+    let listed = server.page("/dashboard/live").await.body;
+    for text in [
+        "data-kind=\"idea\"",
+        "Saved baskets",
+        "Not planned yet.",
+        "data-action=\"start-planning\"",
+    ] {
+        assert!(listed.contains(text), "missing {text:?}: {listed}");
+    }
+    let card = server.page("/p/AA/1").await.body;
+    for text in [
+        "data-section=\"tree\"",
+        "No tasks yet",
+        "Start planning",
+        "Nothing under an idea can be started",
+    ] {
+        assert!(card.contains(text), "missing {text:?}: {card}");
+    }
+
+    server
+        .send_json(
+            "POST",
+            "/projects/AA/issues",
+            json!({"title": "Keep the basket", "parent": 1}),
+        )
+        .await;
+    let card = server.page("/p/AA/1").await.body;
+    for text in ["Keep the basket", "Proposed", "Approve the plan"] {
+        assert!(card.contains(text), "missing {text:?}: {card}");
+    }
+    let listed = server.page("/dashboard/live").await.body;
+    assert!(listed.contains("Review the plan"), "{listed}");
+
+    let (_, after) = card
+        .split_once("data-action=\"approve-plan\" data-column=\"")
+        .unwrap();
+    let column: i64 = after.split('"').next().unwrap().parse().unwrap();
+    server
+        .send_json(
+            "POST",
+            "/projects/AA/issues/1/move",
+            json!({"column_id": column}),
+        )
+        .await;
+    let listed = server.page("/dashboard/live").await.body;
+    for text in [
+        "Plans and builds",
+        "approved",
+        "1 task, none started",
+        "Add to a cycle",
+        "href=\"/p/AA#card-1/tree\"",
+    ] {
+        assert!(listed.contains(text), "missing {text:?}: {listed}");
+    }
+    assert!(!listed.contains("data-kind=\"idea\""), "{listed}");
+    let card = server.page("/p/AA/1").await.body;
+    assert!(!card.contains("Approve the plan"), "{card}");
+    assert!(card.contains("Not started"), "{card}");
+    server.shutdown().await;
+}
+
+#[tokio::test]
 async fn an_empty_database_answers_with_empty_sections_and_zero_buckets() {
     let mut server = Server::start(2).await;
     let data = server.dashboard().await;

@@ -47,6 +47,7 @@ mod mcp_allow;
 mod mcp_check;
 mod mcp_setup;
 mod notifications;
+mod plans_view;
 mod project_settings;
 mod project_settings_view;
 mod project_teams;
@@ -1146,7 +1147,7 @@ async fn issue_page(
 ) -> PageResult {
     let window = project_settings::scripted(&headers);
     let url = store.public_url();
-    let (mut issue, agents, chats) = store
+    let (mut issue, agents, chats, plan) = store
         .read(move |c| {
             let mut issue = data::load_issue(c, principal.user_id, &key, number)?;
             let people = issue.teams.people(issue.detail.issue.assignee_id).is_some();
@@ -1162,7 +1163,23 @@ async fn issue_page(
             // Who a run can be started with, from the window.
             let mut agents = Vec::new();
             let mut chats = None;
+            let mut plan = None;
             if window {
+                let idea = issue.columns.iter().any(|column| {
+                    column.id == issue.detail.issue.column_id
+                        && column.state_type == StateType::Idea
+                });
+                if idea || !issue.detail.children.is_empty() {
+                    plan = Some(plans_view::CardPlan {
+                        tasks: aurora_store::plans::tree(
+                            c,
+                            aurora_store::now_millis(),
+                            principal.user_id,
+                            &key,
+                            number,
+                        )?,
+                    });
+                }
                 agents = aurora_store::agents::list_agents(c, &principal)?;
                 agents.retain(|agent| agent.enabled && agent.projects.contains(&key));
                 // A chat only answers, so any team can be asked.
@@ -1170,10 +1187,7 @@ async fn issue_page(
                     chats = Some(chats_view::CardChats {
                         chats: aurora_store::card_chats::list(c, principal.user_id, &key, number)?,
                         teams: agents.clone(),
-                        planner: if issue.columns.iter().any(|column| {
-                            column.id == issue.detail.issue.column_id
-                                && column.state_type == StateType::Idea
-                        }) {
+                        planner: if idea {
                             aurora_store::card_chats::planning::planner(c, &key)?
                         } else {
                             None
@@ -1190,12 +1204,12 @@ async fn issue_page(
                     });
                 }
             }
-            Ok((issue, agents, chats))
+            Ok((issue, agents, chats, plan))
         })
         .await?;
     issue.link_answer = query.link;
     Ok(ok(if window {
-        view::issue_window(&issue, &agents, chats.as_ref())
+        view::issue_window(&issue, &agents, chats.as_ref(), plan.as_ref())
     } else {
         view::issue_page(&issue)
     }))
@@ -2294,6 +2308,7 @@ async fn dashboard_fragment(
     let data = load_dashboard(&store, principal).await?;
     Ok(no_store(ok(dashboard_view::dashboard_fragment(
         &data.dashboard,
+        &data.plans,
     ))))
 }
 

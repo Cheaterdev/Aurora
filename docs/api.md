@@ -357,6 +357,7 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 |---|---|---|---|
 | GET | `/projects/{key}/issues` | Any | issues.read |
 | POST | `/projects/{key}/issues` | Writer | issues.write |
+| POST | `/projects/{key}/idea-cards` | Person | - |
 | GET | `/projects/{key}/issues/{number}` | Any | issues.read |
 | PATCH | `/projects/{key}/issues/{number}` | Writer | issues.write |
 | POST | `/projects/{key}/issues/{number}/move` | Writer (an agent's move to a completed column is held to the completion policy) | issues.write |
@@ -1716,6 +1717,13 @@ checks: [{check, passed, requirement}], standalone_reason, open_question,
 status}`. A card that covers requirements of an [idea](#ideas) has `serves`:
 `{idea, idea_title, idea_stage, idea_version, requirement_id, kind, text}` per
 requirement, where `idea_version` is the version the card was planned from.
+
+### `POST /api/v1/projects/{key}/idea-cards`
+
+A person's new idea: `{"title", "description"}` (`description` optional). The
+card is made in the project's column of the `idea` kind; a project without one
+gets a column "Idea" first. The intake gate does not route an idea away. `201`
+with the issue detail, `403` for an agent.
 
 ### `PATCH /api/v1/projects/{key}/issues/{number}/readiness`
 

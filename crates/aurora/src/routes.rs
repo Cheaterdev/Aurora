@@ -19,6 +19,7 @@ use aurora_store::initiative_content;
 use aurora_store::initiatives::{self, InitiativePatch, InitiativeStatus, NewInitiative};
 use aurora_store::issues::{self, IssueFilter, IssuePatch, MoveTarget, NewIssue, ParentFilter};
 use aurora_store::links::{self, LinkKind};
+use aurora_store::plans;
 use aurora_store::projects::{self, NewColumn, StateType};
 use aurora_store::search::{self, Kind, SearchQuery};
 use aurora_store::{Rejection, Store, StoreError, now_millis};
@@ -668,6 +669,7 @@ fn api_tables() -> (Table, Table) {
             &["GET", "POST"],
             get(list_issues).post(create_issue),
         )
+        .route("/projects/{key}/idea-cards", &["POST"], post(add_idea))
         .route(
             "/projects/{key}/issues/{number}",
             &["GET", "PATCH"],
@@ -1955,6 +1957,32 @@ async fn create_issue(
             new.assignee_id = assignee;
         }
         issues::create_issue(tx, now_millis(), &actor, &key, new)
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IdeaBody {
+    title: String,
+    description: Option<String>,
+}
+
+async fn add_idea(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path(key): Path<String>,
+    ApiJson(body): ApiJson<IdeaBody>,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::CREATED, move |tx| {
+        plans::add_idea(
+            tx,
+            now_millis(),
+            &actor,
+            &key,
+            &body.title,
+            body.description,
+        )
     })
     .await
 }

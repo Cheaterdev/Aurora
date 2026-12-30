@@ -5,12 +5,12 @@
 
 use aurora_store::agents::Agent;
 use aurora_store::comments::Comment;
-use aurora_store::projects::StateType;
 use aurora_store::runs::{Run, RunStatus};
 use maud::{Markup, html};
 
 use super::super::chats_view::{self, CardChats};
 use super::super::data::{IssueData, RunPageData};
+use super::super::plans_view::{self, CardPlan};
 use super::super::project_settings_view::{ICON_BACK, head_text};
 use super::super::team_picker::Teams;
 use super::super::time::when_tag;
@@ -45,7 +45,12 @@ pub(super) fn frame() -> Markup {
 }
 
 /// What the script puts in the frame.
-pub fn issue_window(data: &IssueData, agents: &[Agent], chats: Option<&CardChats>) -> Markup {
+pub fn issue_window(
+    data: &IssueData,
+    agents: &[Agent],
+    chats: Option<&CardChats>,
+    plan: Option<&CardPlan>,
+) -> Markup {
     let issue = &data.detail.issue;
     let links = &data.detail.links;
     let base = format!("/p/{}/{}", data.project.key, issue.number);
@@ -78,10 +83,13 @@ pub fn issue_window(data: &IssueData, agents: &[Agent], chats: Option<&CardChats
             nav.window-nav aria-label="Sections" {
                 (window::about(mark, &issue.identifier, html! { (data.project.name) }))
                 (window::group("Card", &[
-                    Entry::new(TASK, "Details", listing::ICON_DOC),
-                    Entry::new("comments", "Comments", ICON_COMMENTS).counting(comment_count(&data.comments)),
-                    Entry::new("activity", "Activity", listing::ICON_LOG),
-                ], TASK))
+                    Some(Entry::new(TASK, "Details", listing::ICON_DOC)),
+                    plan.map(|plan| {
+                        Entry::new("tree", "Tasks", listing::ICON_TREE).counting(plan.tasks.len())
+                    }),
+                    Some(Entry::new("comments", "Comments", ICON_COMMENTS).counting(comment_count(&data.comments))),
+                    Some(Entry::new("activity", "Activity", listing::ICON_LOG)),
+                ].into_iter().flatten().collect::<Vec<_>>(), TASK))
                 (window::group("Work", &[
                     Entry::new("changes", "Changes", listing::ICON_BRANCH).counting(data.revisions),
                     Entry::new("artifacts", "Artifacts", ICON_ARCHIVE).counting(artifacts),
@@ -108,7 +116,10 @@ pub fn issue_window(data: &IssueData, agents: &[Agent], chats: Option<&CardChats
             }
             div.window-main {
                 div.window-body tabindex="-1" {
-                    (part(TASK, "Details", &issue.identifier, task(data, chats)))
+                    (part(TASK, "Details", &issue.identifier, task(data, chats, plan)))
+                    @if let Some(plan) = plan {
+                        (part("tree", "Tasks", &issue.identifier, plans_view::tree_part(data, plan, chats)))
+                    }
                     (part("comments", "Comments", &issue.identifier, html! {
                         (head_text("Comments", html! {}, html! {}))
                         (comments_list(&data.comments, &data.user, &data.teams))
@@ -155,12 +166,8 @@ fn part(name: &str, title: &str, list: &str, inner: Markup) -> Markup {
     }
 }
 
-fn task(data: &IssueData, chats: Option<&CardChats>) -> Markup {
+fn task(data: &IssueData, chats: Option<&CardChats>, plan: Option<&CardPlan>) -> Markup {
     let issue = &data.detail.issue;
-    let idea = data
-        .columns
-        .iter()
-        .any(|c| c.id == issue.column_id && c.state_type == StateType::Idea);
     html! {
         div.window-head {
             div {
@@ -176,15 +183,13 @@ fn task(data: &IssueData, chats: Option<&CardChats>) -> Markup {
                     }
                 }
             }
-            @if idea && !issue.archived {
-                @if let Some(chats) = chats { (chats_view::plan_button(chats)) }
-            }
             button.btn data-variant="ghost" data-size="icon-sm" type="button" data-action="edit-card"
                 aria-controls="card-edit" title="Edit" {
                 (shell::icon(ICON_PENCIL))
                 span.sr-only { "Edit title and description" }
             }
         }
+        @if let Some(plan) = plan { (plans_view::card_summary(data, plan, chats)) }
         p.field-msg #page-msg role="alert" {}
         div.card-split {
             div.card-main {

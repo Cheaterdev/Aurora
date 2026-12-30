@@ -2021,6 +2021,15 @@ fn samples(w: &World) -> Vec<Sample> {
         sample("POST", "/keys", "/keys", 201)
             .body(json!({"name": "new key"}), json!({"name": "other new key"}))
             .secret(),
+        // Not in TRK: the idea column it makes would change what the column
+        // samples see.
+        sample(
+            "POST",
+            "/projects/{key}/idea-cards",
+            "/projects/RMT/idea-cards",
+            201,
+        )
+        .body(json!({"title": "An idea"}), json!({"title": "Another idea"})),
         sample(
             "DELETE",
             "/keys/{id}",
