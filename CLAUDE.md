@@ -59,7 +59,7 @@ Crash behavior is tested by killing the process, not assumed.
 - Select columns by their state type, never by name.
 - Platform differences (Windows, Linux, macOS) live in separate modules chosen at build time, not in scattered conditionals. The server and runner must work on Windows without WSL.
 - Comment sparingly. Write a comment when a reader would otherwise think the code is wrong: a workaround, an ordering requirement, a deliberate deviation. Do not narrate what the line below already says.
-- Use the editor's file-edit tool for changes, not scripts that rewrite files.
+- Use the editor's file-edit tool for changes, not scripts that rewrite files. The exception: when many repeated lines or whole blocks or files have to be changed or deleted, a command or script may do it. Check the diff afterwards and build and test the result.
 
 ## Temporary debug logging
 
