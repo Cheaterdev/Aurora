@@ -204,8 +204,6 @@ async fn a_definition_is_checked_and_saved_from_its_text_and_its_fields() {
             "href=\"/p/WEB/workflow-import?template=starter\"",
             "<strong>Starter</strong>",
             "title=\"Builder, Validator, Tester\">+3</span>",
-            "href=\"/p/WEB/workflow-import?template=batch-check\"",
-            "<strong>Batch check</strong>",
             "href=\"/p/WEB/workflow-new\"",
             "href=\"/p/WEB/workflow-import?file=1\"",
         ] {
@@ -221,11 +219,6 @@ async fn a_definition_is_checked_and_saved_from_its_text_and_its_fields() {
     ] {
         assert!(import.body.contains(part), "{part}: {}", import.body);
     }
-    let batch = server
-        .page("/p/WEB/workflow-import?template=batch-check")
-        .await;
-    assert!(batch.body.contains("1 role needs an agent"));
-    assert!(!batch.body.contains("name=\"role.Builder\""));
     let unknown = server.page("/p/WEB/workflow-import?template=nothing").await;
     assert_eq!(unknown.status, 404, "{}", unknown.body);
 

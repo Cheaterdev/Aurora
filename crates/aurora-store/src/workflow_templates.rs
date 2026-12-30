@@ -32,10 +32,6 @@ pub const STARTER_NAME: &str = "starter";
 /// A change to this file needs a higher `version` in it, or projects that
 /// imported it are not offered the update.
 const STARTER: &str = include_str!("../templates/starter.json");
-/// Given instead of a file, means the template that tests a finished
-/// initiative. Same rule for its `version`.
-pub const BATCH_CHECK_NAME: &str = "batch-check";
-const BATCH_CHECK: &str = include_str!("../templates/batch-check.json");
 /// The name of the template that needs no agent. Same rule for its `version`.
 pub const CARD_WEBHOOK_NAME: &str = "card-webhook";
 const CARD_WEBHOOK: &str = include_str!("../templates/card-webhook.json");
@@ -49,7 +45,6 @@ const OWN_PROJECT: &str = "$own";
 pub fn shipped(name: &str) -> Option<&'static str> {
     match name {
         STARTER_NAME => Some(STARTER),
-        BATCH_CHECK_NAME => Some(BATCH_CHECK),
         CARD_WEBHOOK_NAME => Some(CARD_WEBHOOK),
         _ => None,
     }
@@ -70,14 +65,7 @@ pub fn shipped_list() -> Vec<Shipped> {
             STARTER_NAME,
             "Triages, plans, builds and tests a card, and reviews a request to remove one.",
         ),
-        (
-            BATCH_CHECK_NAME,
-            "Runs the project's full checks when an initiative is completed and files a card per failure.",
-        ),
-        (
-            CARD_WEBHOOK_NAME,
-            "Sends a webhook whenever a card moves.",
-        ),
+        (CARD_WEBHOOK_NAME, "Sends a webhook whenever a card moves."),
     ]
     .into_iter()
     .filter_map(|(name, summary)| {
@@ -142,7 +130,7 @@ pub struct CreateBinding {
 #[serde(deny_unknown_fields)]
 pub struct Import {
     /// The file, or the name of a shipped template ([`STARTER_NAME`],
-    /// [`BATCH_CHECK_NAME`]).
+    /// [`CARD_WEBHOOK_NAME`]).
     pub template: Value,
     /// By role, ignoring case.
     #[serde(default)]

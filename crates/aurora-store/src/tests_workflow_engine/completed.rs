@@ -709,15 +709,15 @@ async fn a_link_that_needs_confirmation_asks_before_making_the_card() {
     );
 }
 
-/// Imports the shipped template for testing a finished initiative, with the
-/// agent `bot` as its tester, turned on.
+/// Imports a template for testing a finished initiative, with the agent `bot`
+/// as its tester, turned on.
 async fn with_batch_check() -> (tempfile::TempDir, Store) {
     let (dir, store) = world(0).await;
     store
         .write(|tx| {
             let request = crate::workflow_templates::Import {
                 webhooks: Default::default(),
-                template: json!(crate::workflow_templates::BATCH_CHECK_NAME),
+                template: serde_json::from_str(include_str!("batch-check.json"))?,
                 roles: [(
                     "Tester".to_string(),
                     crate::workflow_templates::Binding::Agent("bot".into()),
