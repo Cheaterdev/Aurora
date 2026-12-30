@@ -91,6 +91,7 @@ mod validation_api;
 mod validation_pages;
 mod webhooks_api;
 mod webhooks_pages;
+mod whole_check_api;
 mod worker_keys;
 mod worker_pairing;
 mod worker_runs_api;

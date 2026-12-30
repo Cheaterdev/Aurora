@@ -1071,6 +1071,7 @@ pub fn create_chat_run(
 enum Kind {
     Work,
     PlanCheck,
+    WholeCheck,
     Question,
     Chat(i64),
 }
@@ -1085,6 +1086,18 @@ pub fn create_plan_check_run(
     pick: &contexts::Pick,
 ) -> Result<Created, StoreError> {
     create(tx, now, actor, new, pick, Kind::PlanCheck)
+}
+
+/// [`create_run_choosing`] for the check of a finished top card (see
+/// [`crate::parents`]), the one run that works on a card with subtasks.
+pub fn create_whole_check_run(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: Option<i64>,
+    new: NewRun,
+    pick: &contexts::Pick,
+) -> Result<Created, StoreError> {
+    create(tx, now, actor, new, pick, Kind::WholeCheck)
 }
 
 fn create(
@@ -1152,6 +1165,7 @@ fn create(
     };
     // A mention or a review request asks the agent itself, and is answered.
     if !plan_check
+        && kind != Kind::WholeCheck
         && new.reason != RunReason::Mentioned
         && let Some(why) = crate::teams::kept_for_people(tx, issue_id, agent.id)?
     {
@@ -1160,6 +1174,12 @@ fn create(
     // A question's run only reads and answers: that is talking about the card.
     if question_id.is_none()
         && let Some(why) = crate::idea_state::refusal(tx, issue_id)?
+    {
+        return Err(conflict(why));
+    }
+    if kind == Kind::Work
+        && new.reason != RunReason::Mentioned
+        && let Some(why) = crate::parents::refusal(tx, issue_id)?
     {
         return Err(conflict(why));
     }
@@ -1777,8 +1797,14 @@ pub(crate) fn queued_problem(tx: &Transaction<'_>, id: i64) -> Result<Option<Str
         [id],
         |row| row.get(0),
     )?;
-    if does_the_card && let Some(why) = crate::teams::kept_for_people(tx, issue_id, agent_id)? {
-        return Ok(Some(why));
+    // The card may have been split while the run waited.
+    if does_the_card && !crate::parents::is_checking(tx, issue_id)? {
+        if let Some(why) = crate::teams::kept_for_people(tx, issue_id, agent_id)? {
+            return Ok(Some(why));
+        }
+        if let Some(why) = crate::parents::refusal(tx, issue_id)? {
+            return Ok(Some(why));
+        }
     }
     if !crate::questions::is_question(tx, id)?
         && let Some(why) = crate::idea_state::refusal(tx, issue_id)?
@@ -3487,8 +3513,12 @@ pub(crate) fn explain_interruption(
         body.push_str(&format!(" Working copy: kept on branch {branch}."));
     }
     // A plan check did not take the card: it stays where its work is waiting.
+    // Neither did the check of a whole card, whose column follows its subtasks.
     let check: bool = tx.query_row(
-        "SELECT workflow_link IS ?2 FROM run WHERE id = ?1",
+        "SELECT workflow_link IS ?2
+             OR EXISTS (SELECT 1 FROM whole_check w
+                        WHERE w.issue_id = run.issue_id AND w.state = 'running')
+         FROM run WHERE id = ?1",
         params![run_id, crate::workflow_check::CHECK_LINK],
         |row| row.get(0),
     )?;

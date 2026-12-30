@@ -233,6 +233,7 @@ fn plan_card(plan: &Plan) -> Markup {
                         (plan.project) "-" (plan.number) " \u{b7} "
                         @if finished {
                             "done " (when_tag(plan.moved.unwrap_or(plan.created)))
+                            @if plan.check == Some(TaskState::Done) { " \u{b7} checked as a whole" }
                         } @else {
                             (plan.cycle.as_deref().unwrap_or(&plan.column))
                             @if all_done { " \u{b7} all tasks done" }
@@ -326,6 +327,8 @@ pub(super) fn new_idea_dialog(projects: &[Project]) -> Markup {
 /// A card that has a tree, or is an idea that may get one.
 pub struct CardPlan {
     pub tasks: Vec<Task>,
+    /// See [`aurora_store::plans::check`].
+    pub check: Option<TaskState>,
 }
 
 fn state_of(data: &IssueData) -> Option<StateType> {
@@ -432,8 +435,21 @@ fn state_word(state: TaskState, idea: bool) -> &'static str {
     }
 }
 
-/// The rows of one level, each with what is under it.
-fn branch(project: &str, tasks: &[Task], idea: bool) -> Markup {
+/// The last row of a top card's tree.
+fn check_row(project: &str, number: i64, state: TaskState, idea: bool) -> Markup {
+    html! {
+        li {
+            div.tree-row {
+                a href={ "/p/" (project) "/" (number) } { "Check the whole feature" }
+                span.meta { "runs after the last task" }
+                span.chip data-s=(state_word(state, idea)) { (state_word(state, idea)) }
+            }
+        }
+    }
+}
+
+/// The rows of one level, each with what is under it, and `last` after them.
+fn branch(project: &str, tasks: &[Task], idea: bool, last: Markup) -> Markup {
     let level = tasks.first().map_or(0, |task| task.depth);
     let starts: Vec<usize> = (0..tasks.len())
         .filter(|&at| tasks[at].depth == level)
@@ -461,9 +477,10 @@ fn branch(project: &str, tasks: &[Task], idea: bool) -> Markup {
                             (state_word(task.state, idea))
                         }
                     }
-                    @if !under.is_empty() { (branch(project, under, idea)) }
+                    @if !under.is_empty() { (branch(project, under, idea, html! {})) }
                 }
             }
+            (last)
         }
     }
 }
@@ -485,7 +502,14 @@ pub(super) fn tree_part(data: &IssueData, plan: &CardPlan, chats: Option<&CardCh
                     " The planner makes them in the planning chat, when the open questions are settled."
                 }))
             } @else {
-                div.tree { (branch(&data.project.key, &plan.tasks, idea)) }
+                @let number = data.detail.issue.number;
+                div.tree {
+                    (branch(&data.project.key, &plan.tasks, idea, html! {
+                        @if let Some(state) = plan.check {
+                            (check_row(&data.project.key, number, state, idea))
+                        }
+                    }))
+                }
             }
         }
     }
@@ -527,7 +551,7 @@ mod tests {
             task(3, 2, TaskState::Done),
             task(4, 1, TaskState::NotStarted),
         ];
-        let html = branch("AA", &tasks, false).into_string();
+        let html = branch("AA", &tasks, false, html! {}).into_string();
         assert_eq!(html.matches("<ul>").count(), 2, "{html}");
         let at = |text: &str| html.find(text).unwrap_or_else(|| panic!("{text}: {html}"));
         assert!(at("AA-3") < at("</ul>"), "{html}");

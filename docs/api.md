@@ -1725,6 +1725,23 @@ card is made in the project's column of the `idea` kind; a project without one
 gets a column "Idea" first. The intake gate does not route an idea away. `201`
 with the issue detail, `403` for an agent.
 
+### A card with subtasks
+
+A card with subtasks (not archived or canceled) is not built itself: a run that
+would work on it is refused with `409`, mentions and chats excepted. Its column
+follows its subtasks: a started column once one is started or completed, and
+back to an unstarted one when none is and no run is at work on it. A card with
+a card above it is completed with its last subtask. A card in the idea state or
+canceled keeps its column.
+
+A card with no card above it is not completed by its last subtask. Aurora starts
+a run that checks the whole result, by the project's planner, or else the agent
+whose run last succeeded under the card. The card is completed when that run
+passes. When it fails or nobody can run it, the card stays open and people are
+told; a change to the subtasks lets it be checked again, and a person may
+complete the card without the check. An agent cannot move a card with subtasks
+into a completed column (`403`).
+
 ### `PATCH /api/v1/projects/{key}/issues/{number}/readiness`
 
 Body, any of: `links_reviewed` (`true`: the card's links as they are now were

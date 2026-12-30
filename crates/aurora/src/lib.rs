@@ -57,6 +57,7 @@ pub mod transcript;
 mod validation;
 mod validation_policy;
 pub mod webhooks;
+mod whole_check;
 mod why_blocked;
 mod worker_builds;
 mod worker_output;

@@ -71,6 +71,7 @@ pub mod move_rules;
 pub mod notes;
 pub mod notifications;
 pub mod outcome;
+pub mod parents;
 pub mod plans;
 #[cfg_attr(windows, path = "platform/windows.rs")]
 #[cfg_attr(not(windows), path = "platform/other.rs")]
@@ -1351,6 +1352,8 @@ mod tests_move_gates;
 mod tests_move_rules;
 #[cfg(test)]
 mod tests_notes;
+#[cfg(test)]
+mod tests_parents;
 #[cfg(test)]
 mod tests_plans;
 #[cfg(test)]

@@ -326,7 +326,7 @@ async fn a_card_at_work_or_in_a_cycle_does_not_become_an_idea() {
     move_to(&store, None, GRANDCHILD, StateType::Unstarted)
         .await
         .unwrap();
-    let run = start(&store, agent, CHILD, RunReason::Manual)
+    let run = start(&store, agent, GRANDCHILD, RunReason::Manual)
         .await
         .unwrap();
     store

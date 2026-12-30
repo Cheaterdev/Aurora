@@ -163,9 +163,11 @@ async fn an_approved_idea_is_listed_as_a_plan_with_its_tree() {
     let listed = overview(&store).await;
     assert!(listed.ideas.is_empty());
     let plan = &listed.plans[0];
-    assert_eq!((plan.number, plan.state_type), (top, StateType::Backlog));
-    assert_eq!(plan.count(TaskState::Done), 1);
-    assert_eq!(plan.count(TaskState::NotStarted), 2);
+    // The only task under the first part finished it, and so the plan started.
+    assert_eq!((plan.number, plan.state_type), (top, StateType::Started));
+    assert_eq!(plan.count(TaskState::Done), 2);
+    assert_eq!(plan.count(TaskState::NotStarted), 1);
+    assert_eq!(plan.check, Some(TaskState::NotStarted));
     assert_eq!(plan.cycle, None);
     assert_eq!(plan.cost.runs, 0);
 }

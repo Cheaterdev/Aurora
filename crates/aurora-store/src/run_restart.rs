@@ -204,7 +204,15 @@ pub(crate) fn queue(
         (None, Some(id)) => Pick::Id(id),
         _ => Pick::Auto,
     };
-    let created = match runs::create_run_choosing(tx, now, None, new, &pick) {
+    let issue: i64 = tx.query_row("SELECT issue_id FROM run WHERE id = ?1", [run_id], |row| {
+        row.get(0)
+    })?;
+    let create = if crate::parents::is_checking(tx, issue)? {
+        runs::create_whole_check_run
+    } else {
+        runs::create_run_choosing
+    };
+    let created = match create(tx, now, None, new, &pick) {
         Ok(created) => created,
         Err(StoreError::Rejected(_)) => return Ok(None),
         Err(err) => return Err(err),

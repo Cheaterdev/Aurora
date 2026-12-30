@@ -420,6 +420,8 @@ fn budget_text(stop: &BudgetStop) -> String {
 enum Answering {
     Question,
     Chat(i64),
+    /// Not an answer: the check of a finished top card.
+    Whole,
 }
 
 /// What a question's run answered: the text of the session's result line, or
@@ -666,6 +668,15 @@ impl Runner {
         self.create_marked(tx, now, request, None, None)
     }
 
+    pub(crate) fn check_in_tx(
+        &self,
+        tx: &Transaction<'_>,
+        now: i64,
+        request: &StartRequest,
+    ) -> Result<Created, StoreError> {
+        self.create_marked(tx, now, request, None, Some(Answering::Whole))
+    }
+
     /// Keeps the person's message in their chat and creates the run that
     /// answers it, in the transaction `tx`.
     pub fn chat_in_tx(
@@ -733,6 +744,7 @@ impl Runner {
                 Some(Answering::Chat(chat)) => {
                     runs::create_chat_run(tx, now, actor, new, &pick, chat)?
                 }
+                Some(Answering::Whole) => runs::create_whole_check_run(tx, now, actor, new, &pick)?,
                 None => runs::create_run_choosing(tx, now, actor, new, &pick)?,
             }
         };

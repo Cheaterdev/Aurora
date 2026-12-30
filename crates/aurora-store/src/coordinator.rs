@@ -415,6 +415,9 @@ fn area_team(conn: &Connection, area: i64) -> Result<Option<i64>, StoreError> {
 
 fn judge(conn: &Connection, pass: &Pass<'_>, card: &Card) -> Result<Judged, StoreError> {
     let wait = |why: String| Ok(Judged::Wait(why));
+    if crate::parents::has_subtasks(conn, card.id)? {
+        return wait("it has subtasks: they are built, not the card itself".into());
+    }
     let (any_run, active): (bool, bool) = conn.query_row(
         "SELECT COUNT(*) > 0,
                 COALESCE(SUM(status IN ('queued', 'starting', 'running')), 0) > 0

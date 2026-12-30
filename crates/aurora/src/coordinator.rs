@@ -71,6 +71,7 @@ pub async fn spawn(store: Store, runner: Runner) -> Result<JoinHandle<()>, Store
         .await?;
     let data_dir = crate::transcript::data_dir(&store);
     let model = crate::coordinator_model::work(store.clone(), runner.clone(), data_dir);
+    let checks = crate::whole_check::run(store.clone(), runner.clone());
     let rules = async move {
         let mut failing = false;
         // The day of the last pass over every project; none yet at start-up.
@@ -119,7 +120,7 @@ pub async fn spawn(store: Store, runner: Runner) -> Result<JoinHandle<()>, Store
     };
     // One task, so that what aborts the coordinator ends its model call too.
     Ok(tokio::spawn(async move {
-        tokio::join!(rules, model);
+        tokio::join!(rules, model, checks);
     }))
 }
 

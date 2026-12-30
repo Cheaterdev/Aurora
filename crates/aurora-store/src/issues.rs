@@ -939,6 +939,7 @@ fn create(
         triage::entered(tx, now, id)?;
     }
     intake::record(tx, now, actor, project.id, id, column_id, &gate)?;
+    crate::parents::follow(tx, now, Some(actor.user_id), parent_id)?;
     detail(tx, &project, number)
 }
 
@@ -1188,6 +1189,10 @@ pub fn update_issue(
     if rewritten {
         intake::person_edited(tx, now, actor, project.id, current.id, current.column_id)?;
     }
+    if next.parent_id != current.parent_id {
+        crate::parents::follow(tx, now, Some(actor.user_id), current.parent_id)?;
+        crate::parents::follow(tx, now, Some(actor.user_id), next.parent_id)?;
+    }
     if let Some(Again::Return(wanted)) = again {
         let target = MoveTarget {
             column_id: wanted,
@@ -1343,6 +1348,9 @@ pub(crate) fn move_unreviewed(
     let current = find(tx, &project, number)?;
     check_column(tx, &project, target.column_id)?;
     crate::idea_state::check_move(tx, actor, current.id, current.column_id, target.column_id)?;
+    if current.column_id != target.column_id {
+        crate::parents::check_move(tx, actor, current.id, target.column_id)?;
+    }
     let policy_note = crate::completion::guard_move(
         tx,
         now,
@@ -1452,7 +1460,30 @@ pub(crate) fn move_unreviewed(
         target.column_id,
         &gate,
     )?;
+    if current.column_id != target.column_id {
+        crate::parents::follow(tx, now, Some(actor.user_id), current.parent_id)?;
+    }
     detail(tx, &project, number)
+}
+
+/// Puts card `id` last in `column_id` with no gate asked and no event, and
+/// returns its position before and after.
+pub(crate) fn place_at_end(
+    tx: &Transaction<'_>,
+    now: i64,
+    id: i64,
+    column_id: i64,
+) -> Result<(f64, f64), StoreError> {
+    let from = tx.query_row("SELECT position FROM issue WHERE id = ?1", [id], |row| {
+        row.get(0)
+    })?;
+    let mut others = column_order(tx, column_id, Some(id))?;
+    let (to, _) = position_for(tx, &mut others, Place::End)?;
+    tx.execute(
+        "UPDATE issue SET column_id = ?1, position = ?2, updated = ?3 WHERE id = ?4",
+        params![column_id, to, now, id],
+    )?;
+    Ok((from, to))
 }
 
 pub(crate) fn set_archived(
@@ -1487,6 +1518,12 @@ pub(crate) fn set_archived(
         kind,
         &json!({ "number": number, "title": current.title }),
     )?;
+    let above: Option<i64> = tx.query_row(
+        "SELECT parent_id FROM issue WHERE id = ?1",
+        [current.id],
+        |row| row.get(0),
+    )?;
+    crate::parents::follow(tx, now, Some(actor.user_id), above)?;
     detail(tx, &project, number)
 }
 

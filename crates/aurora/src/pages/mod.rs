@@ -1178,6 +1178,7 @@ async fn issue_page(
                             &key,
                             number,
                         )?,
+                        check: aurora_store::plans::check(c, &key, number)?,
                     });
                 }
                 agents = aurora_store::agents::list_agents(c, &principal)?;

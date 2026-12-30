@@ -95,6 +95,9 @@ pub(crate) fn stopped(
                                WHERE x.issue_id = i.id AND x.question_id IS NULL)
          LEFT JOIN coordinator_follow f ON f.cycle_id = m.cycle_id AND f.issue_id = i.id
          WHERE m.cycle_id = ?1 AND i.archived = 0 AND c.state_type IN ('unstarted', 'started')
+           AND NOT EXISTS (SELECT 1 FROM issue s JOIN \"column\" sc ON sc.id = s.column_id
+                           WHERE s.parent_id = i.id AND s.archived = 0
+                             AND sc.state_type <> 'canceled')
          ORDER BY i.position, i.number",
     )?;
     let rows = stmt

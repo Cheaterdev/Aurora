@@ -555,7 +555,8 @@ async fn queue_run(b: &Board, number: i64) -> i64 {
                 agent_id: agent.id,
                 project: "AA".into(),
                 number,
-                reason: RunReason::Manual,
+                // A mention: the one run that also starts on a card with subtasks.
+                reason: RunReason::Mentioned,
                 trigger_event_id: None,
                 message: Some("hello".into()),
                 template_source: Some("inline".into()),

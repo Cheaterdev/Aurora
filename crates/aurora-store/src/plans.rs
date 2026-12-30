@@ -61,6 +61,8 @@ pub struct Plan {
     pub cycle: Option<String>,
     /// Depth first, by number.
     pub tasks: Vec<Task>,
+    /// See [`check`].
+    pub check: Option<TaskState>,
     /// Over the card and everything under it.
     pub cost: UsageTotals,
 }
@@ -226,6 +228,33 @@ pub fn tree(
     tasks_of(conn, project, top, &waiting(conn, now, viewer)?)
 }
 
+/// How the check of the whole stands on a card with no card above it: done
+/// only when an agent's check passed. `None` for a card below another, and for
+/// one a person completed without the check.
+pub fn check(
+    conn: &Connection,
+    project: &str,
+    number: i64,
+) -> Result<Option<TaskState>, StoreError> {
+    let found: Option<(Option<String>, StateType)> = conn
+        .query_row(
+            "SELECT w.state, c.state_type FROM issue i JOIN project p ON p.id = i.project_id
+             JOIN \"column\" c ON c.id = i.column_id
+             LEFT JOIN whole_check w ON w.issue_id = i.id
+             WHERE p.key = ?1 AND i.number = ?2 AND i.parent_id IS NULL",
+            params![project, number],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    Ok(found.and_then(|(check, state)| match check.as_deref() {
+        Some("passed") => Some(TaskState::Done),
+        _ if state == StateType::Completed => None,
+        Some("running") => Some(TaskState::Running),
+        Some("failed") => Some(TaskState::Waits),
+        _ => Some(TaskState::NotStarted),
+    }))
+}
+
 fn cost(conn: &Connection, top: i64) -> Result<UsageTotals, StoreError> {
     Ok(conn.query_row(
         &format!(
@@ -297,6 +326,7 @@ pub fn overview(conn: &Connection, now: i64, viewer: i64) -> Result<Overview, St
                     moved: row.get(9)?,
                     cycle: None,
                     tasks: Vec::new(),
+                    check: None,
                     cost: UsageTotals::default(),
                 },
             ))
@@ -318,6 +348,7 @@ pub fn overview(conn: &Connection, now: i64, viewer: i64) -> Result<Overview, St
             continue;
         }
         card.tasks = tasks_of(conn, &card.project, id, &waiting)?;
+        card.check = check(conn, &card.project, card.number)?;
         card.cycle = cycle_of(conn, id)?;
         card.cost = cost(conn, id)?;
         if !idea {
