@@ -1,6 +1,8 @@
 //! The plain rules a cycle meets before it opens. Every card says what to do
-//! and has a team, no cards block each other in a circle, and every card linked
-//! to one of the cycle is in the cycle or already done.
+//! and has a team (a card with subtasks needs none), no cards wait for each
+//! other in a circle, and every card linked to one of the cycle is in the cycle
+//! or already done. The check follows the tree: subtasks and what a card above
+//! waits for count, the card above itself does not.
 //!
 //! [`check`] changes nothing and reports all problems at once, with the cards
 //! that would have to join. [`crate::cycles::set_cycle_state`] refuses to open a
@@ -25,7 +27,11 @@ use crate::projects::{StateType, conflict, get_project, not_found};
 // card and `c` its column.
 
 /// The one place that says what "has a team" means.
-const NO_TEAM: &str = "(i.assignee_id IS NULL AND i.context_id IS NULL)";
+/// A card with subtasks is not built, so it needs none.
+const NO_TEAM: &str = "(i.assignee_id IS NULL AND i.context_id IS NULL
+      AND NOT EXISTS (SELECT 1 FROM issue st JOIN \"column\" stc ON stc.id = st.column_id
+                      WHERE st.parent_id = i.id AND st.archived = 0
+                            AND stc.state_type <> 'canceled'))";
 const NO_TEAM_FIX: &str = "give it an assignee or a project context";
 
 const NO_DESCRIPTION: &str = "(trim(i.description, ' ' || char(9, 10, 11, 12, 13)) = '')";
@@ -41,11 +47,12 @@ const NEIGHBOURS: &str = "(SELECT to_issue_id AS card, from_issue_id AS other, '
       UNION ALL SELECT parent_id, id, 'child' FROM issue WHERE parent_id IS NOT NULL)";
 
 /// Whether the neighbour `n` (its card `o`, column `oc`) breaks a rule for a
-/// card of the cycle `cycle`.
+/// card of the cycle `cycle`. The card above need not be in it: a branch can be
+/// in a cycle alone.
 fn bad_neighbour(cycle: &str) -> String {
     format!(
         "(o.archived <> 0 OR oc.state_type = 'canceled'
-          OR (n.rel <> 'blocked' AND oc.state_type <> 'completed'
+          OR (n.rel NOT IN ('blocked', 'parent') AND oc.state_type <> 'completed'
               AND NOT EXISTS (SELECT 1 FROM cycle_card s
                               WHERE s.cycle_id = {cycle} AND s.issue_id = o.id)))"
     )
@@ -213,6 +220,7 @@ fn words(relation: &str) -> &'static str {
         "blocker" => "its blocker",
         "blocked" => "blocked by it",
         "parent" => "its parent",
+        "above" => "what a card above it waits for",
         "child" => "its subtask",
         _ => "related to it",
     }
@@ -224,12 +232,15 @@ fn bad_neighbours(
     card_id: i64,
 ) -> Result<Vec<Neighbour>, StoreError> {
     let bad = bad_neighbour("?2");
+    let above = links::blockers_above!("?1");
     let mut stmt = conn.prepare(&format!(
         "SELECT o.id, o.number, o.title, oc.name, oc.state_type, o.archived <> 0, n.rel
-         FROM {NEIGHBOURS} n
+         FROM (SELECT other, rel FROM {NEIGHBOURS} WHERE card = ?1
+               UNION SELECT from_issue_id, 'above' FROM issue_link
+                     WHERE from_issue_id IN ({above})) n
          JOIN issue o ON o.id = n.other
          JOIN \"column\" oc ON oc.id = o.column_id
-         WHERE n.card = ?1 AND {bad}
+         WHERE {bad}
          ORDER BY o.number, n.rel"
     ))?;
     let rows = stmt
@@ -275,13 +286,13 @@ fn held_by(conn: &Connection, issue_id: i64) -> Result<Option<HeldBy>, StoreErro
 /// The numbers of the cards on a block circle through `start`, itself included;
 /// empty when there is none.
 fn circle(conn: &Connection, start: i64) -> Result<Vec<(i64, i64)>, StoreError> {
-    let reached = links::blocks_all(conn, start)?;
+    let reached = links::waiting_on(conn, start)?;
     if !reached.contains(&start) {
         return Ok(Vec::new());
     }
     let mut members = Vec::new();
     for id in reached {
-        if id == start || links::blocks_all(conn, id)?.contains(&start) {
+        if id == start || links::waiting_on(conn, id)?.contains(&start) {
             let number: i64 =
                 conn.query_row("SELECT number FROM issue WHERE id = ?1", [id], |r| r.get(0))?;
             members.push((number, id));
@@ -460,7 +471,8 @@ pub(crate) fn guard_edit(
     after: &Issue,
 ) -> Result<(), StoreError> {
     let description = blank(after) && !blank(before);
-    let team = teamless(after) && !teamless(before);
+    let team =
+        teamless(after) && !teamless(before) && !crate::parents::has_subtasks(conn, before.id)?;
     if !description && !team {
         return Ok(());
     }

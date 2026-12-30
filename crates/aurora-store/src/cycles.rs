@@ -24,6 +24,7 @@ use serde_json::{Map, Value, json};
 use crate::StoreError;
 use crate::auth::Principal;
 use crate::cycle_check;
+use crate::cycle_tree;
 use crate::failpoints::{self, Point};
 use crate::gates::{Block, Gate, Lasting, Lift, Operation, Owner, Subject, Verdict};
 use crate::issues::{self, IssueDetail, present};
@@ -301,7 +302,34 @@ pub fn create_cycle(
             "position": position,
         }),
     )?;
+    let waiting: Option<i64> = tx
+        .query_row(
+            "SELECT id FROM cycle WHERE project_id = ?1 AND carry_pending <> 0",
+            [project.id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(from) = waiting {
+        cycle_tree::carry(tx, now, actor, project.id, from, id)?;
+        tx.execute(
+            "UPDATE cycle SET carry_pending = 0 WHERE project_id = ?1",
+            [project.id],
+        )?;
+    }
     find(tx, project.id, id)
+}
+
+/// Where the unfinished cards of cycle `closed` go: the next cycle in the list
+/// that is not closed, else the first one.
+fn next_after(conn: &Connection, closed: &Cycle) -> Result<Option<i64>, StoreError> {
+    Ok(conn
+        .query_row(
+            "SELECT id FROM cycle WHERE project_id = ?1 AND id <> ?2 AND state <> 'closed'
+             ORDER BY (position, id) < (?3, ?2), position, id LIMIT 1",
+            [closed.project_id, closed.id, closed.position],
+            |row| row.get(0),
+        )
+        .optional()?)
 }
 
 fn changed(changes: &mut Map<String, Value>, field: &str, from: Value, to: Value) {
@@ -454,12 +482,22 @@ pub fn set_cycle_state(
         "cycle.state_changed",
         &json!({ "name": current.name, "from": from, "to": to }),
     )?;
+    if to == CycleState::Closed {
+        match next_after(tx, &current)? {
+            Some(next) => cycle_tree::carry(tx, now, actor, project.id, id, next)?,
+            None => {
+                tx.execute("UPDATE cycle SET carry_pending = 1 WHERE id = ?1", [id])?;
+            }
+        }
+    }
     find(tx, project.id, id)
 }
 
 /// Puts a card in a cycle that is not closed, or takes it out (`None`). The
-/// card leaves the cycle it was in; its closed cycles keep it. Asking for what
-/// is already so changes nothing and emits no event.
+/// card leaves the cycle it was in; its closed cycles keep it. Its unfinished
+/// subtasks come with it (see [`crate::cycle_tree`]); taking it out takes out
+/// those that were with it. Asking for what is already so changes nothing and
+/// emits no event.
 pub fn set_card_cycle(
     tx: &Transaction<'_>,
     now: i64,
@@ -477,50 +515,41 @@ pub fn set_card_cycle(
     {
         return Err(conflict("a closed cycle cannot be changed"));
     }
-    if current == cycle {
+    if cycle.is_none() && current.is_none() {
         return Ok(card);
     }
     if cycle.is_some()
+        && current != cycle
         && let Some(why) = crate::idea_state::refusal(tx, card_id)?
     {
         return Err(conflict(why));
+    }
+    // What moves, and from where.
+    let mut moving = Vec::new();
+    if current != cycle {
+        moving.push((card_id, current));
+    }
+    for below in cycle_tree::unfinished_below(tx, card_id)? {
+        let held = cycle_tree::current(tx, below)?;
+        let comes = match cycle {
+            Some(_) => held != cycle,
+            None => held == current,
+        };
+        if comes {
+            moving.push((below, held));
+        }
     }
     let joins_open = match cycle {
         Some(id) => find(tx, project.id, id)?.state == CycleState::Open,
         None => false,
     };
-    if let Some(from) = current {
-        tx.execute(
-            "DELETE FROM cycle_card WHERE cycle_id = ?1 AND issue_id = ?2",
-            [from, card_id],
-        )?;
-    }
-    if let Some(to) = cycle {
-        tx.execute(
-            "INSERT INTO cycle_card (cycle_id, issue_id, added) VALUES (?1, ?2, ?3)",
-            params![to, card_id, now],
-        )?;
+    for (id, from) in moving {
+        cycle_tree::place(tx, now, actor, project.id, id, from, cycle)?;
         // Asked of the card as a member; a refusal rolls the move back.
-        if joins_open {
-            cycle_check::may_join(tx, &project.key, to, card_id)?;
+        if let Some(to) = cycle.filter(|_| joins_open) {
+            cycle_check::may_join(tx, &project.key, to, id)?;
         }
     }
-    tx.execute(
-        "UPDATE issue SET updated = ?1 WHERE id = ?2",
-        [now, card_id],
-    )?;
-    // An update of the card, so its history, the live pages and every consumer
-    // of card changes see it.
-    emit(
-        tx,
-        now,
-        actor,
-        project.id,
-        "issue",
-        card_id,
-        "issue.updated",
-        &json!({ "changes": { "cycle": { "from": current, "to": cycle } } }),
-    )?;
     issues::get_issue(tx, project_key, number)
 }
 

@@ -384,7 +384,7 @@ fn pass<'a>(
     let Some(todo) = todo else {
         return Ok(None);
     };
-    let blockers = crate::links::open_blockers(conn, &project.key)?
+    let blockers = crate::links::open_blockers_in_tree(conn, &project.key)?
         .into_iter()
         .map(|(id, open)| (id, open.into_iter().map(|b| b.identifier).collect()))
         .collect();

@@ -300,6 +300,117 @@ pub fn open_blockers(
     Ok(found)
 }
 
+/// The ids of the blockers the card `$card` takes from the cards above it: a
+/// branch that waits for something makes all under it wait. A blocker inside
+/// that branch is left out, or the branch would wait for itself.
+macro_rules! blockers_above {
+    ($card:literal) => {
+        concat!(
+            "WITH RECURSIVE up (id, depth) AS (
+                 SELECT ",
+            $card,
+            ", 0
+                 UNION ALL
+                 SELECT i.parent_id, up.depth + 1 FROM up JOIN issue i ON i.id = up.id
+                 WHERE i.parent_id IS NOT NULL AND up.depth < 64
+             )
+             SELECT al.from_issue_id FROM up
+             JOIN issue_link al ON al.to_issue_id = up.id AND al.kind = 'blocks'
+             WHERE up.depth > 0 AND NOT EXISTS (
+                 WITH RECURSIVE own (id, depth) AS (
+                     SELECT al.from_issue_id, 0
+                     UNION ALL
+                     SELECT i.parent_id, own.depth + 1 FROM own JOIN issue i ON i.id = own.id
+                     WHERE i.parent_id IS NOT NULL AND own.depth < 64
+                 )
+                 SELECT 1 FROM own WHERE own.id = up.id)"
+        )
+    };
+}
+pub(crate) use blockers_above;
+
+/// [`open_blockers`], with what the cards above each card wait for.
+pub(crate) fn open_blockers_in_tree(
+    conn: &Connection,
+    project_key: &str,
+) -> Result<HashMap<i64, Vec<Blocker>>, StoreError> {
+    let mut found = open_blockers(conn, project_key)?;
+    let project = get_project(conn, project_key)?;
+    let below = conn
+        .prepare("SELECT id, number FROM issue WHERE project_id = ?1 AND parent_id IS NOT NULL")?
+        .query_map([project.id], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<Vec<(i64, i64)>, _>>()?;
+    let mut above = conn.prepare(concat!(
+        "SELECT b.number, b.title FROM issue b JOIN \"column\" bc ON bc.id = b.column_id
+         WHERE b.id IN (",
+        blockers_above!("?1"),
+        ") AND ",
+        open_blocker!(),
+        " ORDER BY b.number"
+    ))?;
+    for (id, number) in below {
+        let inherited = above
+            .query_map([id], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<Vec<(i64, String)>, _>>()?;
+        for (blocker, title) in inherited {
+            let held = found.entry(id).or_default();
+            if blocker != number && held.iter().all(|b| b.number != blocker) {
+                held.push(Blocker {
+                    number: blocker,
+                    identifier: format!("{}-{blocker}", project.key),
+                    title,
+                });
+            }
+        }
+        if found.get(&id).is_some_and(Vec::is_empty) {
+            found.remove(&id);
+        }
+    }
+    Ok(found)
+}
+
+/// Every card that cannot be completed before `start` is, directly or through
+/// others: what it blocks and all under that, and the card above it, which is
+/// completed only with its subtasks.
+pub(crate) fn waiting_on(conn: &Connection, start: i64) -> Result<HashSet<i64>, StoreError> {
+    // A card under the blocked one waits too, unless the blocker is in there
+    // with it (see [`BLOCKERS_ABOVE`]).
+    let mut stmt = conn.prepare(
+        "WITH RECURSIVE mine (id, depth) AS (
+             SELECT ?1, 0
+             UNION ALL
+             SELECT i.parent_id, mine.depth + 1 FROM mine JOIN issue i ON i.id = mine.id
+             WHERE i.parent_id IS NOT NULL AND mine.depth < 64
+         ),
+         held (id, depth) AS (
+             SELECT to_issue_id, 0 FROM issue_link WHERE kind = 'blocks' AND from_issue_id = ?1
+             UNION ALL
+             SELECT i.id, held.depth + 1 FROM held JOIN issue i ON i.parent_id = held.id
+             WHERE held.depth < 64 AND held.id NOT IN (SELECT id FROM mine)
+         )
+         SELECT id FROM held
+         UNION SELECT parent_id FROM issue WHERE id = ?1 AND parent_id IS NOT NULL",
+    )?;
+    let mut seen = HashSet::new();
+    let mut pending = vec![start];
+    while let Some(id) = pending.pop() {
+        let next = stmt
+            .query_map([id], |row| row.get::<_, i64>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        for issue in next {
+            if seen.insert(issue) {
+                if seen.len() > MAX_WALK {
+                    return Err(invalid(
+                        "the chain of blocking issues is too long to check for cycles",
+                    ));
+                }
+                pending.push(issue);
+            }
+        }
+    }
+    Ok(seen)
+}
+
 // ---- writes ----
 
 /// Links `from` to `to`. For `blocks`, `from` blocks `to`; for `relates` the

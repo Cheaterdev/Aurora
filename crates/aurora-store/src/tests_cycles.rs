@@ -298,8 +298,22 @@ async fn the_schema_keeps_a_card_in_one_cycle_that_is_not_closed() {
     add(first, card).await.unwrap();
     assert!(add(second, card).await.is_err());
     assert!(add(second, foreign).await.is_err());
+    // Closing carries the card on: the closed cycle keeps it, and the second
+    // has it already.
     w.state(first, CycleState::Closed).await.unwrap();
-    add(second, card).await.unwrap();
+    assert!(add(second, card).await.is_err());
+    let held: i64 = w
+        .store
+        .read(move |c| {
+            Ok(c.query_row(
+                "SELECT COUNT(*) FROM cycle_card WHERE issue_id = ?1",
+                [card],
+                |row| row.get(0),
+            )?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(held, 2);
 }
 
 #[tokio::test]

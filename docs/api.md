@@ -2564,6 +2564,13 @@ A project has at most one `open` cycle. The states move `planned` to `open` or
 `closed` is final, and a closed cycle cannot be changed. Deleting an initiative
 takes it off its cycles.
 
+A cycle holds trees. Putting a card in a cycle brings every subtask under it
+that is not completed, canceled, archived or an idea; a branch can be put in
+alone. A card created under, moved under or reopened under a card of a cycle
+joins it. Closing a cycle carries its unfinished cards to the next cycle of the
+list that is not closed (else the first such one; with none, to the next one
+created), and the closed cycle keeps them.
+
 The events `cycle.created`, `cycle.updated` (`{changes: {field: {from, to}}}`)
 and `cycle.state_changed` (`{name, from, to}`) carry who did it and are the
 audit trail.
@@ -2589,12 +2596,14 @@ What keeps the cycle from opening, without opening it: `{ready, problems,
 proposals}`. `409` for a closed cycle. The rules:
 
 - every card of the cycle is not canceled or archived, has a description, and
-  has a team (today: an assignee or a project context);
-- no cards block each other in a circle;
+  has a team (today: an assignee or a project context; a card with subtasks is
+  not built and needs none);
+- no cards wait for each other in a circle, through `blocks` links and the tree;
 - no card of the cycle is linked (blocks either way, relates, parent, subtask)
   to a canceled or archived card;
-- its blockers, related cards, parent and subtasks are in the same cycle or done.
-  Cards it blocks may stay outside. `duplicates` links are not looked at.
+- its blockers, the blockers of the cards above it, its related cards and its
+  subtasks are in the same cycle or done. The card above it and the cards it
+  blocks may stay outside. `duplicates` links are not looked at.
 
 A problem is `{kind, card, other, text}`; `kind` is `canceled`, `archived`,
 `no_description`, `no_team`, `block_circle`, `link_to_canceled`,
@@ -2627,8 +2636,10 @@ proposals}`, the last two as from `check`.
 ### `PUT /api/v1/projects/{key}/issues/{number}/cycle`
 
 Body `{cycle_id}`: a cycle of the project that is not closed, or `null` to take
-the card out. The field must be there. The card leaves the cycle it was in.
-Returns the issue as `GET` does; asking for what is already so writes no event.
+the card out. The field must be there. The card leaves the cycle it was in, and
+its unfinished subtasks come with it; `null` also takes out those that were in
+the same cycle. Returns the issue as `GET` does; asking for what is already so
+writes no event.
 `404` for a cycle that is not of the project, `409` for a closed one. An open
 cycle also refuses (`409`) a card that is canceled, archived, without a
 description or without a team; its links are not asked, so that linked cards can

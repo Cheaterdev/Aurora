@@ -191,7 +191,8 @@ did not change. What is new is the record:
 
 The gate `blockers` guards `start_run`. A run of a card with a `blocks` link
 from an unfinished card is created `queued` and the scheduler starts it once
-the last blocker is done. Its block says:
+the last blocker is done. A card also waits for what the cards above it wait
+for, except a blocker that is inside that branch. Its block says:
 
 - `reason`: `blocked by DEMO-1, DEMO-2`; a blocker that is in a completed
   column but whose work is not in the base branch is marked `(change not

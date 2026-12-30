@@ -1163,7 +1163,7 @@ fn build_specs() -> Vec<Spec> {
         ),
         write_spec(
             "set_card_cycle",
-            "Put a card in a cycle that is not closed, or take it out with cycle null. The card leaves the cycle it was in; closed cycles keep it. Only the owner may.",
+            "Put a card in a cycle that is not closed, or take it out with cycle null. Its unfinished subtasks come with it. The card leaves the cycle it was in; closed cycles keep it. Only the owner may.",
             object(
                 with(
                     issue_props(),

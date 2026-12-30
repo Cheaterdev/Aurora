@@ -264,7 +264,6 @@ async fn which_connections_are_sound() {
             (ProblemKind::LinkToCanceled, "TRK-4"),
             (ProblemKind::LinkToArchived, "TRK-5"),
             (ProblemKind::LinkedOutside, "TRK-6"),
-            (ProblemKind::LinkedOutside, "TRK-8"),
         ]
     );
     let held: Vec<(i64, Option<&str>)> = found
@@ -272,7 +271,8 @@ async fn which_connections_are_sound() {
         .iter()
         .map(|p| (p.number, p.cycle.as_ref().map(|c| c.name.as_str())))
         .collect();
-    assert_eq!(held, [(related, Some("Later")), (parent, None)]);
+    // The card above need not join: a branch can be in a cycle alone.
+    assert_eq!(held, [(related, Some("Later"))]);
 }
 
 #[tokio::test]

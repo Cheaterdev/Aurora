@@ -11,6 +11,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::StoreError;
 use crate::gates::{Block, Gate, Lasting, Lift, Operation, Owner, Subject, Verdict};
+use crate::links::blockers_above;
 
 /// The name of [`BlockerHold`] in decision events.
 pub const BLOCKER_HOLD_GATE: &str = "blockers";
@@ -53,10 +54,13 @@ pub(crate) const WAITS: &str = concat!(
         SELECT 1 FROM workflow_firing f, json_each(f.body_json, '$.node.rights') j
         WHERE f.run_id = q.id AND j.value IN ('triage', 'removal_review', 'plan_ideas'))
       AND EXISTS (
-        SELECT 1 FROM issue_link l
-        JOIN issue b ON b.id = l.from_issue_id
+        SELECT 1 FROM issue b
         JOIN \"column\" bc ON bc.id = b.column_id
-        WHERE l.kind = 'blocks' AND l.to_issue_id = q.issue_id AND ",
+        WHERE (b.id IN (SELECT l.from_issue_id FROM issue_link l
+                        WHERE l.kind = 'blocks' AND l.to_issue_id = q.issue_id)
+               OR b.id IN (",
+    blockers_above!("q.issue_id"),
+    ")) AND ",
     holding!(),
     "))"
 );
@@ -66,11 +70,14 @@ pub(crate) const WAITS: &str = concat!(
 fn reason_for_issue(conn: &Connection, issue_id: i64) -> Result<Option<String>, StoreError> {
     let mut stmt = conn.prepare(concat!(
         "SELECT p.key, b.number, bc.state_type
-         FROM issue_link l
-         JOIN issue b ON b.id = l.from_issue_id
+         FROM issue b
          JOIN project p ON p.id = b.project_id
          JOIN \"column\" bc ON bc.id = b.column_id
-         WHERE l.kind = 'blocks' AND l.to_issue_id = ?1 AND ",
+         WHERE (b.id IN (SELECT l.from_issue_id FROM issue_link l
+                         WHERE l.kind = 'blocks' AND l.to_issue_id = ?1)
+                OR b.id IN (",
+        blockers_above!("?1"),
+        ")) AND ",
         holding!(),
         " ORDER BY b.number"
     ))?;
@@ -159,6 +166,7 @@ impl Gate for BlockerHold {
         &[
             "issue.moved",
             "issue.archived",
+            "issue.updated",
             "link.removed",
             "change.state_changed",
             "run.finished",

@@ -31,6 +31,7 @@ pub mod coordinator_model;
 mod coordinator_watch;
 pub mod copies;
 pub mod cycle_check;
+mod cycle_tree;
 pub mod cycles;
 pub mod dashboard;
 pub mod dashboards;
@@ -1298,6 +1299,8 @@ mod tests_coordinator;
 mod tests_coordinator_rules;
 #[cfg(test)]
 mod tests_cycle_check;
+#[cfg(test)]
+mod tests_cycle_tree;
 #[cfg(test)]
 mod tests_cycles;
 #[cfg(test)]

@@ -939,6 +939,7 @@ fn create(
         triage::entered(tx, now, id)?;
     }
     intake::record(tx, now, actor, project.id, id, column_id, &gate)?;
+    crate::cycle_tree::join(tx, now, actor, project.id, id)?;
     crate::parents::follow(tx, now, Some(actor.user_id), parent_id)?;
     detail(tx, &project, number)
 }
@@ -1190,6 +1191,7 @@ pub fn update_issue(
         intake::person_edited(tx, now, actor, project.id, current.id, current.column_id)?;
     }
     if next.parent_id != current.parent_id {
+        crate::cycle_tree::join(tx, now, actor, project.id, current.id)?;
         crate::parents::follow(tx, now, Some(actor.user_id), current.parent_id)?;
         crate::parents::follow(tx, now, Some(actor.user_id), next.parent_id)?;
     }
@@ -1461,6 +1463,14 @@ pub(crate) fn move_unreviewed(
         &gate,
     )?;
     if current.column_id != target.column_id {
+        let reopened: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM \"column\" WHERE id = ?1 AND state_type IN (?2, ?3))",
+            params![current.column_id, StateType::Completed, StateType::Canceled],
+            |row| row.get(0),
+        )?;
+        if reopened {
+            crate::cycle_tree::join(tx, now, actor, project.id, current.id)?;
+        }
         crate::parents::follow(tx, now, Some(actor.user_id), current.parent_id)?;
     }
     detail(tx, &project, number)
