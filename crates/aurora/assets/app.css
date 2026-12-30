@@ -5413,7 +5413,8 @@ dialog.dialog > :is(form, div) > button[data-action="close-dialog"] {
   justify-self: stretch;
 }
 
-.running {
+/* Only the label of a run: a card with a working agent has this class too. */
+span.running {
   display: inline-flex;
   align-items: center;
   gap: 6px;
