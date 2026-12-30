@@ -2314,16 +2314,25 @@ async fn chat_fragment(
     Extension(principal): Extension<Principal>,
     Path((key, number, chat)): Path<(String, i64, i64)>,
 ) -> PageResult {
-    let detail = store
+    let (detail, no_tool) = store
         .read(move |c| {
             let detail = aurora_store::card_chats::detail(c, principal.user_id, chat)?;
             if detail.chat.project != key || detail.chat.number != number {
                 return Err(aurora_store::Rejection::NotFound("chat".into()).into());
             }
-            Ok(detail)
+            let choices = if detail.plans {
+                crate::ai_tools::missing(c, detail.chat.agent_id)?
+            } else {
+                None
+            };
+            let no_tool = choices.map(|choices| chats_view::NoTool {
+                choices,
+                owner: principal.is_owner(),
+            });
+            Ok((detail, no_tool))
         })
         .await?;
-    Ok(no_store(ok(chats_view::part(&detail))))
+    Ok(no_store(ok(chats_view::part(&detail, no_tool.as_ref()))))
 }
 
 async fn comments_fragment(

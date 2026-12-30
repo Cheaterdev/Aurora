@@ -302,6 +302,8 @@ fn id(value: &Value) -> i64 {
 struct World {
     /// The owner's chat with a team, with nothing said yet.
     chat: i64,
+    /// The owner's chat with a team that plans, for choosing its AI tool.
+    planner_chat: i64,
     /// An agent that can be the coordinator's model, and a card of TRK it
     /// proposed.
     model_agent: i64,
@@ -987,6 +989,29 @@ async fn build_world(s: &Server) -> World {
             Some(json!({"agent": agent_runs})),
         )
         .await);
+    let plans_agent = id(&s
+        .ok(
+            "POST",
+            "/api/v1/agents",
+            Some(
+                json!({"name": "bot-plans", "command": "echo", "projects": ["TRK"],
+                        "on_assign": false, "on_mention": false}),
+            ),
+        )
+        .await);
+    s.ok(
+        "PATCH",
+        &format!("/api/v1/agents/{plans_agent}"),
+        Some(json!({"creates_tasks": true})),
+    )
+    .await;
+    let planner_chat = id(&s
+        .ok(
+            "POST",
+            "/api/v1/projects/TRK/issues/8/chats",
+            Some(json!({"agent": plans_agent})),
+        )
+        .await);
     let boot = s.runner.boot_id().to_string();
     let run_cancel = s
         .store
@@ -1434,6 +1459,7 @@ async fn build_world(s: &Server) -> World {
         remote_finish,
         agent_runs,
         chat,
+        planner_chat,
         run_cancel,
         run_held,
         run_waiting,
@@ -2096,6 +2122,17 @@ fn samples(w: &World) -> Vec<Sample> {
             201,
         )
         .body(json!({"body": "hello"}), json!({"body": "other words"})),
+        // The paired worker of this world has Claude Code.
+        sample(
+            "POST",
+            "/chats/{id}/tool",
+            &format!("/chats/{}/tool", w.planner_chat),
+            200,
+        )
+        .body(
+            json!({"choice": "worker/claude/sonnet"}),
+            json!({"choice": "worker/claude/opus"}),
+        ),
         sample(
             "POST",
             "/agents/{id}/contexts",

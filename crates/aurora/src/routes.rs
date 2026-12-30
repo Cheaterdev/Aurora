@@ -219,6 +219,7 @@ fn api_tables() -> (Table, Table) {
         )
         .route("/chats/{id}", &["GET"], get(chats::get))
         .route("/chats/{id}/messages", &["POST"], post(chats::say))
+        .route("/chats/{id}/tool", &["POST"], post(chats::choose_tool))
         .route(
             "/agents/{id}/disable",
             &["POST"],

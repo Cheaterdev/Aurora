@@ -9,6 +9,7 @@ use maud::{Markup, html};
 
 use super::project_settings_view::head_text;
 use super::{listing, shell, window};
+use crate::ai_tools::Choice;
 use crate::markdown;
 
 /// What a person's card window offers: their chats and who can be asked.
@@ -162,8 +163,56 @@ fn state(detail: &ChatDetail) -> Markup {
     }
 }
 
+/// The planning team has no AI tool it can run.
+pub(super) struct NoTool {
+    pub choices: Vec<Choice>,
+    /// Only the owner changes a team.
+    pub owner: bool,
+}
+
+fn no_tool_notice(detail: &ChatDetail, no_tool: &NoTool) -> Markup {
+    let team = &detail.chat.team;
+    html! {
+        div.alert {
+            (shell::icon(listing::ICON_WARN))
+            h2 { "No AI tool chosen" }
+            section {
+                @if !no_tool.owner {
+                    p { (team) " needs an AI tool. Ask the owner to open this chat and choose one." }
+                } @else if no_tool.choices.is_empty() {
+                    p {
+                        (team) " needs an AI tool, and none was found. Install Claude Code on the \
+                         computer Aurora runs on, or connect a computer that has it."
+                    }
+                    div.card-chat-foot {
+                        button.btn type="button" data-variant="primary" data-size="sm"
+                            data-action="reload-part" { "Check again" }
+                        a.btn data-variant="outline" data-size="sm" href="/settings/workers"
+                            data-leave { "Connect a computer" }
+                    }
+                } @else {
+                    p { (team) " needs one of your AI tools." }
+                    form data-form="chat-tool" data-chat=(detail.chat.id) {
+                        div.card-chat-foot {
+                            select.select name="choice" aria-label="AI tool" {
+                                @for choice in &no_tool.choices {
+                                    option value=(choice.value) { (choice.label) }
+                                }
+                            }
+                            button.btn type="submit" data-variant="primary" data-size="sm" {
+                                "Use it"
+                            }
+                        }
+                        p.field-msg role="alert" {}
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// One chat, fetched into its section of the card window.
-pub fn part(detail: &ChatDetail) -> Markup {
+pub(super) fn part(detail: &ChatDetail, no_tool: Option<&NoTool>) -> Markup {
     let chat = &detail.chat;
     let team = &chat.team;
     let waiting = detail
@@ -177,6 +226,7 @@ pub fn part(detail: &ChatDetail) -> Markup {
                  so you can continue it later."
             }, html! {}))
             div.card-chat data-chat=(chat.id) {
+                @if let Some(no_tool) = no_tool { (no_tool_notice(detail, no_tool)) }
                 div.chat {
                     div.chat-viewport tabindex="0" {
                         div.chat-content data-chat-log role="log" aria-label={ "Chat with " (team) }
@@ -251,8 +301,31 @@ mod tests {
     }
 
     #[test]
+    fn a_planner_without_a_tool_says_what_can_be_done() {
+        let shown = |choices: Vec<Choice>, owner| {
+            let no_tool = NoTool { choices, owner };
+            part(&detail(RunStatus::Failed, false), Some(&no_tool)).into_string()
+        };
+        let choice = || Choice {
+            value: "server/claude/sonnet".into(),
+            label: "Claude Code, Sonnet".into(),
+        };
+        let offered = shown(vec![choice()], true);
+        for wanted in ["No AI tool chosen", "Claude Code, Sonnet", "Use it"] {
+            assert!(offered.contains(wanted), "{wanted} is missing: {offered}");
+        }
+        let nothing = shown(Vec::new(), true);
+        for wanted in ["none was found", "Check again", "/settings/workers"] {
+            assert!(nothing.contains(wanted), "{wanted} is missing: {nothing}");
+        }
+        let member = shown(vec![choice()], false);
+        assert!(member.contains("Ask the owner"), "{member}");
+        assert!(!member.contains("Use it"), "{member}");
+    }
+
+    #[test]
     fn a_chat_shows_what_was_said_and_how_the_answer_stands() {
-        let waiting = part(&detail(RunStatus::Running, false)).into_string();
+        let waiting = part(&detail(RunStatus::Running, false), None).into_string();
         for wanted in [
             "data-part",
             "data-waiting",
@@ -261,10 +334,11 @@ mod tests {
         ] {
             assert!(waiting.contains(wanted), "{wanted} is missing: {waiting}");
         }
-        let answered = part(&detail(RunStatus::Succeeded, true)).into_string();
+        let answered = part(&detail(RunStatus::Succeeded, true), None).into_string();
         assert!(answered.contains("Posted to the card"), "{answered}");
         assert!(!answered.contains("did not answer"), "{answered}");
-        let failed = part(&detail(RunStatus::Failed, false)).into_string();
+        let failed = part(&detail(RunStatus::Failed, false), None).into_string();
         assert!(failed.contains("UI did not answer"), "{failed}");
+        assert!(!failed.contains("No AI tool chosen"), "{failed}");
     }
 }

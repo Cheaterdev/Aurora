@@ -5,7 +5,8 @@ pub mod limit;
 pub mod provider;
 pub mod usage;
 
-use super::Adapter;
+use super::{Adapter, Offer};
+use crate::claude_args::{self, Settings};
 
 pub static ADAPTER: Adapter = Adapter {
     name: "claude",
@@ -21,7 +22,26 @@ pub static ADAPTER: Adapter = Adapter {
         "PowerShell",
     ],
     judge_args: Some(judge_args),
+    offer: Some(Offer {
+        label: "Claude Code",
+        program: "claude",
+        models: &[("sonnet", "Sonnet"), ("opus", "Opus"), ("haiku", "Haiku")],
+        args: team_args,
+    }),
 };
+
+fn team_args(
+    current: Option<(&[String], Option<&str>)>,
+    model: &str,
+) -> Result<Vec<String>, String> {
+    let mut settings = match current {
+        Some((args, old)) => claude_args::parse(args, old),
+        None => Settings::for_new_agent(),
+    };
+    // A model the person picked has to reach the program.
+    settings.pass_model = true;
+    claude_args::build(&settings, Some(model))
+}
 
 fn judge_args(model: &str, max_cost_micros: Option<i64>) -> Vec<String> {
     let mut args: Vec<String> = [

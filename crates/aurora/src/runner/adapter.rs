@@ -42,10 +42,43 @@ pub struct Adapter {
     /// of the agent's own arguments. None: the program cannot be held to
     /// that, so it cannot be the coordinator's model.
     pub judge_args: Option<JudgeArgs>,
+    /// How a person can pick this tool for a team. None: it is not offered.
+    pub offer: Option<Offer>,
 }
 
 /// See [`Adapter::judge_args`].
 pub type JudgeArgs = fn(model: &str, max_cost_micros: Option<i64>) -> Vec<String>;
+
+/// What a team needs to run the tool. Only a tool that can use Aurora's MCP
+/// tools is worth offering: without them a planner cannot add subtasks.
+pub struct Offer {
+    /// The name a person knows it by.
+    pub label: &'static str,
+    /// The program a team starts.
+    pub program: &'static str,
+    /// Model name and the word for it; the first is offered first.
+    pub models: &'static [(&'static str, &'static str)],
+    /// A team's arguments with this tool and `model`. `current`: the team's
+    /// arguments and model, when it runs this tool already.
+    pub args: TeamArgs,
+}
+
+/// See [`Offer::args`].
+pub type TeamArgs =
+    fn(current: Option<(&[String], Option<&str>)>, model: &str) -> Result<Vec<String>, String>;
+
+/// The registered tools a person can pick, by name.
+pub fn offered() -> Vec<&'static Adapter> {
+    let mut found: Vec<&'static Adapter> = REGISTRY
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .values()
+        .copied()
+        .filter(|adapter| adapter.offer.is_some())
+        .collect();
+    found.sort_by_key(|adapter| adapter.name);
+    found
+}
 
 impl Adapter {
     pub fn resume_args(&self, session: &str) -> Vec<String> {
@@ -139,6 +172,7 @@ mod tests {
         mcp_args: none,
         read_only_args: &[],
         judge_args: None,
+        offer: None,
     };
 
     #[test]

@@ -745,6 +745,13 @@ team that creates cards until the owner gives another the right: Settings ›
 Teams, the team, Rights, **Create and propose tasks**. The same switch takes it
 away ([api.md](api.md#planning-in-a-chat)).
 
+When the planner's program is not found (or, for a team on a connected computer,
+no computer has its tool), its chat says **No AI tool chosen**. The owner picks
+one there and presses **Use it**; this changes the planner team's program, model
+and place. Offered are the tools found on the server's `PATH` and on connected
+computers. Today only Claude Code is offered. Whether it is signed in is not
+checked.
+
 The owner can give a team **chat rules** (Settings › Teams, the team, Chats):
 text added to the first message of every chat with it, for example what to ask
 before deciding. Protocol and API: [api.md](api.md#chats).

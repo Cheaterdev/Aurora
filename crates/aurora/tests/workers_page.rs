@@ -113,6 +113,17 @@ impl Server {
         .await
     }
 
+    /// An API call with the owner's session.
+    async fn api(&self, method: &str, path: &str, body: &str) -> Resp {
+        let headers = [
+            ("Cookie", self.owner.as_str()),
+            ("Origin", "http://localhost"),
+            ("Content-Type", "application/json"),
+            ("X-Requested-With", "aurora"),
+        ];
+        send(self.addr, method, &format!("/api/v1{path}"), &headers, body).await
+    }
+
     async fn number(&self, sql: &'static str) -> i64 {
         self.store
             .read(move |c| Ok(c.query_row(sql, [], |r| r.get(0))?))
@@ -224,6 +235,56 @@ fn row(body: &str, id: i64) -> &str {
 fn dialog<'a>(body: &'a str, id: &str) -> &'a str {
     let rest = body.split_once(&format!("id=\"{id}\"")).expect(id).1;
     &rest[..rest.find("</dialog>").unwrap()]
+}
+
+#[tokio::test]
+async fn the_planning_chat_offers_a_tool_a_connected_computer_has() {
+    let server = Server::start().await;
+    server.worker("DESK").await;
+    let project = r#"{"key":"AA","name":"A"}"#;
+    server.api("POST", "/projects", project).await;
+    server
+        .api("POST", "/projects/AA/issue-types", r#"{"name":"Task"}"#)
+        .await;
+    server
+        .api("POST", "/projects/AA/issues", r#"{"title":"one"}"#)
+        .await;
+    let made = server
+        .api("POST", "/projects/AA/issues/1/chats", r#"{"agent":0}"#)
+        .await;
+    assert_eq!(made.status, 201, "{}", made.body);
+    let chat = server.number("SELECT id FROM card_chat").await;
+    let planner = server.number("SELECT agent_id FROM card_chat").await;
+    let gone = r#"{"command":"no-such-program-here"}"#;
+    server
+        .api("PATCH", &format!("/agents/{planner}"), gone)
+        .await;
+
+    let fragment = format!("/p/AA/1/chats/{chat}");
+    let shown = server.get(&fragment, &server.owner).await;
+    assert!(shown.body.contains("No AI tool chosen"), "{}", shown.body);
+    assert!(
+        shown.body.contains("Claude Code, Opus on DESK"),
+        "{}",
+        shown.body
+    );
+
+    let tool = format!("/chats/{chat}/tool");
+    let unknown = r#"{"choice":"worker/codex/opus"}"#;
+    let refused = server.api("POST", &tool, unknown).await;
+    assert_eq!(refused.status, 422, "{}", refused.body);
+    let picked = r#"{"choice":"worker/claude/opus"}"#;
+    let chosen = server.api("POST", &tool, picked).await;
+    assert_eq!(chosen.status, 200, "{}", chosen.body);
+    let set = server
+        .number(
+            "SELECT COUNT(*) FROM agent WHERE placement = 'worker' AND tool = 'claude'
+             AND model = 'opus' AND command = 'claude' AND args LIKE '%opus%'",
+        )
+        .await;
+    assert_eq!(set, 1);
+    let shown = server.get(&fragment, &server.owner).await;
+    assert!(!shown.body.contains("No AI tool chosen"), "{}", shown.body);
 }
 
 #[tokio::test]

@@ -16,8 +16,8 @@ use serde::Deserialize;
 
 use crate::Runner;
 use crate::claude_args::{self, Settings};
-use crate::idem;
 use crate::routes::{ApiError, ApiJson, ApiResult};
+use crate::{ai_tools, idem};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -29,6 +29,12 @@ pub(crate) struct OpenBody {
 #[serde(deny_unknown_fields)]
 pub(crate) struct SayBody {
     body: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ToolBody {
+    choice: String,
 }
 
 #[derive(Deserialize)]
@@ -108,6 +114,19 @@ pub(crate) async fn say(
         runner.launch(created);
     }
     Ok(response)
+}
+
+/// Sets the planner's AI tool from its chat; see [`ai_tools::choose`].
+pub(crate) async fn choose_tool(
+    State(store): State<Store>,
+    Extension(principal): Extension<Principal>,
+    Path(id): Path<i64>,
+    ApiJson(body): ApiJson<ToolBody>,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::OK, move |tx| {
+        ai_tools::choose(tx, now_millis(), &principal, id, &body.choice)
+    })
+    .await
 }
 
 pub(crate) async fn set_rules(

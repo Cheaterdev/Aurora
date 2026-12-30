@@ -2392,6 +2392,13 @@
         return refreshChats();
       });
     },
+    'chat-tool': function (form) {
+      var section = form.closest('[data-section]');
+      var choice = { choice: form.elements.choice.value };
+      return api('POST', '/chats/' + form.dataset.chat + '/tool', choice).then(function () {
+        return loadPart(section, section.dataset.src);
+      });
+    },
     'chat-rules': function (form) {
       return api('PUT', '/agents/' + form.dataset.agent + '/chat-rules', { rules: form.elements.rules.value })
         .then(function () {
@@ -3944,6 +3951,9 @@
     var action = button && button.dataset.action;
     if (action === 'window-list') {
       dialog.removeAttribute('data-picked');
+    } else if (action === 'reload-part') {
+      var part = button.closest('[data-section]');
+      loadPart(part, part.dataset.src);
     } else if (action === 'close-window') {
       closeWindow(dialog);
     } else if (action === 'window-leave') {

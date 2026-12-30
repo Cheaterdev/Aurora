@@ -538,6 +538,7 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | POST | `/projects/{key}/issues/{number}/chats` | Person | - |
 | GET | `/chats/{id}` | Person (their own) | - |
 | POST | `/chats/{id}/messages` | Person (their own) | - |
+| POST | `/chats/{id}/tool` | Owner (their own) | - |
 | GET | `/notifications` | Any (their own) | - |
 | POST | `/notifications/read` | Any (their own) | - |
 | GET | `/runs` | Any (an agent: its projects) | runs.read |
@@ -3240,6 +3241,14 @@ The chat with its messages. `404` for anyone but its person.
 Body `{"body": "..."}`, 1 to 8000 characters. `201` with the chat. `404` for
 anyone but its person, `409` while the message before is not answered yet, `503`
 on a server without a runner. One `chat.said` event, and the run's own events.
+Takes a request id.
+
+### `POST /api/v1/chats/{id}/tool`
+
+Owner only, on their own chat with a team that plans. Body
+`{"choice": "server/claude/sonnet"}`: where (`server` or `worker`), the tool and
+the model. Sets the team's program, arguments, model, placement and tool. `200`
+with the chat. `422` for a choice that is not available. One agent change event.
 Takes a request id.
 
 ## Agent contexts
