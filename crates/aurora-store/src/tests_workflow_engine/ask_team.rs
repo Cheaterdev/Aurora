@@ -3,6 +3,7 @@
 use serde_json::{Value, json};
 
 use super::*;
+use crate::links::LinkKind;
 use crate::runs::{Outcome, RunStatus};
 
 /// A block on the owner's card changes that asks `helper`.
@@ -91,6 +92,73 @@ async fn a_block_asks_a_team_that_only_answers_and_proposes() {
         .await,
         1
     );
+}
+
+#[tokio::test]
+async fn neither_a_proposed_task_nor_its_link_sets_a_workflow_off() {
+    let (_dir, store) = world(0).await;
+    more_agents(&store).await;
+    store
+        .write(|tx| {
+            tx.execute("UPDATE agent SET creates_tasks = 1", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let linked = json!({"key": "linked", "on": "link.added", "settle_seconds": 0,
+        "round_limit": 3, "condition": {"field": "actor_id", "op": "ne", "value": 999},
+        "action": {"kind": "comment", "text": "heard"}});
+    rules(
+        &store,
+        json!([ask(), linked]),
+        json!({"max_runs_per_day": 5}),
+    )
+    .await
+    .unwrap();
+    retitle(&store, "two").await;
+    run_engine(&store, 100).await;
+    // One proposal of a summoned team, and one follow-up an agent asks for.
+    store
+        .write(|tx| {
+            let run = tx.query_row("SELECT id FROM run", [], |r| r.get(0))?;
+            let said = "PROPOSE: Cover it | No test does. | A test fails without it.";
+            let mut outcome = Outcome::new(RunStatus::Succeeded);
+            outcome.answer = Some(said.into());
+            runs::finish_run(tx, 40, None, run, outcome)?;
+            let helper = Principal {
+                user_id: 4,
+                role: Role::Agent,
+                scope: Scope::Write,
+            };
+            let wanted = serde_json::from_value(json!({
+                "team": "scout", "title": "Scout it", "description": "Look.",
+                "done_when": "It is known."
+            }))?;
+            crate::follow_up::create(tx, 41, &helper, "TRK", 1, wanted)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    run_engine(&store, 200).await;
+    assert_eq!(
+        number(
+            &store,
+            "SELECT COUNT(*) FROM event WHERE kind = 'link.added'"
+        )
+        .await,
+        2
+    );
+    assert_eq!(number(&store, FIRINGS).await, 1);
+    // A link a person makes is heard, the proposed task's included.
+    store
+        .write(|tx| {
+            crate::links::add_link(tx, 250, &owner(), "TRK", 2, 3, LinkKind::Relates)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    run_engine(&store, 300).await;
+    assert_eq!(number(&store, FIRINGS).await, 2);
 }
 
 #[tokio::test]

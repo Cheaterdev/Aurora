@@ -270,8 +270,8 @@ with lines of the form `PROPOSE: title | what and why | how to tell it is done`
 without them, or naming a team that cannot take a card, makes no task and the
 answer says so. Aurora makes at most five of them into backlog tasks of the
 team, tagged with its area if it owns exactly one, each waiting for the card it
-came from. Creating them starts no run and no workflow reacts to it: a person
-decides what becomes of them.
+came from. Creating them starts no run, and no workflow reacts to the new task
+or to that link: a person decides what becomes of them.
 
 A workflow asks a team the same way with an
 [`ask_team` block](workflows.md#asking-a-team).

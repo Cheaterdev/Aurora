@@ -150,7 +150,11 @@ pub fn create(
     }
     .issue
     .number;
-    links::add_blocker(tx, now, actor, key, number, made)?;
+    if proposed {
+        links::add_proposal_blocker(tx, now, actor, key, number, made)?;
+    } else {
+        links::add_blocker(tx, now, actor, key, number, made)?;
+    }
     Ok(Made {
         created: true,
         issue: issues::get_issue(tx, key, made)?,

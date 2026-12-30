@@ -435,6 +435,7 @@ pub fn add_link(
         to_number,
         kind,
         false,
+        false,
     )
 }
 
@@ -458,6 +459,30 @@ pub fn add_blocker(
         blocker_number,
         LinkKind::Blocks,
         true,
+        false,
+    )
+}
+
+/// [`add_blocker`] for the link a proposed task is made with. No workflow
+/// reacts to it, as none reacts to the task.
+pub(crate) fn add_proposal_blocker(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project_key: &str,
+    this_number: i64,
+    blocker_number: i64,
+) -> Result<Link, StoreError> {
+    link_issues(
+        tx,
+        now,
+        actor,
+        project_key,
+        this_number,
+        blocker_number,
+        LinkKind::Blocks,
+        true,
+        true,
     )
 }
 
@@ -474,6 +499,7 @@ fn link_issues(
     other_number: i64,
     kind: LinkKind,
     reversed: bool,
+    proposal: bool,
 ) -> Result<Link, StoreError> {
     let project = get_project(tx, project_key)?;
     let subject_id =
@@ -529,6 +555,10 @@ fn link_issues(
     let link = tx.query_row(&format!("{LINK_SELECT} WHERE l.id = ?1"), [id], |row| {
         link_row(row, &project.key)
     })?;
+    let mut payload = event_payload(&link);
+    if proposal && let Some(map) = payload.as_object_mut() {
+        map.insert("proposal".into(), json!(true));
+    }
     emit(
         tx,
         now,
@@ -537,7 +567,7 @@ fn link_issues(
         "issue",
         from_id,
         "link.added",
-        &event_payload(&link),
+        &payload,
     )?;
     Ok(link)
 }

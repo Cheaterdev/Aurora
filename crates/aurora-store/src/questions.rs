@@ -486,7 +486,7 @@ fn propose(
         issues::create_proposed(tx, now, actor, project, new, Some(run_id)).and_then(|made| {
             let made = made.issue.number;
             if !gone {
-                links::add_blocker(tx, now, actor, project, made, number)?;
+                links::add_proposal_blocker(tx, now, actor, project, made, number)?;
             }
             Ok(made)
         });

@@ -1238,6 +1238,12 @@ fn ignored(conn: &Connection, project_id: i64, event: &Event) -> Result<bool, St
     if event.kind.starts_with("workflow.") || crate::projects::is_imported(&event.payload) {
         return Ok(true);
     }
+    // A task an agent proposed, and the link it is made with, wait for a person.
+    if matches!(event.kind.as_str(), "issue.created" | "link.added")
+        && !event.payload["proposal"].is_null()
+    {
+        return Ok(true);
+    }
     // The engine's own notes about limits, refusals and plan checks must not
     // set links off.
     if is_own_note(conn, project_id, event)? {
@@ -1279,11 +1285,10 @@ fn match_event(
         return Ok(());
     }
     // A question only answers: neither its run nor its answer sets anything
-    // off, and nor does a task an agent proposed.
+    // off.
     if (event.entity_kind == "run" && crate::questions::is_question(tx, event.entity_id)?)
         || (event.kind == "comment.created"
             && (event.payload["answer"].is_i64() || event.payload["asks"].is_string()))
-        || (event.kind == "issue.created" && !event.payload["proposal"].is_null())
     {
         return Ok(());
     }
