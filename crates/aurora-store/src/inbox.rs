@@ -8,11 +8,12 @@
 //! | Kind | Open while | Resolved by |
 //! |---|---|---|
 //! | `confirmation` | the card is ready for confirmation | Confirm, Send back, a person moving it to a completed column |
-//! | `needs_person` | a run ended `needs_person` and is still the card's newest run | a person's comment on the card after the run ended, a newer run |
+//! | `needs_person` | a run ended `needs_person` and is still the card's newest run (also on a completed card) | a person's comment on the card after the run ended, a newer run; archiving or canceling the card |
 //! | `needs_person` (uncommitted) | a successful run left files uncommitted in its working copy and is still the card's newest run (also on a completed card) | a person's comment on the card after the run ended, a newer run; archiving or canceling the card |
 //! | `coordinator_question` | the coordinator asked about a stopped card and the run it asked about is still the card's newest | a newer run, a person's comment or a person moving the card to another column after the question, Dismiss. It takes the place of that run's `run_failed` |
 //! | `coordinator_proposal` | a card the coordinator proposed is unanswered, in a backlog column with nobody doing it | Accept, Refuse, giving it a team, moving it on |
 //! | `run_failed` | the card's newest run failed, was interrupted or was stopped by a budget | a newer run, a person moving the card to another column after the run ended, Dismiss |
+//! | `check_failed` | the check of the whole of a card with subtasks did not pass | a subtask added or reopened; completing, canceling or archiving the card |
 //! | `review_request` | a person was asked to review the newest revision of the card's change and has not decided | their decision, a newer revision, the review rejected, the change no longer worked on |
 //! | `review_request` (artifact) | the newest revision of a card's artifact is pending review | a person's approval or rejection, a newer revision (which is pending itself) |
 //! | `validation_failed` | a validation run failed on the card's change (also on a completed card) | a later run of the same definition on the card passing; archiving or canceling the card |
@@ -22,6 +23,9 @@
 //! | `held` | the card carries the hold label of an enabled workflow | removing the label, disabling the workflow, unsetting its hold label |
 //! | `idea_questions` | the idea is at `needs_answers` | answering the questions, or dropping the idea |
 //! | `idea_breakdown` | the idea is at `breakdown_proposed` | accepting or refusing the breakdown, or dropping the idea |
+//!
+//! A comment Aurora writes in a person's name, starting with `[Aurora]`, is
+//! not that person's answer.
 //!
 //! Every card source also ends when the card is archived or enters a completed
 //! or canceled column, except those marked "also on a completed card".
@@ -65,6 +69,8 @@ pub enum Kind {
     /// The card's newest run failed, was interrupted or was stopped by a
     /// budget.
     RunFailed,
+    /// The check of the whole of a card with subtasks did not pass.
+    CheckFailed,
     /// The viewer was asked to review the current revision of the card's
     /// change and has not decided yet.
     ReviewRequest,
@@ -86,12 +92,13 @@ pub enum Kind {
 
 impl Kind {
     /// Every kind, most pressing first.
-    pub const ALL: [Kind; 13] = [
+    pub const ALL: [Kind; 14] = [
         Kind::Confirmation,
         Kind::NeedsPerson,
         Kind::CoordinatorQuestion,
         Kind::CoordinatorProposal,
         Kind::RunFailed,
+        Kind::CheckFailed,
         Kind::ReviewRequest,
         Kind::ValidationFailed,
         Kind::OutsidePaths,
@@ -109,6 +116,7 @@ impl Kind {
             Kind::CoordinatorQuestion => "coordinator_question",
             Kind::CoordinatorProposal => "coordinator_proposal",
             Kind::RunFailed => "run_failed",
+            Kind::CheckFailed => "check_failed",
             Kind::ReviewRequest => "review_request",
             Kind::ValidationFailed => "validation_failed",
             Kind::OutsidePaths => "outside_paths",
@@ -127,6 +135,7 @@ impl Kind {
             "coordinator_question" => Kind::CoordinatorQuestion,
             "coordinator_proposal" => Kind::CoordinatorProposal,
             "run_failed" => Kind::RunFailed,
+            "check_failed" => Kind::CheckFailed,
             "review_request" => Kind::ReviewRequest,
             "validation_failed" => Kind::ValidationFailed,
             "outside_paths" => Kind::OutsidePaths,
@@ -258,14 +267,14 @@ const SIGNALS: &str = concat!(
      JOIN project p ON p.id = i.project_id
      JOIN agent a ON a.id = r.agent_id
      JOIN user u ON u.id = a.user_id
-     WHERE r.outcome = 'needs_person' AND r.question_id IS NULL AND ",
-    open_card!(),
-    "
+     WHERE r.outcome = 'needs_person' AND r.question_id IS NULL
+       AND i.archived = 0 AND c.state_type <> 'canceled'
        AND NOT EXISTS (SELECT 1 FROM run n WHERE n.issue_id = r.issue_id AND n.id > r.id
                        AND n.question_id IS NULL)
        AND NOT EXISTS (SELECT 1 FROM comment m JOIN user h ON h.id = m.author_id
                        WHERE m.issue_id = r.issue_id AND m.deleted IS NULL
-                         AND h.kind = 'human' AND m.created >= COALESCE(r.finished, r.created))
+                         AND h.kind = 'human' AND m.body NOT LIKE '[Aurora]%'
+                         AND m.created >= COALESCE(r.finished, r.created))
      UNION ALL
      SELECT 'needs_person', p.key, 'card', i.number, i.title,
             COALESCE(r.finished, r.created),
@@ -287,7 +296,8 @@ const SIGNALS: &str = concat!(
                        AND n.question_id IS NULL)
        AND NOT EXISTS (SELECT 1 FROM comment m JOIN user h ON h.id = m.author_id
                        WHERE m.issue_id = r.issue_id AND m.deleted IS NULL
-                         AND h.kind = 'human' AND m.created >= COALESCE(r.finished, r.created))
+                         AND h.kind = 'human' AND m.body NOT LIKE '[Aurora]%'
+                         AND m.created >= COALESCE(r.finished, r.created))
      UNION ALL
      SELECT 'coordinator_question', p.key, 'card', i.number, i.title,
             f.asked, f.question,
@@ -305,7 +315,8 @@ const SIGNALS: &str = concat!(
                        AND n.question_id IS NULL)
        AND NOT EXISTS (SELECT 1 FROM comment m JOIN user h ON h.id = m.author_id
                        WHERE m.issue_id = r.issue_id AND m.deleted IS NULL
-                         AND h.kind = 'human' AND m.created >= f.asked)
+                         AND h.kind = 'human' AND m.body NOT LIKE '[Aurora]%'
+                         AND m.created >= f.asked)
        AND NOT EXISTS (SELECT 1 FROM event e JOIN user h ON h.id = e.actor_id
                        WHERE e.entity_kind = 'issue' AND e.entity_id = r.issue_id
                          AND e.kind = 'issue.moved' AND h.kind = 'human'
@@ -354,6 +365,19 @@ const SIGNALS: &str = concat!(
                              <> json_extract(e.payload_json, '$.to.column_id'))
        AND NOT EXISTS (SELECT 1 FROM coordinator_follow f INDEXED BY coordinator_follow_asked
                        WHERE f.asked_run_id = r.id AND f.asked IS NOT NULL)
+     UNION ALL
+     SELECT 'check_failed', p.key, 'card', i.number, i.title,
+            w.updated,
+            'the check of the whole feature did not pass; the card''s comments say why',
+            'the card is not completed until a task is added or a person completes it',
+            NULL, NULL, NULL, NULL
+     FROM whole_check w
+     JOIN issue i ON i.id = w.issue_id
+     JOIN \"column\" c ON c.id = i.column_id
+     JOIN project p ON p.id = i.project_id
+     WHERE w.state = 'failed' AND ",
+    open_card!(),
+    "
      UNION ALL
      SELECT 'review_request', p.key, 'card', i.number, i.title,
             rr.requested,

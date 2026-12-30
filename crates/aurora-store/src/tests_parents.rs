@@ -5,6 +5,8 @@ use rusqlite::{Transaction, params};
 
 use crate::agents::{self, NewAgent};
 use crate::auth::{Principal, Role, Scope};
+use crate::comments::{self, NewComment};
+use crate::inbox::{self, Kind};
 use crate::issues::{MoveTarget, NewIssue};
 use crate::parents::{self, CheckStarter};
 use crate::plans::{self, TaskState};
@@ -152,6 +154,18 @@ async fn state(store: &Store, number: i64) -> StateType {
 
 async fn check(store: &Store) -> Option<TaskState> {
     store.read(|c| plans::check(c, "TRK", TOP)).await.unwrap()
+}
+
+/// The kinds of the card's signals in the inbox.
+async fn waiting(store: &Store, number: i64) -> Vec<Kind> {
+    store
+        .read(move |c| inbox::items(c, 1_000, None, None))
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|i| i.number == number)
+        .map(|i| i.signals.iter().map(|s| s.kind).collect())
+        .unwrap_or_default()
 }
 
 async fn build(store: &Store, agent: i64, number: i64) -> Result<(), StoreError> {
@@ -313,9 +327,15 @@ async fn a_failed_check_keeps_the_card_open_until_the_tasks_change() {
     assert_eq!(state(&store, TOP).await, StateType::Started);
     assert_eq!(check(&store).await, Some(TaskState::Waits));
     assert!(step(&store).await.is_empty(), "not tried again by itself");
+    assert_eq!(waiting(&store, TOP).await, vec![Kind::CheckFailed]);
+
+    move_to(&store, TOP, StateType::Completed).await;
+    assert!(waiting(&store, TOP).await.is_empty(), "a person took it");
+    move_to(&store, TOP, StateType::Started).await;
 
     move_to(&store, OTHER, StateType::Unstarted).await;
     assert_eq!(check(&store).await, Some(TaskState::NotStarted));
+    assert!(waiting(&store, TOP).await.is_empty());
     move_to(&store, OTHER, StateType::Completed).await;
     assert_eq!(step(&store).await.len(), 1);
 }
@@ -335,4 +355,61 @@ async fn a_tree_nobody_can_check_says_so() {
     assert!(step(&store).await.is_empty());
     assert_eq!(check(&store).await, Some(TaskState::Waits));
     assert_eq!(state(&store, TOP).await, StateType::Started);
+    assert_eq!(waiting(&store, TOP).await, vec![Kind::CheckFailed]);
+}
+
+#[tokio::test]
+async fn the_comment_about_a_failed_check_answers_no_question() {
+    let (_dir, store, _) = world().await;
+    store
+        .write(|tx| {
+            tx.execute("UPDATE agent SET creates_tasks = 1", [])?;
+            // The comment about a failed check is written in the owner's name.
+            let owner = test_actor(tx).user_id;
+            tx.execute("UPDATE user SET role = 'owner' WHERE id = ?1", [owner])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    move_to(&store, LEAF, StateType::Completed).await;
+    move_to(&store, OTHER, StateType::Completed).await;
+    let run = step(&store).await[0].run.id;
+    store
+        .write(move |tx| {
+            tx.execute("UPDATE run SET status = 'running' WHERE id = ?1", [run])?;
+            let mut outcome = Outcome::new(RunStatus::Succeeded);
+            outcome.question = Some("Which shop?".into());
+            runs::finish_run(tx, 25, None, run, outcome).map(|_| ())
+        })
+        .await
+        .unwrap();
+    step(&store).await;
+
+    let comments: i64 = store
+        .read(|c| {
+            Ok(c.query_row(
+                "SELECT COUNT(*) FROM comment m JOIN user u ON u.id = m.author_id
+                 WHERE u.kind = 'human' AND m.body LIKE '[Aurora] The check%'",
+                [],
+                |row| row.get(0),
+            )?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(comments, 1, "written in the owner's name");
+    assert_eq!(
+        waiting(&store, TOP).await,
+        vec![Kind::NeedsPerson, Kind::CheckFailed]
+    );
+
+    store
+        .write(|tx| {
+            let actor = test_actor(tx);
+            let body = "The first one.".into();
+            let new = NewComment { body, parent: None };
+            comments::add_comment(tx, 50, &actor, "TRK", TOP, new).map(|_| ())
+        })
+        .await
+        .unwrap();
+    assert_eq!(waiting(&store, TOP).await, vec![Kind::CheckFailed]);
 }

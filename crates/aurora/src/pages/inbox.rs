@@ -73,6 +73,12 @@ fn kind_parts(kind: Kind) -> (&'static str, &'static str, &'static str, usize) {
             listing::ICON_WARN,
             3,
         ),
+        Kind::CheckFailed => (
+            "Check failed",
+            "Features that did not pass their check",
+            listing::ICON_WARN,
+            6,
+        ),
         Kind::ReviewRequest => ("Review request", "Changes to review", listing::ICON_HAND, 5),
         Kind::ValidationFailed => (
             "Validation failed",
@@ -340,6 +346,12 @@ fn actions(data: &Data, item: &aurora_store::inbox::Item) -> Markup {
                                     "outline", "Dismiss"))
                             }
                         }
+                    }
+                    Kind::CheckFailed => {
+                        a.btn data-variant="primary" data-size="sm" href=(item.link) {
+                            "Open the card" span.sr-only { " " (item.label) }
+                        }
+                        p.hint { "Add a task for what is missing, or complete the card yourself." }
                     }
                     Kind::ReviewRequest => {
                         @for signal in item.signals.iter().filter(|s| s.kind == kind) {

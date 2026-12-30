@@ -952,13 +952,13 @@ fn build_specs() -> Vec<Spec> {
         ),
         read_spec(
             "get_inbox",
-            "The attention inbox: every open decision that waits for a person (cards to confirm, runs that need a person, workflow links to confirm, workflow limit markers, held cards, ideas with open questions or a proposed breakdown), in the projects you may use. The item holding up the most open cards comes first, then the oldest. Each item has kind, project, subject, number, label, title, link, since, age_ms, reason, blocks, signals, blocked_cards, assignee and deferred_until. `items` wait now, `deferred` are put aside until a later day. Read only: the actions are for people, on the inbox page.",
+            "The attention inbox: every open decision that waits for a person (cards to confirm, runs that need a person, failed checks of a whole feature, workflow links to confirm, workflow limit markers, held cards, ideas with open questions or a proposed breakdown), in the projects you may use. The item holding up the most open cards comes first, then the oldest. Each item has kind, project, subject, number, label, title, link, since, age_ms, reason, blocks, signals, blocked_cards, assignee and deferred_until. `items` wait now, `deferred` are put aside until a later day. Read only: the actions are for people, on the inbox page.",
             object(
                 vec![
                     ("project", string("Only items of this project")),
                     (
                         "kind",
-                        json!({"type": "string", "description": "Only items with a signal of this kind", "enum": ["confirmation", "needs_person", "coordinator_question", "coordinator_proposal", "run_failed","review_request", "validation_failed", "outside_paths", "link_confirmation","workflow_limit", "held"]}),
+                        json!({"type": "string", "description": "Only items with a signal of this kind", "enum": ["confirmation", "needs_person", "coordinator_question", "coordinator_proposal", "run_failed", "check_failed", "review_request", "validation_failed", "outside_paths", "link_confirmation","workflow_limit", "held"]}),
                     ),
                 ],
                 &[],

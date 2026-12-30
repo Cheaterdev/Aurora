@@ -351,3 +351,40 @@ async fn the_filters_are_a_plain_form_and_narrow_the_list() {
         assert!(!none.contains("Nothing waits for a person."));
     }
 }
+
+#[tokio::test]
+async fn a_failed_check_of_the_whole_is_listed_with_the_way_to_the_card() {
+    let server = Server::start().await;
+    server
+        .api(
+            "POST",
+            "/projects",
+            json!({"key": "DEMO", "name": "Demo board"}),
+        )
+        .await;
+    server
+        .api(
+            "POST",
+            "/projects/DEMO/issue-types",
+            json!({"name": "Task"}),
+        )
+        .await;
+    server
+        .api("POST", "/projects/DEMO/issues", json!({"title": "Shop"}))
+        .await;
+    server
+        .sql(
+            "INSERT INTO whole_check (issue_id, state, updated)
+             SELECT id, 'failed', ?1 FROM issue",
+            vec![aurora_store::now_millis()],
+        )
+        .await;
+
+    let body = server.page("/inbox?kind=check_failed").await;
+    assert!(
+        body.contains("Features that did not pass their check"),
+        "{body}"
+    );
+    assert!(body.contains("Open the card"), "{body}");
+    assert!(body.contains("complete the card yourself"), "{body}");
+}

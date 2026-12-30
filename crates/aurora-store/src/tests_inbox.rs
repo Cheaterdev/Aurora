@@ -448,6 +448,22 @@ async fn a_run_that_needs_a_person_waits_until_answered_or_superseded() {
     assert!(w.items().await.is_empty());
 }
 
+#[tokio::test]
+async fn a_question_to_a_person_waits_on_a_completed_card_until_answered() {
+    let w = world(1).await;
+    w.ask_person(1, 20).await;
+    w.move_to(1, w.done).await;
+    assert_eq!(w.card(1).await, vec![Kind::NeedsPerson]);
+
+    w.write(|tx, owner, _| {
+        let body = "Blue.".into();
+        let new = NewComment { body, parent: None };
+        comments::add_comment(tx, 30, owner, KEY, 1, new)
+    })
+    .await;
+    assert!(w.card(1).await.is_empty());
+}
+
 impl World {
     /// A run of the agent on the card that is finished at `at + 1`.
     async fn end_run(&self, number: i64, at: i64, outcome: Outcome) -> i64 {
