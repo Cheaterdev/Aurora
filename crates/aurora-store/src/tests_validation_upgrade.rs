@@ -8,6 +8,7 @@ use rusqlite::{Connection, Transaction, params};
 use serde_json::{Value, json};
 
 use crate::auth::{Principal, Role, Scope};
+use crate::migrations::MIGRATIONS;
 use crate::projects::emit_as;
 use crate::test_definitions::{self, NewTestDefinition};
 use crate::tests_support::projects::create_project;
@@ -16,7 +17,7 @@ use crate::validation_policy::task_policy;
 use crate::validation_runs;
 use crate::validation_triggers::{register_consumer, run_manual, step};
 use crate::workflows::{self, Draft};
-use crate::{Store, StoreError};
+use crate::{OpenOptions, Store, StoreError};
 
 /// The last schema with validation rules.
 const BEFORE: usize = 109;
@@ -242,6 +243,15 @@ fn happen(conn: &mut Connection) {
     }
 }
 
+/// Stops before initiatives leave: that step switches off what waits for one.
+async fn upgrade(path: &Path) {
+    let before = MIGRATIONS.iter().position(|m| m.version == 139).unwrap();
+    Store::open_with_migrations(path, &OpenOptions::default(), &MIGRATIONS[..before])
+        .unwrap()
+        .close()
+        .await;
+}
+
 #[tokio::test]
 async fn the_upgrade_starts_nothing_and_changes_no_decision() {
     let dir = tempfile::tempdir().unwrap();
@@ -257,7 +267,7 @@ async fn the_upgrade_starts_nothing_and_changes_no_decision() {
     };
     let before = cursor(&Connection::open(&path).unwrap());
 
-    Store::open(&path).unwrap().close().await;
+    upgrade(&path).await;
     let mut conn = Connection::open(&path).unwrap();
     assert_eq!(cursor(&conn), before);
     assert_eq!(queued(&conn), Vec::<String>::new());
@@ -372,7 +382,7 @@ async fn a_long_rule_fits_and_a_failed_upgrade_changes_nothing() {
 
     conn.execute("DELETE FROM validation_policy WHERE area = 'docs'", [])
         .unwrap();
-    Store::open(&path).unwrap().close().await;
+    upgrade(&path).await;
     let project = crate::validation_policy::project_policy(&conn, "TRK").unwrap();
     assert_eq!(project.project[0].definitions.len(), 130);
     assert_eq!(count(&conn, "SELECT COUNT(*) FROM workflow_link"), 3);

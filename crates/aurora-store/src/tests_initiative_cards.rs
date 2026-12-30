@@ -9,11 +9,12 @@ use crate::ideas::{self, LinkKind, NewIdea, NewRequirement, RequirementKind};
 use crate::initiative_content as content;
 use crate::initiatives::{self, InitiativeStatus, NewInitiative};
 use crate::issues::{self, NewIssue};
+use crate::migrations::MIGRATIONS;
 use crate::projects::StateType;
 use crate::tests_support::projects::{create_issue_type, create_project};
 use crate::tests_support::test_actor;
 use crate::workflows::{initiative_switch, rule_view};
-use crate::{Store, StoreError, initiative_cards, invariants, replay};
+use crate::{OpenOptions, Store, StoreError, initiative_cards, invariants, replay};
 
 async fn write<T: Send + 'static>(
     store: &Store,
@@ -412,4 +413,94 @@ async fn the_upgrade_switches_off_what_waited_for_a_finished_initiative() {
     })
     .await;
     assert_eq!(counts, (1, 0));
+}
+
+#[tokio::test]
+async fn opening_an_older_database_turns_its_initiatives_and_ideas_into_cards() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.db");
+    let before = MIGRATIONS.iter().position(|m| m.version == 139).unwrap();
+    let old =
+        Store::open_with_migrations(&path, &OpenOptions::default(), &MIGRATIONS[..before]).unwrap();
+    write(&old, |tx, actor| {
+        create_project(tx, 1, "TRK", "Tracker", None)?;
+        create_issue_type(tx, 1, "TRK", "Task")?;
+        let big = named("Big", InitiativeStatus::Planned);
+        let big = initiatives::create_initiative(tx, 2, actor, "TRK", big)?;
+        let work = NewIssue {
+            title: "work".into(),
+            initiative: Some(big.initiative.id),
+            ..NewIssue::default()
+        };
+        issues::create_issue(tx, 3, actor, "TRK", work)?;
+        let idea = NewIdea {
+            title: "Waiting".into(),
+            body: None,
+        };
+        ideas::create_idea(tx, 4, actor, "TRK", idea)?;
+        tx.execute("UPDATE idea_record SET stage = 'breakdown_proposed'", [])?;
+        tx.execute(
+            "INSERT INTO idea_proposal (idea_id, idea_version, breakdown_json, created,
+                                        created_by)
+             SELECT id, 1, ?1, 5, ?2 FROM idea_record",
+            rusqlite::params![
+                r#"{"tasks":[{"key":"a","title":"First","goal":"G","done_when":"D",
+                              "size":"small"}]}"#,
+                actor.user_id
+            ],
+        )?;
+        let rule = NewRule {
+            name: "After the initiative".into(),
+            trigger: Trigger {
+                event: "issue.moved".into(),
+            },
+            condition: None,
+            actions: vec![serde_json::json!({"kind": "comment", "text": "Hello"})],
+            enabled: None,
+        };
+        rule_view::create_rule(tx, 6, actor, "TRK", rule)?;
+        // As a release that still had the trigger stored it.
+        tx.execute(
+            "UPDATE workflow_link SET trigger_kind = 'initiative.completed'",
+            [],
+        )?;
+        Ok(())
+    })
+    .await;
+    old.close().await;
+
+    let store = Store::open(&path).unwrap();
+    assert_eq!(store.schema_version(), crate::latest_version());
+    assert!(store.open_report().backup.is_some(), "no backup taken");
+    let found: (Vec<String>, i64, i64, i64) = store
+        .read(|c| {
+            let cards = c
+                .prepare(
+                    "SELECT i.title || ' < ' || COALESCE(p.title, '-')
+                     FROM issue i LEFT JOIN issue p ON p.id = i.parent_id ORDER BY i.title",
+                )?
+                .query_map([], |r| r.get(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            let counts = c.query_row(
+                "SELECT (SELECT COUNT(*) FROM initiative),
+                        (SELECT COUNT(*) FROM workflow WHERE enabled = 1),
+                        (SELECT COUNT(*) FROM run)",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+            Ok((cards, counts.0, counts.1, counts.2))
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        found.0,
+        ["Big < -", "First < Waiting", "Waiting < -", "work < Big",]
+    );
+    assert_eq!(
+        (found.1, found.2, found.3),
+        (2, 0, 0),
+        "old rows kept, rule off"
+    );
+    let report = store.read(|c| Ok(invariants::check(c))).await.unwrap();
+    assert!(report.ok(), "{:#?}", report.failed());
 }

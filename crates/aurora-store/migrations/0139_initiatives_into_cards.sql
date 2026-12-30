@@ -1,0 +1,2 @@
+-- Initiatives and ideas become top cards. The work is done in code, see
+-- workflows/initiative_switch.rs; the old tables are kept as they are.

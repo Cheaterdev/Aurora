@@ -94,11 +94,13 @@ async fn populated_version_eight_database_gains_documents_and_keeps_its_data() {
 
     let conn = Connection::open(&path).unwrap();
     let count = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
-    assert_eq!(count("SELECT COUNT(*) FROM issue"), 1);
+    // The initiative became a card of its own.
+    assert_eq!(count("SELECT COUNT(*) FROM issue"), 2);
     assert_eq!(count("SELECT COUNT(*) FROM comment"), 1);
     assert_eq!(count("SELECT COUNT(*) FROM document_revision"), 1);
-    // The old event, two for the person's own team, document.created and two document.link_added.
-    assert_eq!(count("SELECT COUNT(*) FROM event"), 6);
+    // The old event, two for the person's own team, document.created and two document.link_added,
+    // and one for the card made from the initiative.
+    assert_eq!(count("SELECT COUNT(*) FROM event"), 7);
 
     // The table rules hold below the store too.
     let both = conn.execute(
