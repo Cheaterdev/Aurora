@@ -37,6 +37,7 @@
 //! | `type_id`, `priority` (`null` when none), `title`, `labels` (list of ids) | the issue now |
 //! | `actor_id` | the user who caused the event |
 //! | `in_open_cycle` | `true` while the issue is in its project's open cycle, whatever the project's cycle setting |
+//! | `whole_card` | `true` for a card with subtasks and no card above it; with `to_state_type` `completed` on `issue.moved`, the whole result is done |
 //! | `run_agent`, `run_agent_id`, `run_outcome` | the run of a `run.*` event: the agent's name and registry id, and the run's outcome (`success`, `failed`, `interrupted`, `canceled`, `stopped_by_budget`, `needs_person`, `limit_reached`; `succeeded` is accepted for `success`) |
 //! | `payload.<name>[.<name>...]` | a field of the event's payload (at most 5 names) |
 //!
@@ -311,6 +312,7 @@ enum Field {
     RunAgentId,
     RunOutcome,
     InOpenCycle,
+    WholeCard,
     Payload(Vec<String>),
 }
 
@@ -332,13 +334,14 @@ fn parse_field(name: &str) -> Result<Field, String> {
         "run_agent_id" => Field::RunAgentId,
         "run_outcome" => Field::RunOutcome,
         "in_open_cycle" => Field::InOpenCycle,
+        "whole_card" => Field::WholeCard,
         _ => {
             let Some(path) = name.strip_prefix("payload.") else {
                 return Err(format!(
                     "unknown field {name:?}; use column_id, state_type, from_column_id, \
                      to_column_id, from_state_type, to_state_type, assignee_id, type_id, \
-                     priority, title, labels, actor_id, run_agent, run_agent_id, run_outcome \
-                     or payload.<name>"
+                     priority, title, labels, actor_id, run_agent, run_agent_id, run_outcome, \
+                     in_open_cycle, whole_card or payload.<name>"
                 ));
             };
             let parts: Vec<String> = path.split('.').map(String::from).collect();
@@ -391,6 +394,7 @@ pub(crate) fn card_field_in(value: &Value) -> Option<String> {
                 Field::Title => Some("title"),
                 Field::Labels => Some("labels"),
                 Field::InOpenCycle => Some("in_open_cycle"),
+                Field::WholeCard => Some("whole_card"),
                 _ => None,
             }
             .map(String::from),
@@ -588,6 +592,7 @@ pub(crate) fn field_no_move_has(value: &Value) -> Option<&'static str> {
                 Field::RunAgentId => Some("run_agent_id"),
                 Field::RunOutcome => Some("run_outcome"),
                 Field::Payload(_) => Some("payload"),
+                Field::WholeCard => Some("whole_card"),
                 _ => None,
             },
         }
@@ -623,6 +628,7 @@ pub(crate) fn move_holds(
             priority: facts.priority.clone(),
             labels: facts.labels.clone(),
             in_open_cycle: facts.in_open_cycle,
+            whole_card: false,
         }),
         from_state,
         to_state: Some(to_state),
@@ -656,6 +662,7 @@ struct IssueFacts {
     priority: Option<String>,
     labels: Vec<i64>,
     in_open_cycle: bool,
+    whole_card: bool,
 }
 
 impl Facts {
@@ -670,6 +677,7 @@ impl Facts {
             Field::Title => issue.map(|i| json!(i.title)),
             Field::Labels => issue.map(|i| json!(i.labels)),
             Field::InOpenCycle => issue.map(|i| json!(i.in_open_cycle)),
+            Field::WholeCard => issue.map(|i| json!(i.whole_card)),
             Field::FromColumnId => self.payload["from"]
                 .get("column_id")
                 .filter(|v| v.is_i64())
@@ -798,6 +806,7 @@ fn facts_of(conn: &Connection, event: &Event) -> Result<Facts, StoreError> {
                     priority: r.get(7)?,
                     labels: Vec::new(),
                     in_open_cycle: false,
+                    whole_card: false,
                 })
             },
         )
@@ -814,6 +823,12 @@ fn facts_of(conn: &Connection, event: &Event) -> Result<Facts, StoreError> {
                 .query_map([issue.id], |r| r.get(0))?
                 .collect::<Result<_, _>>()?;
             issue.in_open_cycle = crate::cycles::in_open_cycle(conn, issue.id)?;
+            let top: bool = conn.query_row(
+                "SELECT parent_id IS NULL FROM issue WHERE id = ?1",
+                [issue.id],
+                |r| r.get(0),
+            )?;
+            issue.whole_card = top && crate::parents::has_subtasks(conn, issue.id)?;
             Some(issue)
         }
         None => None,

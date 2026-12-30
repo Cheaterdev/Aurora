@@ -182,6 +182,8 @@ fn condition_words(condition: &Value, depth: usize) -> String {
         ("to_state_type", "eq", state) => return format!("it goes to a {state} column"),
         ("in_open_cycle", "eq", "true") => return "it is in the open cycle".into(),
         ("in_open_cycle", "eq", "false") => return "it is not in the open cycle".into(),
+        ("whole_card", "eq", "true") => return "it is a top card with subtasks".into(),
+        ("whole_card", "eq", "false") => return "it is not a top card with subtasks".into(),
         _ => {}
     }
     let op = match op {

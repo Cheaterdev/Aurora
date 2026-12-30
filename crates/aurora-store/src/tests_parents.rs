@@ -271,6 +271,27 @@ async fn the_whole_is_checked_once_and_a_passed_check_completes_the_top() {
     step(&store).await;
     assert_eq!(state(&store, TOP).await, StateType::Completed);
     assert_eq!(check(&store).await, Some(TaskState::Done));
+
+    // A rule can tell the finished whole from a finished subtask.
+    let held = store
+        .read(|c| {
+            let condition = serde_json::json!({ "all": [
+                { "field": "whole_card", "op": "eq", "value": true },
+                { "field": "to_state_type", "op": "eq", "value": "completed" },
+            ]});
+            let mut held = Vec::new();
+            for event in crate::events::read_events(c, 0, Some(500), &Default::default())? {
+                if event.kind == "issue.moved"
+                    && crate::automations::condition_holds(c, &condition, &event)?
+                {
+                    held.push(event.entity_id);
+                }
+            }
+            Ok(held)
+        })
+        .await
+        .unwrap();
+    assert_eq!(held.len(), 1, "{held:?}");
 }
 
 #[tokio::test]
