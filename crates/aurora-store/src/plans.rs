@@ -397,7 +397,7 @@ fn plan_chat(conn: &Connection, issue: i64, viewer: i64) -> Result<Option<PlanCh
 }
 
 /// The project's idea column, made as its first column when it has none.
-fn idea_column(
+pub(crate) fn idea_column(
     tx: &Transaction<'_>,
     now: i64,
     actor: &Principal,

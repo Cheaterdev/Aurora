@@ -687,6 +687,11 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         name: "cycle_carry",
         sql: include_str!("../migrations/0135_cycle_carry.sql"),
     },
+    Migration {
+        version: 136,
+        name: "initiative_cards",
+        sql: include_str!("../migrations/0136_initiative_cards.sql"),
+    },
 ];
 
 /// Needs code besides its SQL: see [`crate::idea_conversion`].

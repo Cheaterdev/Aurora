@@ -507,7 +507,7 @@ fn set_labels(tx: &Transaction<'_>, issue_id: i64, labels: &[i64]) -> Result<(),
 }
 
 /// How many levels the chain from this issue up to its top-level ancestor has (top-level = 1).
-fn level_of(conn: &Connection, id: i64) -> Result<i64, StoreError> {
+pub(crate) fn level_of(conn: &Connection, id: i64) -> Result<i64, StoreError> {
     Ok(conn.query_row(
         "WITH RECURSIVE up(id, parent_id, level) AS (
              SELECT id, parent_id, 1 FROM issue WHERE id = ?1
@@ -520,7 +520,7 @@ fn level_of(conn: &Connection, id: i64) -> Result<i64, StoreError> {
 }
 
 /// How many levels the issue and everything below it have (a leaf = 1).
-fn height_of(conn: &Connection, id: i64) -> Result<i64, StoreError> {
+pub(crate) fn height_of(conn: &Connection, id: i64) -> Result<i64, StoreError> {
     Ok(conn.query_row(
         "WITH RECURSIVE sub(id, depth) AS (
              SELECT ?1, 1
