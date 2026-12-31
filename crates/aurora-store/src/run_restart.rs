@@ -272,17 +272,56 @@ pub(crate) fn rework(tx: &Transaction<'_>, now: i64, run_id: i64) -> Result<bool
     Ok(queue(tx, now, run_id, plan)?.is_some())
 }
 
+/// A person answered what `run_id` needed them for: queues its team once more,
+/// in the same workflow step; the answer is among the comments of the message
+/// rendered when it starts. `false` when this cannot be done: the card has
+/// moved on, the run cannot be made, or it was a reviewer's or a batch's run,
+/// which have their own way on.
+pub fn answered(tx: &Transaction<'_>, now: i64, run_id: i64) -> Result<bool, StoreError> {
+    let single: bool = tx.query_row(
+        "SELECT review_of IS NULL AND workflow_batch IS NULL FROM run WHERE id = ?1",
+        [run_id],
+        |row| row.get(0),
+    )?;
+    if !single || !rework(tx, now, run_id)? {
+        return Ok(false);
+    }
+    keep_step(tx, run_id)?;
+    Ok(true)
+}
+
+/// Puts the restart of `run_id` in the same workflow step, so that what follows
+/// a success still follows.
+fn keep_step(tx: &Transaction<'_>, run_id: i64) -> Result<(), StoreError> {
+    tx.execute(
+        "UPDATE run SET (workflow_id, workflow_version, workflow_node, workflow_link,
+                         workflow_round, workflow_message, plan_version) =
+             (SELECT workflow_id, workflow_version, workflow_node, workflow_link,
+                     workflow_round, workflow_message, plan_version
+              FROM run WHERE id = ?1)
+         WHERE restart_of = ?1",
+        [run_id],
+    )?;
+    Ok(())
+}
+
 /// Whether `run_id` is the second try of a run that could not finish, or a
-/// restart of that try.
+/// restart of that try. A person's answer in between starts the count again.
 pub(crate) fn had_second_try(conn: &Connection, run_id: i64) -> Result<bool, StoreError> {
     Ok(conn.query_row(
-        "WITH RECURSIVE earlier(id) AS (
-             SELECT restart_of FROM run WHERE id = ?1
+        "WITH RECURSIVE earlier(id, next) AS (
+             SELECT restart_of, created FROM run WHERE id = ?1
              UNION
-             SELECT r.restart_of FROM run r JOIN earlier e ON r.id = e.id
+             SELECT r.restart_of, r.created FROM run r JOIN earlier e ON r.id = e.id
          )
-         SELECT EXISTS (SELECT 1 FROM earlier e JOIN run r ON r.id = e.id
-                        WHERE r.outcome = 'needs_person')",
+         SELECT EXISTS (
+             SELECT 1 FROM earlier e JOIN run r ON r.id = e.id
+             WHERE r.outcome = 'needs_person'
+               AND NOT EXISTS (SELECT 1 FROM comment m JOIN user h ON h.id = m.author_id
+                               WHERE m.issue_id = r.issue_id AND m.deleted IS NULL
+                                 AND h.kind = 'human' AND m.body NOT LIKE '[Aurora]%'
+                                 AND m.created >= COALESCE(r.finished, r.created)
+                                 AND m.created <= e.next))",
         [run_id],
         |row| row.get(0),
     )?)
@@ -313,19 +352,10 @@ pub(crate) fn try_again(tx: &Transaction<'_>, now: i64, run_id: i64) -> Result<b
         attempt,
         keep_message: true,
     };
-    let Some(id) = queue(tx, now, run_id, plan)? else {
+    if queue(tx, now, run_id, plan)?.is_none() {
         return Ok(false);
-    };
-    // The same workflow step, so that what follows a success still follows.
-    tx.execute(
-        "UPDATE run SET (workflow_id, workflow_version, workflow_node, workflow_link,
-                         workflow_round, workflow_message, plan_version) =
-             (SELECT workflow_id, workflow_version, workflow_node, workflow_link,
-                     workflow_round, workflow_message, plan_version
-              FROM run WHERE id = ?1)
-         WHERE id = ?2",
-        [run_id, id],
-    )?;
+    }
+    keep_step(tx, run_id)?;
     Ok(true)
 }
 

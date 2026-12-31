@@ -987,6 +987,22 @@ pub(crate) fn clip(text: &str, max: usize) -> String {
     text.chars().take(max).collect()
 }
 
+/// Whether a run of the card waits or works; a question's run is not work on it.
+pub fn card_has_active(
+    conn: &Connection,
+    project_key: &str,
+    number: i64,
+) -> Result<bool, StoreError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM run r
+             JOIN issue i ON i.id = r.issue_id JOIN project p ON p.id = i.project_id
+             WHERE p.key = ?1 AND i.number = ?2 AND r.question_id IS NULL
+               AND r.status IN ('queued', 'starting', 'running'))",
+        params![project_key, number],
+        |row| row.get(0),
+    )?)
+}
+
 /// Records a new run and mints its key. `actor` is the user who asked, `None`
 /// for the system.
 ///

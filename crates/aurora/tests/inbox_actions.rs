@@ -16,6 +16,8 @@ const PASSWORD: &str = "Correct-Horse-Battery-9";
 const FORM: (&str, &str) = ("Content-Type", "application/x-www-form-urlencoded");
 const KEY: &str = "DEMO";
 const HOUR: i64 = 3_600_000;
+const QUEUED_AGAIN: &str = "SELECT COUNT(*) FROM run r JOIN issue i ON i.id = r.issue_id
+     WHERE i.number = 3 AND r.status = 'queued' AND r.restart_of IS NOT NULL";
 
 struct Resp {
     status: u16,
@@ -454,9 +456,14 @@ async fn confirm_and_send_back_change_the_card_as_its_own_page_does() {
 #[tokio::test]
 async fn an_answer_is_a_comment_on_the_card_and_settles_the_run() {
     let s = Server::start().await;
-    s.act("card", 3, "answer", &[("text", "Blue, please.")])
+    let to = s
+        .act("card", 3, "answer", &[("text", "Blue, please.")])
         .await;
+    assert_eq!(to, "/inbox?done=answered");
     assert!(!s.waits("card", 3).await);
+    // The team that asked is queued again.
+    assert_eq!(s.count(QUEUED_AGAIN).await, 1);
+    assert!(s.page(&to).await.contains("a team goes on with it"));
     assert_eq!(
         s.count(
             "SELECT COUNT(*) FROM comment m JOIN issue i ON i.id = m.issue_id
@@ -470,6 +477,37 @@ async fn an_answer_is_a_comment_on_the_card_and_settles_the_run() {
             .await,
         "Blue, please."
     );
+}
+
+#[tokio::test]
+async fn an_answer_that_starts_nothing_says_what_to_press() {
+    let s = Server::start().await;
+    s.store
+        .write(|tx| {
+            tx.execute("UPDATE agent SET enabled = 0", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let to = s
+        .act("card", 3, "answer", &[("text", "Blue, please.")])
+        .await;
+    assert_eq!(to, "/inbox?done=answered_waiting&card=DEMO-3");
+    assert_eq!(s.count(QUEUED_AGAIN).await, 0);
+    let page = s.page(&to).await;
+    assert!(page.contains("no run was started"), "{page}");
+    assert!(page.contains("href=\"/p/DEMO/3\""));
+    assert!(page.contains("press Start a run"));
+}
+
+#[tokio::test]
+async fn an_answer_that_names_a_team_leaves_the_start_to_the_mention() {
+    let s = Server::start().await;
+    let to = s
+        .act("card", 3, "answer", &[("text", "@bot use blue.")])
+        .await;
+    assert_eq!(to, "/inbox?done=answered");
+    assert_eq!(s.count(QUEUED_AGAIN).await, 0);
 }
 
 #[tokio::test]

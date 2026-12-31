@@ -225,6 +225,25 @@ fn resolve_mentions(conn: &Connection, body: &str) -> Result<Vec<Mentionable>, S
     .collect())
 }
 
+/// Whether a comment with this body on a card of the project calls an agent,
+/// that is, mentions one a mention starts.
+pub fn calls_agent(conn: &Connection, project_key: &str, body: &str) -> Result<bool, StoreError> {
+    let project = get_project(conn, project_key)?;
+    for user in resolve_mentions(conn, body)? {
+        let starts: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM agent a
+                 JOIN agent_project ap ON ap.agent_id = a.id AND ap.project_id = ?2
+                 WHERE a.user_id = ?1 AND a.enabled = 1 AND a.on_mention = 1)",
+            [user.id, project.id],
+            |row| row.get(0),
+        )?;
+        if starts {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 // ---- suggestions ----
 
 pub const MAX_CANDIDATES: usize = 20;

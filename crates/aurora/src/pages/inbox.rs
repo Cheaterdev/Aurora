@@ -126,6 +126,8 @@ pub(super) struct Params {
     kind: Option<String>,
     /// What a form just did, for the notice.
     done: Option<String>,
+    /// The card an answer started nothing on, as `KEY-n`.
+    card: Option<String>,
 }
 
 impl Params {
@@ -135,6 +137,7 @@ impl Params {
             project: Some(project.to_string()),
             kind: Some(kind.to_string()),
             done: None,
+            card: None,
         }
     }
 }
@@ -190,8 +193,33 @@ struct Data {
     teams: Teams,
     history: Vec<Entry>,
     notice: Option<&'static str>,
+    stuck: Option<(String, i64)>,
     error: Option<String>,
     now: i64,
+}
+
+/// `done` after an answer that started no run.
+pub(super) const NOTHING_STARTED: &str = "answered_waiting";
+
+/// The card named by `KEY-n`, when it is one.
+fn named_card(text: &str) -> Option<(String, i64)> {
+    let (key, number) = text.rsplit_once('-')?;
+    Some((key.to_string(), number.parse().ok()?))
+}
+
+/// Says which button goes on with an answered card nothing was started for.
+fn not_started(card: Option<&(String, i64)>) -> Markup {
+    html! {
+        @if let Some((key, number)) = card {
+            div.alert.flash role="status" {
+                section {
+                    "Answered: your comment is on the card, but no run was started. Open "
+                    a href={ "/p/" (key) "/" (number) } { (key) "-" (number) }
+                    " and press Start a run to go on."
+                }
+            }
+        }
+    }
 }
 
 /// The sentence after a form, by what it did.
@@ -199,7 +227,7 @@ fn notice(done: &str) -> Option<&'static str> {
     Some(match done {
         "confirmed" => "Confirmed: the card is completed.",
         "sent_back" => "Sent back: your reason is on the card.",
-        "answered" => "Answered: your comment is on the card.",
+        "answered" => "Answered: your comment is on the card and a team goes on with it.",
         "link_confirmed" => "The workflow link is confirmed.",
         "link_rejected" => "The workflow link is rejected.",
         "dismissed" => "The marker is dismissed.",
@@ -674,6 +702,7 @@ fn view(data: &Data) -> Markup {
             section.page.projects-page.list-page.narrow-page.inbox-page #list-page {
                 (listing::head("Inbox", Some(summary), html! {}))
                 (flash(data.notice, data.error.as_deref()))
+                (not_started(data.stuck.as_ref()))
                 @if !anything {
                     (empty_box(html! {
                         "Nothing waits for a person. Cards to confirm, runs that need an "
@@ -726,6 +755,11 @@ pub(super) async fn render(
     let id = principal.user_id;
     let filter = Filter::of(&params);
     let done = params.done.as_deref().and_then(notice);
+    let stuck = params
+        .card
+        .as_deref()
+        .filter(|_| params.done.as_deref() == Some(NOTHING_STARTED))
+        .and_then(named_card);
     let (status, error) = match error {
         Some((status, message)) => (status, Some(message)),
         None => (StatusCode::OK, None),
@@ -762,6 +796,7 @@ pub(super) async fn render(
                 teams,
                 history: inbox_triage::history(c, HISTORY_SHOWN)?,
                 notice: done,
+                stuck,
                 error,
                 now,
             })

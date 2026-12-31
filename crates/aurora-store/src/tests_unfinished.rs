@@ -2,10 +2,12 @@
 //! nothing that follows a success starts.
 
 use crate::Store;
+use crate::comments::{self, NewComment};
 use crate::inbox::{self, Kind};
 use crate::links::{self, LinkKind};
 use crate::outcome::Statement;
 use crate::reviews;
+use crate::run_restart;
 use crate::runs::{
     self, Limits, NewRun, Outcome, Promotion, Run, RunReason, RunStatus, create_run, get_run,
     mark_running_process,
@@ -130,6 +132,35 @@ async fn a_second_try_that_never_starts_leaves_the_question() {
     let second = runs_of(&store).await[1].id;
     assert!(finish(&store, second, 25, Outcome::new(RunStatus::Canceled)).await);
     assert_eq!(asked(&store).await.len(), 1);
+    store.close().await;
+}
+
+#[tokio::test]
+async fn a_persons_answer_queues_the_team_again_with_a_fresh_second_try() {
+    let (_dir, store, agent, _) = world().await;
+    let first = started(&store, agent, "TRK", 1).await;
+    end(&store, first, Statement::Silent, Some("Which account?")).await;
+    let went_on = store
+        .write(move |tx| {
+            let actor = test_actor(tx);
+            let new = NewComment {
+                body: "The second one.".into(),
+                parent: None,
+            };
+            comments::add_comment(tx, 25, &actor, "TRK", 1, new)?;
+            run_restart::answered(tx, 25, first)
+        })
+        .await
+        .unwrap();
+    assert!(went_on);
+    let again = runs_of(&store).await[1].clone();
+    assert_eq!(again.restart_of, Some(first));
+    assert_eq!(promote(&store).await, [again.id]);
+
+    // The answer started the count again.
+    end(&store, again.id, stuck(), None).await;
+    assert_eq!(runs_of(&store).await.len(), 3);
+    assert!(asked(&store).await.is_empty());
     store.close().await;
 }
 

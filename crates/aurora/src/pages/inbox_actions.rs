@@ -11,7 +11,8 @@ use aurora_store::inbox_triage;
 use aurora_store::projects::Rejection;
 use aurora_store::rusqlite::Transaction;
 use aurora_store::{
-    Store, StoreError, confirmation, coordinator_model, now_millis, workflow_engine,
+    Store, StoreError, confirmation, coordinator_model, now_millis, run_restart, runs,
+    workflow_engine,
 };
 use axum::extract::State;
 use axum::response::{IntoResponse, Redirect, Response};
@@ -19,7 +20,7 @@ use axum::{Extension, Form};
 use serde::Deserialize;
 
 use super::contexts::{apply, normalize};
-use super::inbox::{self, Params};
+use super::inbox::{self, NOTHING_STARTED, Params};
 use crate::routes::ApiError;
 
 /// What an inline action does.
@@ -27,7 +28,8 @@ use crate::routes::ApiError;
 enum Action {
     Confirm,
     SendBack,
-    /// A comment on the card, which answers a run that needs a person.
+    /// A comment on the card, which answers a run that needs a person, and
+    /// the next run of the team that asked.
     Answer,
     ConfirmLink(i64),
     RejectLink(i64),
@@ -100,6 +102,7 @@ impl Action {
         self,
         tx: &Transaction<'_>,
         by: &Principal,
+        item: &Item,
         key: &str,
         number: i64,
         text: &str,
@@ -113,7 +116,15 @@ impl Action {
                     body: text.to_string(),
                     parent: None,
                 };
-                comments::add_comment(tx, now, by, key, number, comment).map(drop)
+                comments::add_comment(tx, now, by, key, number, comment)?;
+                // An agent named in the answer is started by the mention.
+                if !comments::calls_agent(tx, key, text)? {
+                    let asked = item.signals.iter().find(|s| s.kind == Kind::NeedsPerson);
+                    if let Some(run) = asked.and_then(|s| s.run_id) {
+                        run_restart::answered(tx, now, run)?;
+                    }
+                }
+                Ok(())
             }
             Action::ConfirmLink(id) => workflow_engine::confirm(tx, now, by, key, id).map(drop),
             Action::RejectLink(id) => workflow_engine::reject(tx, now, by, key, id).map(drop),
@@ -227,6 +238,7 @@ pub(super) async fn act(
         return answer(store, principal, back, result, "").await;
     }
     let (key, number) = (form.project.trim().to_string(), form.number);
+    let (card_key, card_text) = (key.clone(), text.clone());
     let fingerprint = serde_json::json!([
         key,
         subject.as_str(),
@@ -257,11 +269,30 @@ pub(super) async fn act(
                 ))
                 .into());
             }
-            action.perform(tx, &by, &key, number, &text)
+            action.perform(tx, &by, &item, &key, number, &text)
         },
     )
     .await;
-    answer(store, principal, back, result, action.word()).await
+    let mut done = action.word().to_string();
+    if matches!(action, Action::Answer)
+        && result.is_ok()
+        && !goes_on(&store, &card_key, number, card_text).await?
+    {
+        done = format!("{NOTHING_STARTED}&card={card_key}-{number}");
+    }
+    answer(store, principal, back, result, &done).await
+}
+
+/// Whether somebody takes the answered card up: a run of it waits or works, or
+/// the answer names an agent, whose run the mention makes a moment later.
+async fn goes_on(store: &Store, key: &str, number: i64, text: String) -> Result<bool, ApiError> {
+    let key = key.to_string();
+    let found = store
+        .read(move |c| {
+            Ok(runs::card_has_active(c, &key, number)? || comments::calls_agent(c, &key, &text)?)
+        })
+        .await?;
+    Ok(found)
 }
 
 #[derive(Deserialize)]
