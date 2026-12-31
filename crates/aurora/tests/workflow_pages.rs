@@ -203,7 +203,7 @@ async fn a_definition_is_checked_and_saved_from_its_text_and_its_fields() {
         for part in [
             "href=\"/p/WEB/workflow-import?template=starter\"",
             "<strong>Starter</strong>",
-            "title=\"Builder, Validator, Tester\">+3</span>",
+            "<span class=\"val-chip\">Splitter</span>",
             "href=\"/p/WEB/workflow-new\"",
             "href=\"/p/WEB/workflow-import?file=1\"",
         ] {
@@ -213,9 +213,9 @@ async fn a_definition_is_checked_and_saved_from_its_text_and_its_fields() {
     // One row for each role, and the project's agents to pick from.
     for part in [
         "name=\"role.Coordinator\"",
-        "name=\"role.Tester\"",
+        "name=\"role.Splitter\"",
         "<option value=\"bot\">bot</option>",
-        "7 roles need an agent",
+        "3 roles need an agent",
     ] {
         assert!(import.body.contains(part), "{part}: {}", import.body);
     }
@@ -1097,17 +1097,9 @@ async fn the_switch_the_pause_and_the_import_work_from_the_pages() {
         .await;
     assert_eq!(copy["definition"]["budget"]["max_runs_per_day"], 7);
 
-    let roles = [
-        "Coordinator",
-        "Planner",
-        "Splitter",
-        "Dispatcher",
-        "Builder",
-        "Validator",
-        "Tester",
-    ]
-    .map(|role| format!("{role} = bot"))
-    .join("\n");
+    let roles = ["Coordinator", "Planner", "Splitter"]
+        .map(|role| format!("{role} = bot"))
+        .join("\n");
     let starter = server
         .post(import, &[("template", "starter"), ("roles", &roles)])
         .await;

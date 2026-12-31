@@ -473,7 +473,9 @@ pub(crate) fn brief(conn: &Connection, issue_id: i64) -> Result<String, StoreErr
          or large, team: the name of one listed above, depends_on: task keys, or existing cards \
          of the project as {key}-n) and \
          `coverage` (requirement_id, tasks), covering every must requirement. Tasks that look like existing cards are flagged for the person who \
-         decides, so do not repeat work the project already has.\n"
+         decides, so do not repeat work the project already has. Propose no task only to review \
+         or check another one's work: Aurora has a different agent review every task that is \
+         finished.\n"
     ));
     Ok(text)
 }

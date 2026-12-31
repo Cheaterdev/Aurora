@@ -410,10 +410,6 @@ fn role_about(template: &Template, role: &str) -> String {
             "Coordinator" => "Sorts new cards that wait in the wanted column",
             "Planner" => "Writes the plan; reviews a request to remove a card",
             "Splitter" => "Cuts a big plan into smaller cards",
-            "Dispatcher" => "Checks that a card is ready to build",
-            "Builder" => "Builds the card and says what changed",
-            "Validator" => "Reviews the work against the plan",
-            "Tester" => "Tests the work and reports",
             _ => "",
         };
         if !known.is_empty() {

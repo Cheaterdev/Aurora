@@ -184,14 +184,7 @@ fn board(dir: &Path) -> Board {
     workflow["burst"] = json!({"changes": 1000, "window_seconds": 1});
     workflow["budget"] = json!({"max_runs_per_day": 1000});
     let mut roles = json!({"Coordinator": "sorter"});
-    for role in [
-        "Planner",
-        "Splitter",
-        "Dispatcher",
-        "Builder",
-        "Validator",
-        "Tester",
-    ] {
+    for role in ["Planner", "Splitter"] {
         roles[role] = json!("worker");
     }
     board.ok(

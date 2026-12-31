@@ -1157,7 +1157,7 @@ Agent steps are off unless `AURORA_WORKFLOW_ENGINE=1` is set. These are open.
 - `stop_runs` ending a live agent process.
 - A failed batch item whose link meets a pause, a confirmation or a limit.
 - Template updates over the API or MCP, and the starter's chain from planner to
-  tester.
+  splitter.
 
 ## What is refused
 
@@ -1323,10 +1323,15 @@ another workflow. It answers `200`, writes nothing and offers the update:
 Aurora ships two templates: give `"starter"` or `"card-webhook"` as `template`
 (the second is described [below](#the-card-webhook-template)). The starter's
 roles are
-Coordinator, Planner, Splitter, Dispatcher, Builder, Validator and Tester. Moving
-a card into an unstarted column starts the planner, and each successful run
-starts the next role. A later Aurora with a higher version of it offers the
-update as above.
+Coordinator, Planner and Splitter. Moving a card into an unstarted column starts
+the planner, and its successful run starts the splitter. A later Aurora with a
+higher version of it offers the update as above.
+
+The starter builds and reviews nothing. A card is built when its team is
+assigned or the coordinator takes it, and Aurora has
+[every finished card reviewed](review.md#the-review-every-card-gets), so a
+workflow needs no step that builds or reviews the card again: such a step would
+do the work twice.
 
 #### Triage
 

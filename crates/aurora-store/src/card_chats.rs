@@ -406,7 +406,9 @@ pub fn run_message(conn: &Connection, run_id: i64, resumed: bool) -> Result<Stri
             "Change no file and no code. You plan under this card: with the Aurora tools \
              `create_issue` (with `parent` {project}-{number} or a card under it), `update_issue`, \
              `link_issues` and `unlink_issues` you may create, edit and link its subtasks, and \
-             nothing outside it. A new subtask starts nothing."
+             nothing outside it. A new subtask starts nothing. Create no subtask only to review \
+             or check another one's work: Aurora has a different agent review every task that \
+             is finished."
         )
     } else {
         "This run only reads: change no file, card or code, and create no task. Give your \

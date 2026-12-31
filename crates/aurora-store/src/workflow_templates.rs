@@ -63,7 +63,7 @@ pub fn shipped_list() -> Vec<Shipped> {
     [
         (
             STARTER_NAME,
-            "Triages, plans, builds and tests a card, and reviews a request to remove one.",
+            "Triages, plans and splits a card, and reviews a request to remove one.",
         ),
         (CARD_WEBHOOK_NAME, "Sends a webhook whenever a card moves."),
     ]
