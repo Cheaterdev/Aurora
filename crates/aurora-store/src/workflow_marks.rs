@@ -40,7 +40,7 @@ impl ItemMark {
     /// Takes the next line of an answer into `marks`, which so always holds the
     /// marks the text ends with: any other line that is not empty drops them.
     pub fn follow(marks: &mut Vec<ItemMark>, line: &str) {
-        if line.trim().is_empty() {
+        if line.trim().is_empty() || crate::outcome::Statement::in_line(line).is_some() {
             return;
         }
         match ItemMark::in_line(line) {

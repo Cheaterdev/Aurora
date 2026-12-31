@@ -10,7 +10,7 @@
 //!   and a short target are kept: the program of a command, the file name of a
 //!   path, the host of an address; never arguments or contents.
 
-use aurora_store::outcome::{MAX_REFUSED, MAX_REFUSED_CHARS, Refused};
+use aurora_store::outcome::{MAX_REFUSED, MAX_REFUSED_CHARS, Refused, Statement};
 use aurora_store::workflow_marks::ItemMark;
 use aurora_store::workflow_plan::PlanVerdict;
 use serde_json::{Map, Value};
@@ -35,7 +35,7 @@ pub fn question_in(line: &str) -> Option<String> {
 
 /// What a result line says: the question its text ends with, and what was
 /// refused.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct FinalReport {
     pub question: Option<String>,
     pub refused: Vec<Refused>,
@@ -43,6 +43,8 @@ pub struct FinalReport {
     pub verdict: Option<PlanVerdict>,
     /// What the last lines say about the items of a batch.
     pub items: Vec<ItemMark>,
+    /// Whether the agent says it finished the task.
+    pub statement: Statement,
 }
 
 pub fn claude_final(object: &Map<String, Value>) -> Option<FinalReport> {
@@ -50,7 +52,15 @@ pub fn claude_final(object: &Map<String, Value>) -> Option<FinalReport> {
         return None;
     }
     let text = object.get("result").and_then(Value::as_str);
-    let last = text.and_then(|text| text.lines().rev().find(|line| !line.trim().is_empty()));
+    // A statement of the result may follow the question or the verdict.
+    let last = text.and_then(|text| {
+        text.lines()
+            .rev()
+            .find(|line| !line.trim().is_empty() && Statement::in_line(line).is_none())
+    });
+    let statement = text
+        .and_then(Statement::at_end)
+        .unwrap_or(Statement::Silent);
     let items = text.map(ItemMark::at_end).unwrap_or_default();
     let question = last.and_then(question_in);
     let verdict = last.and_then(PlanVerdict::in_line);
@@ -64,6 +74,7 @@ pub fn claude_final(object: &Map<String, Value>) -> Option<FinalReport> {
         refused,
         verdict,
         items,
+        statement,
     })
 }
 
@@ -123,8 +134,34 @@ mod tests {
         let asks = report(r#"{"type":"result","result":"Done.\nNEEDS_PERSON: A or B?\n"}"#);
         assert_eq!(asks.unwrap().question.as_deref(), Some("A or B?"));
         let quotes = report(r#"{"type":"result","result":"NEEDS_PERSON: x\nNot needed."}"#);
-        assert_eq!(quotes.unwrap(), FinalReport::default());
+        assert_eq!(quotes.unwrap().question, None);
         assert_eq!(report(r#"{"type":"assistant"}"#), None);
+    }
+
+    #[test]
+    fn the_result_text_states_whether_the_task_is_finished() {
+        let said = |text: &str| {
+            let line = serde_json::json!({"type": "result", "result": text}).to_string();
+            report(&line).unwrap()
+        };
+        assert_eq!(said("Done.\nFINISHED\n").statement, Statement::Finished);
+        assert_eq!(
+            said("NOT_FINISHED: the file cannot be written").statement,
+            Statement::NotFinished("the file cannot be written".into())
+        );
+        assert_eq!(said("I have FINISHED it.").statement, Statement::Silent);
+        assert_eq!(
+            said("FINISHED\nOne more note.").statement,
+            Statement::Silent
+        );
+        for text in ["PLAN_OK\nFINISHED", "FINISHED\nPLAN_OK"] {
+            let found = said(text);
+            assert_eq!(found.statement, Statement::Finished, "{text}");
+            assert_eq!(found.verdict, Some(PlanVerdict::Ok), "{text}");
+        }
+        let marks = said("ITEM 1: DONE\nFINISHED");
+        assert_eq!(marks.items.len(), 1);
+        assert_eq!(marks.statement, Statement::Finished);
     }
 
     #[test]

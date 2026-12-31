@@ -13,6 +13,9 @@
 //!
 //! A person who moves the card into a completed column by hand confirms it.
 //!
+//! A card whose agent reports it finished becomes `ready` by itself
+//! ([`finished`]), marked or not.
+//!
 //! The rule is the execution gate [`NeedsPerson`]; the completion policy asks
 //! it where it always checked the rule.
 
@@ -26,7 +29,9 @@ use crate::comments::{self, NewComment};
 use crate::completion::Refusal;
 use crate::gates::{self, Block, Gate, Lasting, Lift, Mover, Operation, Owner, Subject, Verdict};
 use crate::issues::{self, IssueDetail, MoveTarget};
-use crate::projects::{Rejection, StateType, conflict, emit, get_project, invalid, not_found};
+use crate::projects::{
+    Rejection, StateType, conflict, emit, emit_as, get_project, invalid, not_found,
+};
 
 pub const MAX_NOTE_CHARS: usize = 4000;
 
@@ -252,6 +257,71 @@ pub(crate) fn mark_ready(
         "UPDATE issue_confirmation SET state = 'ready', note = ?1, changed = ?2
          WHERE issue_id = ?3",
         params![note, now, issue_id],
+    )?;
+    Ok(())
+}
+
+/// The run `run_id` reports its card finished. Until a review step exists the
+/// card stays open and waits for a person, with or without a mark. A card
+/// whose work has not begun (and that got no commit) is left alone: the run
+/// did something else with it, such as triage.
+pub(crate) fn finished(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: Option<i64>,
+    run_id: i64,
+    committed: bool,
+) -> Result<(), StoreError> {
+    let (issue_id, project_id, column, agent): (i64, i64, StateType, String) = tx.query_row(
+        "SELECT i.id, i.project_id, c.state_type, u.name
+         FROM run r
+         JOIN issue i ON i.id = r.issue_id
+         JOIN \"column\" c ON c.id = i.column_id
+         JOIN agent a ON a.id = r.agent_id
+         JOIN user u ON u.id = a.user_id
+         WHERE r.id = ?1 AND i.archived = 0",
+        [run_id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+    )?;
+    let built = column == StateType::Started || (column == StateType::Unstarted && committed);
+    if !built {
+        return Ok(());
+    }
+    let note = format!(
+        "{agent} reports the task finished. Nothing has reviewed it: look at the work and the \
+         handoff comment."
+    );
+    // An agent's own note on what to look at stays.
+    let changed = tx.execute(
+        "INSERT INTO issue_confirmation (issue_id, state, note, changed)
+         VALUES (?1, 'ready', ?2, ?3)
+         ON CONFLICT (issue_id) DO UPDATE SET
+             state = 'ready', note = excluded.note, changed = excluded.changed
+         WHERE issue_confirmation.state <> 'ready'",
+        params![issue_id, note, now],
+    )?;
+    if changed > 0 {
+        emit_as(
+            tx,
+            now,
+            actor,
+            Some(project_id),
+            "issue",
+            issue_id,
+            "issue.ready_for_confirmation",
+            &json!({ "state": "ready_for_confirmation", "run_id": run_id }),
+        )?;
+    }
+    Ok(())
+}
+
+/// A later run on the card says the task is not finished after all: there is
+/// nothing to confirm until it is.
+pub(crate) fn unfinished(tx: &Transaction<'_>, now: i64, run_id: i64) -> Result<(), StoreError> {
+    tx.execute(
+        "UPDATE issue_confirmation SET state = 'required', note = '', changed = ?1
+         WHERE state = 'ready' AND issue_id = (SELECT issue_id FROM run WHERE id = ?2)",
+        params![now, run_id],
     )?;
     Ok(())
 }

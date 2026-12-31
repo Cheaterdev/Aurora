@@ -511,34 +511,24 @@ async fn running_run(server: &Server, repo: &Path) -> (String, PathBuf) {
 }
 
 #[tokio::test]
-async fn the_check_judges_the_commit_of_the_run_that_asks() {
+async fn an_agent_at_work_on_a_card_is_refused_before_any_check() {
     let server = start().await;
     let api = &server.api;
     let dir = tempfile::tempdir().unwrap();
     let (repo, _) = repository(&dir.path().join("repo"), "work", false);
-    let base = tip(&repo);
-    let (key, copy) = running_run(&server, &repo).await;
-    require_unchanged(api, &repo, &base).await;
-    // The configured folder, where the base branch is, passes.
-    git(&repo, &["diff", "--quiet", &base, "HEAD"]);
-    std::fs::write(copy.join("broken.txt"), "broken\n").unwrap();
-    git(&copy, &["add", "-A"]);
-    git(&copy, &["commit", "-q", "-m", "break it"]);
-    let broken = git(&copy, &["rev-parse", "HEAD"]);
+    let (key, _) = running_run(&server, &repo).await;
+    api.check_policy(&["--exit", "0"]).await;
     let done = api.column("completed").await;
     let before = api.column_of(1).await;
 
-    assert_refused_on(&api.move_to(&key, 1, done, None).await, &broken);
+    let refused = api.move_to(&key, 1, done, None).await;
+    assert_eq!(refused.status, 409, "{}", refused.body);
+    assert_eq!(
+        refused.body["refusal"]["rule"], "own_card",
+        "{}",
+        refused.body
+    );
     assert_eq!(api.column_of(1).await, before);
-
-    git(&copy, &["rm", "-q", "broken.txt"]);
-    git(&copy, &["commit", "-q", "-m", "fix it"]);
-    let moved = api.move_to(&key, 1, done, None).await;
-    assert_eq!(moved.status, 200, "{}", moved.body);
-    let left = std::fs::read_dir(server._dir.path().join("checks"))
-        .unwrap()
-        .count();
-    assert_eq!(left, 0, "the copy was not removed");
 }
 
 #[tokio::test]

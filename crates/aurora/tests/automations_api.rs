@@ -333,7 +333,7 @@ fn a_rule_starts_an_agent_with_a_named_context_and_reacts_when_the_run_ends() {
         "/api/v1/agents",
         Some(
             json!({"name": "bot", "command": fake_agent().display().to_string(),
-                    "projects": ["TRK"]}),
+                    "args": ["--say", "FINISHED"], "projects": ["TRK"]}),
         ),
     );
     // An agent that is not registered for the project cannot be started.

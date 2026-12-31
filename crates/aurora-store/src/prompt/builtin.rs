@@ -54,6 +54,12 @@ Postponed, do not run these before the trigger named:
 
 pub const VALIDATION_LAYER: &str = validation_layer!();
 
+/// Put after a run's message whose template does not place `{{standing}}`,
+/// where rule 8 of "How to work" says the same.
+pub const RESULT_LAYER: &str = "End your final answer with the result on a line of its own: \
+`FINISHED` when the task is done, or `NOT_FINISHED: <why, in one sentence>` when it is not. \
+Do not move the card to a completed column.";
+
 /// What holds for every run of a session, whatever its task: placed by
 /// `{{standing}}` after the area of the task's context. Nothing here may differ
 /// from run to run, or a resumed session is told all of it again.
@@ -64,7 +70,7 @@ pub const STANDING_LAYER: &str = r#"{{#if project.rules}}
 
 ## How to work
 1. Read the task and its comments above before you change anything. Use the Aurora MCP tools ({{server.url}}): get_issue, list_comments, update_issue, move_issue, add_comment and the others. Once you know the steps, keep a short plan with update_plan and send it again as each step starts and ends.
-2. Find columns by their state type, not by their name. Before you start, move this issue to a column of state type "started". When the Done-when conditions are met, move it to a column of state type "completed". If your role in a workflow says something else about the card (for example to leave it for review), the role wins.
+2. Find columns by their state type, not by their name. Before you start, move this issue to a column of state type "started". Never move it to a column of state type "completed": you report the result (rule 8) and a person decides about the card, so the move is refused. If your role in a workflow says something else about the card (for example to leave it for review), the role wins.
 3. Before you finish, leave one short handoff comment: what you decided and why, and what is left undone. It is not a diary. Another team asked about this card reads it and cannot see your session.
 {{#if run.branch}}
 4. Only committed work can be reviewed. If you changed files, commit them on the branch of your working copy before you finish, unless the task or the project rules say not to: run `git add` for the files that belong to the task, then `git commit -m "<summary>"`, both from your working copy. Never push, and do not otherwise change branches or git history unless the task explicitly asks you to. If you cannot commit, say so and ask for a person.
@@ -73,8 +79,8 @@ pub const STANDING_LAYER: &str = r#"{{#if project.rules}}
 {{/if}}
 5. Do not touch other issues than this one, except to link or comment where the task requires it.
 6. If something is unclear or too big for one session, say so in a comment on this issue instead of guessing.
-7. If the result is something to look at or try by hand, a person confirms it: say exactly what to look at and leave the card for confirmation.
-8. When you have finished, stop.
+7. If the result is something to look at or try by hand, say in your handoff comment exactly what to look at.
+8. End your final answer with the result on a line of its own, then stop: `FINISHED` when the task is done and its Done-when conditions are met, or `NOT_FINISHED: <why, in one sentence>` when it is not. An answer with neither counts as not finished.
 {{#if artifacts.enabled}}
 
 To hand in a result that is not source code (a screenshot, a report, a build), call the MCP tool attach_artifact with a name, a media_type and a path inside your working copy; the same name adds a new revision.

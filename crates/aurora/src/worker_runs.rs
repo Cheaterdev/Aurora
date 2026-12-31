@@ -314,27 +314,26 @@ fn read_only(session: &mut SessionStart, adapter: Option<&'static adapter::Adapt
         .splice(0..0, args.iter().map(|arg| arg.to_string()));
 }
 
-/// What a finished question's run answered, read back from its output as the
-/// worker streamed it.
-async fn answered(store: &Store, run_id: i64) -> ApiResult<Option<String>> {
-    let found = store
+type Said = (
+    crate::runner::adapter::claude::provider::report::FinalReport,
+    Option<String>,
+);
+
+/// What a finished run said at its end and, for a question's run, what it
+/// answered: both read back from its output as the worker streamed it.
+async fn said(store: &Store, run_id: i64) -> ApiResult<Option<Said>> {
+    let (agent, question) = store
         .read(move |c| {
-            if !questions::is_question(c, run_id)? {
-                return Ok(None);
-            }
             let agent = agents::agent_config(c, runs::get_run(c, run_id)?.run.agent_id)?;
-            Ok(Some(agent))
+            Ok((agent, questions::is_question(c, run_id)?))
         })
         .await?;
-    let Some(agent) = found else {
-        return Ok(None);
-    };
     let adapter = adapter::for_agent(
         agent.tool.as_deref(),
         agent.private.as_ref().map_or("", |p| p.command.as_str()),
     );
     let path = runs::transcript_path(&transcript::data_dir(store), run_id);
-    let read = tokio::task::spawn_blocking(move || -> std::io::Result<Option<String>> {
+    let read = tokio::task::spawn_blocking(move || -> std::io::Result<_> {
         let feed = runner::usage::Feed::new(adapter);
         let mut printed = String::new();
         let mut at = 0;
@@ -349,17 +348,20 @@ async fn answered(store: &Store, run_id: i64) -> ApiResult<Option<String>> {
             at = page.next;
         }
         feed.finish();
-        Ok(runner::answer_of(adapter, feed.last_words(), &printed))
+        let answer = question
+            .then(|| runner::answer_of(adapter, feed.last_words(), &printed))
+            .flatten();
+        Ok((feed.final_report(), answer))
     })
     .await;
     match read {
-        Ok(Ok(answer)) => Ok(answer),
+        Ok(Ok(said)) => Ok(Some(said)),
         Ok(Err(err)) => {
-            tracing::warn!(run = run_id, error = %err, "could not read what a run answered");
+            tracing::warn!(run = run_id, error = %err, "could not read what a run said");
             Ok(None)
         }
         Err(err) => {
-            tracing::warn!(run = run_id, error = %err, "could not read what a run answered");
+            tracing::warn!(run = run_id, error = %err, "could not read what a run said");
             Ok(None)
         }
     }
@@ -936,7 +938,14 @@ pub(crate) async fn finish(
     outcome.transcript = outputs
         .close(&store, worker_id, run_id, &body.lease_id)
         .await?;
-    outcome.answer = answered(&store, run_id).await?;
+    if let Some((report, answer)) = said(&store, run_id).await? {
+        outcome.question = report.question;
+        outcome.refused = report.refused;
+        outcome.plan_verdict = report.verdict;
+        outcome.item_marks = report.items;
+        outcome.statement = Some(report.statement);
+        outcome.answer = answer;
+    }
     idem::json(&store, StatusCode::OK, move |tx| {
         let now = now_millis();
         if let Some(changes) = &body.changes

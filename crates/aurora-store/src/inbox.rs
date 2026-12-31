@@ -258,7 +258,8 @@ const SIGNALS: &str = concat!(
             COALESCE(r.finished, r.created),
             'the run of ' || u.name || ' ended needing a person'
                 || CASE WHEN COALESCE(r.outcome_reason, '') = '' THEN ''
-                        ELSE ': ' || r.outcome_reason END,
+                        ELSE ': ' || r.outcome_reason END
+                || COALESCE(' (' || json_extract(r.outcome_detail, '$.why') || ')', ''),
             'the agent does not go on with the card until someone answers',
             r.id, NULL, NULL, NULL
      FROM run r

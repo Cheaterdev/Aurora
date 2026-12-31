@@ -1359,6 +1359,8 @@ mod tests_move_rules;
 #[cfg(test)]
 mod tests_notes;
 #[cfg(test)]
+mod tests_own_card;
+#[cfg(test)]
 mod tests_parents;
 #[cfg(test)]
 mod tests_plans;

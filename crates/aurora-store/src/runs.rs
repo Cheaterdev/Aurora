@@ -145,7 +145,7 @@ use crate::cycles;
 use crate::gates;
 use crate::issues::{self, MoveTarget};
 use crate::notifications;
-use crate::outcome::{self, Refused, RepoEvidence, RunOutcome};
+use crate::outcome::{self, Refused, RepoEvidence, RunOutcome, Statement};
 use crate::projects::{StateType, conflict, emit_as, invalid, not_found, refusal};
 use crate::workflow_engine::{RunStep, step_columns, step_row};
 use crate::workflow_marks::ItemMark;
@@ -2501,6 +2501,9 @@ pub struct Outcome {
     pub item_marks: Vec<ItemMark>,
     /// What the agent said at its end; kept only for a question's run.
     pub answer: Option<String>,
+    /// Whether the agent says it finished the task; `None` when nobody read
+    /// its answer.
+    pub statement: Option<Statement>,
 }
 
 /// The state of a finished transcript file.
@@ -2536,6 +2539,7 @@ impl Outcome {
             plan_verdict: None,
             item_marks: Vec::new(),
             answer: None,
+            statement: None,
         }
     }
 
@@ -2672,7 +2676,8 @@ pub fn finish_run(
     if let (Some(hit), Some(map)) = (outcome.limit_hit, payload.as_object_mut()) {
         map.insert("limit_hit".into(), json!({ "reset_at": hit.reset_at }));
     }
-    let report = report_of(&outcome);
+    let mut report = report_of(&outcome);
+    report.works = !question && works_on_card(tx, run_id)?;
     // A limited run that is restarted is not yet a matter for a person; the
     // Inbox hears of it when the restarts end.
     // A question is not asked again by itself: its answer says why it failed.
@@ -2684,10 +2689,25 @@ pub fn finish_run(
         outcome.status,
         outcome.limit_hit.is_some(),
         outcome.budget_stop.is_some(),
-        report.question.is_some() || !report.refused.is_empty(),
+        report.needs_person(),
     ) {
         let reason = outcome_reason(ending, &outcome, &report);
         let mut detail = serde_json::Map::new();
+        let result = report
+            .result()
+            .filter(|_| outcome.status == RunStatus::Succeeded && report.works);
+        if let Some(result) = result {
+            detail.insert("result".into(), json!(result));
+            match &report.statement {
+                Some(Statement::NotFinished(why)) if !why.is_empty() => {
+                    detail.insert("why".into(), json!(why));
+                }
+                Some(Statement::Silent) if report.question.is_none() => {
+                    detail.insert("why".into(), json!("the agent stated no result"));
+                }
+                _ => {}
+            }
+        }
         if let Some(question) = &report.question {
             detail.insert("question".into(), json!(question));
         }
@@ -2759,6 +2779,24 @@ pub fn finish_run(
         if ending.notifies() && restart.is_none() && !question {
             notifications::add_for_run(tx, now, run_id, ending)?;
         }
+        match result {
+            Some(RESULT_FINISHED) if ending == RunOutcome::Success => {
+                let head_moved = worktree
+                    .as_ref()
+                    .and_then(|end| end.evidence.as_ref())
+                    .is_some_and(|repo| repo.head_moved);
+                crate::confirmation::finished(tx, now, actor, run_id, head_moved)?;
+            }
+            // Silence takes nothing back: an earlier run's finished work
+            // still waits for its person.
+            Some(RESULT_NOT_FINISHED)
+                if report.question.is_some()
+                    || matches!(report.statement, Some(Statement::NotFinished(_))) =>
+            {
+                crate::confirmation::unfinished(tx, now, run_id)?;
+            }
+            _ => {}
+        }
     }
     emit_as(
         tx,
@@ -2814,15 +2852,63 @@ pub fn finish_run(
     Ok(true)
 }
 
+const RESULT_FINISHED: &str = "finished";
+const RESULT_NOT_FINISHED: &str = "not_finished";
+
 /// What the agent said at its end, within the caps and without keys.
 struct Report {
     question: Option<String>,
     refused: Vec<Refused>,
+    statement: Option<Statement>,
+    /// The run works on its card, so it owes a result. One that answers a
+    /// question, checks a plan or checks a whole card does not.
+    works: bool,
+}
+
+impl Report {
+    /// The agent's own statement decides; refused actions count only when
+    /// there is none to go by.
+    fn needs_person(&self) -> bool {
+        match &self.statement {
+            Some(Statement::Finished) => self.question.is_some(),
+            Some(Statement::NotFinished(_)) => true,
+            Some(Statement::Silent) if self.works => true,
+            _ => self.question.is_some() || !self.refused.is_empty(),
+        }
+    }
+
+    fn result(&self) -> Option<&'static str> {
+        self.statement.as_ref().map(|said| {
+            if *said == Statement::Finished && self.question.is_none() {
+                RESULT_FINISHED
+            } else {
+                RESULT_NOT_FINISHED
+            }
+        })
+    }
+}
+
+fn works_on_card(conn: &Connection, run_id: i64) -> Result<bool, StoreError> {
+    Ok(conn.query_row(
+        "SELECT workflow_link IS NOT ?2
+             AND NOT EXISTS (SELECT 1 FROM whole_check w
+                             WHERE w.issue_id = run.issue_id AND w.state = 'running')
+         FROM run WHERE id = ?1",
+        params![run_id, crate::workflow_check::CHECK_LINK],
+        |row| row.get(0),
+    )?)
 }
 
 fn report_of(outcome: &Outcome) -> Report {
     let tidy = |text: &str, max: usize| clip(&redact_keys(&text.replace('\0', "")), max);
     Report {
+        works: false,
+        statement: outcome.statement.clone().map(|said| match said {
+            Statement::NotFinished(why) => {
+                Statement::NotFinished(tidy(why.trim(), outcome::MAX_QUESTION_CHARS))
+            }
+            other => other,
+        }),
         question: outcome
             .question
             .as_deref()
@@ -2860,7 +2946,11 @@ fn outcome_reason(ending: RunOutcome, outcome: &Outcome, report: &Report) -> Str
             (Some(_), n) => {
                 return format!("the agent asked for a decision and was refused {n} action(s)");
             }
-            (None, n) => return format!("the agent was refused {n} action(s)"),
+            (None, n) => match report.statement {
+                Some(Statement::NotFinished(_)) => "the agent could not finish the task",
+                Some(Statement::Silent) if report.works => "the agent stated no result",
+                _ => return format!("the agent was refused {n} action(s)"),
+            },
         },
         RunOutcome::LimitReached => "the provider's usage limit was reached",
     };

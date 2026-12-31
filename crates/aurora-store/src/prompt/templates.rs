@@ -24,7 +24,7 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use serde::Serialize;
 use serde_json::json;
 
-use super::builtin::{CONTEXT_LAYER, DEFAULT_TEMPLATE, VALIDATION_LAYER};
+use super::builtin::{CONTEXT_LAYER, DEFAULT_TEMPLATE, RESULT_LAYER, VALIDATION_LAYER};
 use super::context::{PromptRequest, context_for};
 use super::lang::{self, MAX_TEMPLATE_CHARS, Template};
 use crate::StoreError;
@@ -430,6 +430,11 @@ pub fn render_prompt_with(
             crate::follow_up::statement(conn, context.project_id, request.number, area)?
     {
         output.text = format!("{}\n\n{others}\n", output.text.trim_end());
+    }
+    // A run is judged by the result it states, so a template that leaves out
+    // the rules on how to work still has to say how to state it.
+    if !places_standing && request.run_id.is_some() {
+        output.text = format!("{}\n\n{RESULT_LAYER}\n", output.text.trim_end());
     }
     let replaced: Option<i64> = match request.run_id {
         Some(id) => conn

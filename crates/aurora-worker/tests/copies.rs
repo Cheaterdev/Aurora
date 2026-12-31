@@ -699,7 +699,7 @@ async fn server_agent(server: &Server, origin: &Path) -> i64 {
             "/agents",
             Some(
                 json!({"name": "local", "command": "git", "projects": ["TRK"],
-                        "args": ["commit", "--quiet", "--allow-empty", "-m", "server work"]}),
+                        "args": ["-c", "alias.work=!git commit --quiet --allow-empty -m 'server work' && echo FINISHED", "work"]}),
             ),
         )
         .await["id"]
@@ -987,6 +987,18 @@ async fn a_workflow_hands_work_to_a_worker_and_back() {
     server.started(&key, &offer, &made).await;
     let checked = agent_commit(&made, "checked.txt");
     bring(&origin, &work, &offer);
+    server
+        .api(
+            "POST",
+            &format!("/worker/runs/{}/output", offer["run_id"]),
+            &key,
+            Some(
+                json!({"lease_id": offer["lease_id"], "offset": 0, "stream": "o",
+                        "data": "FINISHED
+"}),
+            ),
+        )
+        .await;
     report_end(&server, &key, &offer, &made).await;
 
     let run = next_run(&server, offer["run_id"].as_i64().unwrap()).await;

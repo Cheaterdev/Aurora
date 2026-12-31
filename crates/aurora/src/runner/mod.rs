@@ -2428,6 +2428,7 @@ impl Runner {
         outcome.refused = report.refused;
         outcome.plan_verdict = report.verdict;
         outcome.item_marks = report.items;
+        outcome.statement = Some(report.statement);
         if question {
             outcome.answer = answer_of(adapter, feed.last_words(), &output_tail);
         }

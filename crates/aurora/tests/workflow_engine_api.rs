@@ -99,7 +99,7 @@ fn project(addr: &str, owner: &str, agents: &[&str]) {
             "/api/v1/agents",
             Some(
                 json!({"name": name, "command": fake_agent().display().to_string(),
-                        "projects": ["TRK"]}),
+                        "args": ["--say", "FINISHED"], "projects": ["TRK"]}),
             ),
         );
     }
@@ -224,7 +224,7 @@ fn the_next_node_gets_the_commit_of_the_node_before() {
             "/api/v1/agents",
             Some(
                 json!({"name": name, "command": fake_agent().display().to_string(),
-                        "args": ["--touch", file, "--commit"], "projects": ["TRK"]}),
+                        "args": ["--touch", file, "--commit", "--say", "FINISHED"], "projects": ["TRK"]}),
             ),
         );
     }

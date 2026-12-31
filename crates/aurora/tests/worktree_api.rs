@@ -443,7 +443,9 @@ async fn a_commit_and_uncommitted_changes_are_both_reported() {
     let repo = Repo::new();
     let server = Server::start().await;
     server.project(1, Some(&repo)).await;
-    let args = ["--touch", "a.txt", "--commit", "--touch", "left.txt"];
+    let args = [
+        "--touch", "a.txt", "--commit", "--touch", "left.txt", "--say", "FINISHED",
+    ];
     let (_, user, _) = server.agent(&args, json!({})).await;
     server.assign(1, user).await;
     let run = server.one_finished().await;
@@ -599,7 +601,8 @@ async fn a_refused_action_makes_the_run_need_a_person() {
     assert_eq!(run["outcome"], "needs_person", "{run}");
     assert_eq!(
         run["outcome_detail"],
-        json!({"refused": [{"tool": "Bash", "target": "curl"}]})
+        json!({"refused": [{"tool": "Bash", "target": "curl"}],
+               "result": "not_finished", "why": "the agent stated no result"})
     );
     assert_eq!(finished_payload(&server)["evidence"]["refused_count"], 1);
     assert_consistent(&server);

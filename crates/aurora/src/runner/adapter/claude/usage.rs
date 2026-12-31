@@ -18,6 +18,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Mutex;
 
+use aurora_store::outcome::Statement;
 use aurora_store::runs::{PlanStep, Progress, Usage};
 use aurora_store::workflow_marks::ItemMark;
 use aurora_store::workflow_plan::PlanVerdict;
@@ -67,6 +68,9 @@ pub struct Scanner {
     /// they succeeded.
     pending: HashMap<String, crate::session::FileChange>,
     last_words: LastWords,
+    /// What the plain output says about the task, for an agent with no result
+    /// line.
+    said: Option<Statement>,
 }
 
 /// The end of a session, as a `stream-json` agent reports it.
@@ -150,10 +154,12 @@ impl Scanner {
         {
             self.session = Some(session);
         }
-        if !text.is_empty() {
+        // A statement of the result may follow the question or the verdict.
+        if !text.is_empty() && Statement::in_line(text).is_none() {
             self.asked = report::question_in(text);
             self.verdict = PlanVerdict::in_line(text);
         }
+        Statement::follow(&mut self.said, text);
         ItemMark::follow(&mut self.items, text);
         if self.plain {
             return;
@@ -471,12 +477,17 @@ impl Feed {
                 refused: found.refused.clone(),
                 verdict: found.verdict.clone(),
                 items: found.items.clone(),
+                statement: match &found.statement {
+                    Statement::Silent => scanner.said.clone().unwrap_or(Statement::Silent),
+                    stated => stated.clone(),
+                },
             },
             None => FinalReport {
                 question: scanner.asked.clone(),
                 refused: Vec::new(),
                 verdict: scanner.verdict.clone(),
                 items: scanner.items.clone(),
+                statement: scanner.said.clone().unwrap_or(Statement::Silent),
             },
         }
     }

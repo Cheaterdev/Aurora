@@ -435,6 +435,9 @@ pub enum Refusal {
     Readiness(Hold),
     /// `refuse_move` blocks of workflows that are on. They bind people too.
     Workflow(Vec<Refused>),
+    /// The agent is working on this very card: it reports a result and does
+    /// not complete it.
+    OwnCard,
 }
 
 impl Refusal {
@@ -446,6 +449,7 @@ impl Refusal {
             Refusal::Confirmation { .. } => "confirmation",
             Refusal::Readiness(_) => "readiness",
             Refusal::Workflow(_) => "workflow",
+            Refusal::OwnCard => "own_card",
         }
     }
 
@@ -467,6 +471,10 @@ impl Refusal {
                 "refused": true,
                 "rule": self.rule(),
                 "blocks": blocks,
+            }),
+            Refusal::OwnCard => json!({
+                "refused": true,
+                "rule": self.rule(),
             }),
             Refusal::Confirmation { note } => json!({
                 "refused": true,
@@ -519,6 +527,10 @@ impl Refusal {
             Refusal::Confirmation { .. } => {
                 "only a person can confirm this card; it is now ready for confirmation".to_string()
             }
+            Refusal::OwnCard => "an agent does not complete the card it is working on; leave it \
+                                 where it is and end your answer with FINISHED, or with \
+                                 NOT_FINISHED: and why"
+                .to_string(),
             Refusal::Check { outcome, .. } => match outcome {
                 CheckOutcome::Passed => "the build check passed".to_string(),
                 CheckOutcome::Failed {
@@ -634,6 +646,17 @@ fn open_blockers(
     Ok(rows)
 }
 
+/// Whether a run of `actor` is at work on the card right now.
+fn working_on(conn: &Connection, actor: &Principal, issue_id: i64) -> Result<bool, StoreError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM run r JOIN agent a ON a.id = r.agent_id
+                        WHERE r.issue_id = ?1 AND a.user_id = ?2 AND r.question_id IS NULL
+                          AND r.status IN ('starting', 'running'))",
+        [issue_id, actor.user_id],
+        |row| row.get(0),
+    )?)
+}
+
 /// Decides whether `actor` may move `issue_id` from `from_column` to
 /// `to_column`. Only a move *into* a completed column from outside one is
 /// governed.
@@ -672,6 +695,13 @@ fn plan(
         } else {
             Plan::Free
         });
+    }
+    // A card a person must confirm goes on below instead: it is refused too,
+    // and the agent's note on what to look at is kept.
+    if working_on(conn, actor, issue_id)?
+        && !confirmation::stops_move(conn, actor, project.id, issue_id, from_column, to_column)?
+    {
+        return Ok(Plan::Refuse(Refusal::OwnCard));
     }
     if policy.require_blockers_done {
         let open = open_blockers(conn, project, issue_id)?;

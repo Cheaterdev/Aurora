@@ -4,12 +4,12 @@
 //!
 //! | outcome | the run |
 //! |---|---|
-//! | `success` | its process exited with code 0 and asked for nothing |
+//! | `success` | its process exited with code 0 and stated that it finished, or (a run that only answers or checks) asked for nothing |
 //! | `failed` | its process failed, timed out or could not be started |
 //! | `interrupted` | the server stopped or crashed while it was active |
 //! | `canceled` | a person (or the removal of what it needed) ended it |
 //! | `stopped_by_budget` | a cost or time budget stopped it |
-//! | `needs_person` | exit code 0, but the agent asked a question or was refused an action |
+//! | `needs_person` | exit code 0, but the agent asked a question, stated that it could not finish, or stated no result for the card it worked on; without any statement, a refused action |
 //! | `limit_reached` | the model provider's usage limit ended it |
 
 use rusqlite::ToSql;
@@ -18,6 +18,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::runs::RunStatus;
+use crate::workflow_marks::ItemMark;
+use crate::workflow_plan::PlanVerdict;
 
 pub const MAX_REASON_CHARS: usize = 300;
 pub const MAX_QUESTION_CHARS: usize = 300;
@@ -115,6 +117,55 @@ impl FromSql for RunOutcome {
         let text = value.as_str()?;
         RunOutcome::parse(text)
             .ok_or_else(|| FromSqlError::Other(format!("run outcome {text}").into()))
+    }
+}
+
+/// The last line of an answer that says the task is done.
+pub const FINISHED_LINE: &str = "FINISHED";
+/// The start of the last line that says why it is not.
+pub const NOT_FINISHED_MARKER: &str = "NOT_FINISHED:";
+
+/// What the agent's final answer says about the task.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Statement {
+    Finished,
+    /// Why not, in the agent's words; may be empty.
+    NotFinished(String),
+    /// The answer was read and states neither.
+    Silent,
+}
+
+impl Statement {
+    pub fn in_line(line: &str) -> Option<Statement> {
+        let line = line.trim();
+        if line == FINISHED_LINE {
+            return Some(Statement::Finished);
+        }
+        let why = line.strip_prefix(NOT_FINISHED_MARKER)?.trim();
+        Some(Statement::NotFinished(why.to_string()))
+    }
+
+    /// Takes the next line of an answer into `said`, which so always holds the
+    /// statement the text ends with. The other lines an answer may end with (a
+    /// plan's verdict, the marks of a batch) may stand before or after it.
+    pub fn follow(said: &mut Option<Statement>, line: &str) {
+        if line.trim().is_empty() {
+            return;
+        }
+        match Statement::in_line(line) {
+            Some(found) => *said = Some(found),
+            None if PlanVerdict::in_line(line).is_some() || ItemMark::in_line(line).is_some() => {}
+            None => *said = None,
+        }
+    }
+
+    /// The statement `text` ends with.
+    pub fn at_end(text: &str) -> Option<Statement> {
+        let mut said = None;
+        for line in text.lines() {
+            Statement::follow(&mut said, line);
+        }
+        said
     }
 }
 

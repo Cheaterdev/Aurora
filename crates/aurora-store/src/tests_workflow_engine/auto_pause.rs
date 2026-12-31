@@ -323,7 +323,8 @@ async fn closing_a_card_with_nothing_in_flight_does_not_pause() {
 #[tokio::test]
 async fn an_agent_closing_a_card_in_flight_does_not_pause() {
     let (_dir, store) = in_flight().await;
-    move_to(&store, bot(), "completed").await;
+    // The one way an agent may still close the card it is running on.
+    move_to(&store, bot(), "canceled").await;
     run_engine(&store, 300).await;
     assert_eq!(reason(&store).await, None);
 }
