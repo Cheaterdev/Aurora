@@ -259,7 +259,9 @@ const SIGNALS: &str = concat!(
             'the run of ' || u.name || ' ended needing a person'
                 || CASE WHEN COALESCE(r.outcome_reason, '') = '' THEN ''
                         ELSE ': ' || r.outcome_reason END
-                || COALESCE(' (' || json_extract(r.outcome_detail, '$.why') || ')', ''),
+                || COALESCE(' (' || json_extract(r.outcome_detail, '$.why') || ')', '')
+                || CASE WHEN json_extract(r.outcome_detail, '$.second_try')
+                        THEN '; it was already tried once more' ELSE '' END,
             'the agent does not go on with the card until someone answers',
             r.id, NULL, NULL, NULL
      FROM run r
@@ -271,7 +273,10 @@ const SIGNALS: &str = concat!(
      WHERE r.outcome = 'needs_person' AND r.question_id IS NULL
        AND i.archived = 0 AND c.state_type <> 'canceled'
        AND NOT EXISTS (SELECT 1 FROM run n WHERE n.issue_id = r.issue_id AND n.id > r.id
-                       AND n.question_id IS NULL)
+                       AND n.question_id IS NULL
+                       -- A second try that never started answers nothing.
+                       AND NOT (n.restart_of IS r.id AND n.status = 'canceled'
+                                AND n.started IS NULL))
        AND NOT EXISTS (SELECT 1 FROM comment m JOIN user h ON h.id = m.author_id
                        WHERE m.issue_id = r.issue_id AND m.deleted IS NULL
                          AND h.kind = 'human' AND m.body NOT LIKE '[Aurora]%'

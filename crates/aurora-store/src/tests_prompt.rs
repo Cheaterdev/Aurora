@@ -2065,7 +2065,7 @@ fn how_to_work(mcp: &str) -> String {
 5. Do not touch other issues than this one, except to link or comment where the task requires it.
 6. If something is unclear or too big for one session, say so in a comment on this issue instead of guessing.
 7. If the result is something to look at or try by hand, say in your handoff comment exactly what to look at.
-8. End your final answer with the result on a line of its own, then stop: `FINISHED` when the task is done and its Done-when conditions are met, or `NOT_FINISHED: <why, in one sentence>` when it is not. An answer with neither counts as not finished.
+8. End your final answer with the result on a line of its own, then stop: `FINISHED` when the task is done and its Done-when conditions are met, or `NOT_FINISHED: <why, in one sentence>` when it is not. An answer with neither counts as not finished. After `NOT_FINISHED` the task is started once more; when only a person can remove what stops you, ask for their decision as described below instead.
 
 To hand in a result that is not source code (a screenshot, a report, a build), call the MCP tool attach_artifact with a name, a media_type and a path inside your working copy; the same name adds a new revision.
 

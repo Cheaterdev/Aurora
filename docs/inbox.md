@@ -121,6 +121,13 @@ refused.
 | `idea_questions` | the idea is at `needs_answers` | answering the questions, dropping the idea |
 | `idea_breakdown` | the idea is at `breakdown_proposed` | accepting or refusing the breakdown, dropping the idea |
 
+A run whose agent ends with `NOT_FINISHED` is started once more, in every
+column that takes a run, with the coordinator on or off; no review is opened
+for what it committed. If that second run cannot finish either, or no second
+run can be made, the card has one `needs_person` item. A run that asks a
+question (`NEEDS_PERSON`) or states no result is not repeated. A queued second
+run that is canceled before it starts leaves the first run's item.
+
 Every card source also ends when the card is archived or enters a completed or
 canceled column, except those marked "also on a completed card".
 

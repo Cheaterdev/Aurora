@@ -1202,7 +1202,8 @@ fn comes_from(
                  JOIN agent a ON a.id = r.agent_id JOIN user u ON u.id = a.user_id
                  WHERE r.id = ?1 AND r.workflow_id = ?2 AND r.workflow_node = ?3
                    AND (u.name = ?4 COLLATE NOCASE
-                        OR EXISTS (SELECT 1 FROM workflow_firing f WHERE f.run_id = r.id)))",
+                        OR EXISTS (SELECT 1 FROM workflow_firing f
+                               WHERE f.run_id IN (r.id, r.restart_of))))",
             params![event.entity_id, workflow.id, from, node.map(|n| &n.agent)],
             |r| r.get(0),
         )?);
@@ -1217,7 +1218,8 @@ fn comes_from(
              JOIN agent a ON a.id = r.agent_id JOIN user u ON u.id = a.user_id
              WHERE r.workflow_id = ?1 AND r.issue_id = ?2 AND r.workflow_link IS NOT ''
                AND r.question_id IS NULL
-               AND (EXISTS (SELECT 1 FROM workflow_firing f WHERE f.run_id = r.id)
+               AND (EXISTS (SELECT 1 FROM workflow_firing f
+                            WHERE f.run_id IN (r.id, r.restart_of))
                     OR EXISTS (SELECT 1 FROM json_each(?3) n
                                WHERE json_extract(n.value, '$.key') = r.workflow_node
                                  AND u.name = json_extract(n.value, '$.agent') COLLATE NOCASE))

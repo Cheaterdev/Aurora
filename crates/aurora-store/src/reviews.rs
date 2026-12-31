@@ -493,6 +493,30 @@ pub(crate) fn open_for_new_revision(
     .map(Some)
 }
 
+/// Called when a run reports its card finished: a newest revision that an
+/// unfinished run left without its review gets it now.
+pub(crate) fn open_when_finished(
+    tx: &Transaction<'_>,
+    at: i64,
+    run_id: i64,
+) -> Result<(), StoreError> {
+    let newest: Option<(i64, i64)> = tx
+        .query_row(
+            "SELECT c.id, v.id FROM change c JOIN change_revision v ON v.change_id = c.id
+             WHERE c.issue_id = (SELECT issue_id FROM run WHERE id = ?1)
+               AND c.state IN ('open', 'published')
+               AND v.id = (SELECT MAX(x.id) FROM change_revision x WHERE x.change_id = c.id)
+               AND NOT EXISTS (SELECT 1 FROM review r WHERE r.revision_id = v.id)",
+            [run_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    if let Some((change_id, revision_id)) = newest {
+        open_for_new_revision(tx, at, change_id, revision_id)?;
+    }
+    Ok(())
+}
+
 /// Asks `user_id` (a person or an agent) to review. Only the review of the
 /// newest revision takes reviewers; asking the same one again changes
 /// nothing.

@@ -1,4 +1,5 @@
-//! Restarting a run that ended at the model provider's usage limit.
+//! Restarting a run that ended at the model provider's usage limit, and giving
+//! a run that reported it could not finish one more try ([`try_again`]).
 //!
 //! [`finish_run`](crate::runs::finish_run) decides in the same transaction
 //! that records the limit: one new `queued` run of the same agent, issue and
@@ -11,7 +12,7 @@
 
 use std::sync::atomic::{AtomicI64, Ordering};
 
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::StoreError;
 use crate::contexts::Pick;
@@ -40,7 +41,8 @@ pub fn set_unknown_reset_policy(wait_ms: i64, tries: i64) {
 /// When and how many times in a row a restart is made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Plan {
-    pub not_before: i64,
+    /// `None`: as soon as the runner has room.
+    pub not_before: Option<i64>,
     pub attempt: i64,
 }
 
@@ -141,10 +143,10 @@ pub(crate) fn plan(
     }
     let attempt = attempt + 1;
     let not_before = match reset_at {
-        Some(reset) if attempt <= MAX_KNOWN_CHAIN => reset.max(now) + MARGIN_MS,
+        Some(reset) if attempt <= MAX_KNOWN_CHAIN => Some(reset.max(now) + MARGIN_MS),
         Some(_) => return Ok(None),
         None if attempt <= UNKNOWN_TRIES.load(Ordering::Relaxed) => {
-            now + UNKNOWN_WAIT_MS.load(Ordering::Relaxed)
+            Some(now + UNKNOWN_WAIT_MS.load(Ordering::Relaxed))
         }
         None => return Ok(None),
     };
@@ -223,6 +225,62 @@ pub(crate) fn queue(
         params![plan.not_before, run_id, plan.attempt, id],
     )?;
     Ok(Some(id))
+}
+
+/// Whether `run_id` is the second try of a run that could not finish, or a
+/// restart of that try.
+pub(crate) fn had_second_try(conn: &Connection, run_id: i64) -> Result<bool, StoreError> {
+    Ok(conn.query_row(
+        "WITH RECURSIVE earlier(id) AS (
+             SELECT restart_of FROM run WHERE id = ?1
+             UNION
+             SELECT r.restart_of FROM run r JOIN earlier e ON r.id = e.id
+         )
+         SELECT EXISTS (SELECT 1 FROM earlier e JOIN run r ON r.id = e.id
+                        WHERE r.outcome = 'needs_person')",
+        [run_id],
+        |row| row.get(0),
+    )?)
+}
+
+/// Queues one more try of `run_id`, which reported that it could not finish.
+/// `false` when the card does not take one: it had it already, it has moved on,
+/// or no run can be made. Planning and batch runs have their own handling of a
+/// run that did not get through, and a mention asked for one answer.
+pub(crate) fn try_again(tx: &Transaction<'_>, now: i64, run_id: i64) -> Result<bool, StoreError> {
+    let (issue_id, enabled, attempt, single): (i64, bool, i64, bool) = tx.query_row(
+        "SELECT r.issue_id, a.enabled, r.restart_attempt,
+                r.reason <> 'mentioned' AND r.workflow_batch IS NULL
+         FROM run r JOIN agent a ON a.id = r.agent_id WHERE r.id = ?1",
+        [run_id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+    )?;
+    if !enabled
+        || !single
+        || crate::idea_planner::is_planning_card(tx, issue_id)?
+        || had_second_try(tx, run_id)?
+        || problem(tx, run_id, None)?.is_some()
+    {
+        return Ok(false);
+    }
+    let plan = Plan {
+        not_before: None,
+        attempt,
+    };
+    let Some(id) = queue(tx, now, run_id, plan)? else {
+        return Ok(false);
+    };
+    // The same workflow step, so that what follows a success still follows.
+    tx.execute(
+        "UPDATE run SET (workflow_id, workflow_version, workflow_node, workflow_link,
+                         workflow_round, workflow_message, plan_version) =
+             (SELECT workflow_id, workflow_version, workflow_node, workflow_link,
+                     workflow_round, workflow_message, plan_version
+              FROM run WHERE id = ?1)
+         WHERE id = ?2",
+        [run_id, id],
+    )?;
+    Ok(true)
 }
 
 /// A person starts a waiting restart now instead of at the reset time.

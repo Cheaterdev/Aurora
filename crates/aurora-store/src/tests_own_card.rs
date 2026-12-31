@@ -92,20 +92,21 @@ async fn a_finished_statement_outweighs_a_refused_action_and_leaves_the_card_to_
 
 #[tokio::test]
 async fn an_unfinished_or_missing_statement_is_recorded_as_not_finished() {
-    let (_dir, store, agent, _) = world().await;
     let said = Statement::NotFinished("the file cannot be written".into());
     for (number, statement, why) in [
         (1, said, "the file cannot be written"),
         (2, Statement::Silent, "the agent stated no result"),
     ] {
+        // A world each: the second try it queues goes first.
+        let (_dir, store, agent, _) = world().await;
         let run = end(&store, agent, number, statement, false).await;
         assert_eq!(run.outcome, Some(RunOutcome::NeedsPerson));
         let detail = run.outcome_detail.unwrap();
         assert_eq!(detail["result"], "not_finished");
         assert_eq!(detail["why"], why);
         assert_eq!(waiting(&store, number).await, (StateType::Started, false));
+        store.close().await;
     }
-    store.close().await;
 }
 
 #[tokio::test]

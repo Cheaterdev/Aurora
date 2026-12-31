@@ -157,6 +157,7 @@ pub(crate) fn record_run_end(
     tx: &Transaction<'_>,
     run_id: i64,
     end: &WorktreeEnd,
+    review: bool,
 ) -> Result<Option<i64>, StoreError> {
     let Some(evidence) = end.evidence.as_ref() else {
         return Ok(None);
@@ -285,7 +286,7 @@ pub(crate) fn record_run_end(
             "files_changed": files_changed,
         }),
     )?;
-    if !created {
+    if !created && review {
         crate::reviews::open_for_new_revision(tx, at, change_id, revision_id)?;
     }
     Ok(Some(revision_id))

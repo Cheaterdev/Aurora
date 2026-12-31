@@ -2630,6 +2630,12 @@ pub fn finish_run(
         };
         auth::revoke_key(tx, now, &principal, key_id)?;
     }
+    let mut report = report_of(&outcome);
+    report.works = !question && works_on_card(tx, run_id)?;
+    // Work its own agent calls unfinished is not put up for review.
+    let unfinished = outcome.status == RunStatus::Succeeded
+        && report.works
+        && report.result() == Some(RESULT_NOT_FINISHED);
     let settled = match &outcome.worktree {
         Some(end) => Some(end.clone()),
         None if outcome.status != RunStatus::Canceled => Some(WorktreeEnd::not_inspected()),
@@ -2637,7 +2643,7 @@ pub fn finish_run(
     };
     let mut worktree = None;
     if let Some(end) = settled
-        && apply_worktree_end(tx, run_id, &end, false)?
+        && apply_worktree_end(tx, run_id, &end, false, !unfinished)?
     {
         worktree = Some(end);
     }
@@ -2676,8 +2682,6 @@ pub fn finish_run(
     if let (Some(hit), Some(map)) = (outcome.limit_hit, payload.as_object_mut()) {
         map.insert("limit_hit".into(), json!({ "reset_at": hit.reset_at }));
     }
-    let mut report = report_of(&outcome);
-    report.works = !question && works_on_card(tx, run_id)?;
     // A limited run that is restarted is not yet a matter for a person; the
     // Inbox hears of it when the restarts end.
     // A question is not asked again by itself: its answer says why it failed.
@@ -2707,6 +2711,9 @@ pub fn finish_run(
                 }
                 _ => {}
             }
+        }
+        if ending == RunOutcome::NeedsPerson && crate::run_restart::had_second_try(tx, run_id)? {
+            detail.insert("second_try".into(), json!(true));
         }
         if let Some(question) = &report.question {
             detail.insert("question".into(), json!(question));
@@ -2776,7 +2783,13 @@ pub fn finish_run(
                 }),
             );
         }
-        if ending.notifies() && restart.is_none() && !question {
+        // What the agent can put right itself gets one more try; a question
+        // goes to a person at once.
+        let again = result.is_some()
+            && matches!(report.statement, Some(Statement::NotFinished(_)))
+            && report.question.is_none()
+            && crate::run_restart::try_again(tx, now, run_id)?;
+        if ending.notifies() && restart.is_none() && !again && !question {
             notifications::add_for_run(tx, now, run_id, ending)?;
         }
         match result {
@@ -2786,6 +2799,7 @@ pub fn finish_run(
                     .and_then(|end| end.evidence.as_ref())
                     .is_some_and(|repo| repo.head_moved);
                 crate::confirmation::finished(tx, now, actor, run_id, head_moved)?;
+                crate::reviews::open_when_finished(tx, now, run_id)?;
             }
             // Silence takes nothing back: an earlier run's finished work
             // still waits for its person.
@@ -2966,6 +2980,7 @@ fn apply_worktree_end(
     run_id: i64,
     end: &WorktreeEnd,
     uninspected: bool,
+    review: bool,
 ) -> Result<bool, StoreError> {
     if end.state == WorktreeState::Created {
         return Err(invalid("a working copy cannot be settled as created"));
@@ -3008,7 +3023,7 @@ fn apply_worktree_end(
     }
     // Before the revision: what reads it expects the check done.
     crate::write_limit::record_outside(tx, run_id, &end.files)?;
-    changes::record_run_end(tx, run_id, end)?;
+    changes::record_run_end(tx, run_id, end, review)?;
     Ok(true)
 }
 
@@ -3020,7 +3035,7 @@ pub fn record_worktree(
     run_id: i64,
     end: &WorktreeEnd,
 ) -> Result<bool, StoreError> {
-    apply_worktree_end(tx, run_id, end, false)
+    apply_worktree_end(tx, run_id, end, false, true)
 }
 
 /// The interrupted runs of this server whose kept copy nobody has looked at
@@ -3045,7 +3060,7 @@ pub fn record_inspection(
     run_id: i64,
     end: &WorktreeEnd,
 ) -> Result<bool, StoreError> {
-    apply_worktree_end(tx, run_id, end, true)
+    apply_worktree_end(tx, run_id, end, true, true)
 }
 
 /// Records the base the runner resolved and made the working copy from.

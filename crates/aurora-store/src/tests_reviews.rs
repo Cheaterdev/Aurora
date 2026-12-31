@@ -9,7 +9,7 @@ use crate::agents::{self, NewAgent};
 use crate::auth::{Principal, Role, Scope};
 use crate::events::{self, EventFilter};
 use crate::migrations::MIGRATIONS;
-use crate::outcome::RepoEvidence;
+use crate::outcome::{RepoEvidence, Statement};
 use crate::projects::{ProjectPatch, Rejection};
 use crate::request_log::{self, Reply, RequestKey};
 use crate::reviews::{self, ActorKind, Review, ReviewState, Verdict};
@@ -118,6 +118,17 @@ pub(crate) async fn run_with_commit(
     head: &'static str,
     started_by: Option<i64>,
 ) {
+    run_stating(w, at, head, started_by, None).await;
+}
+
+/// [`run_with_commit`] whose agent states a result.
+pub(crate) async fn run_stating(
+    w: &World,
+    at: i64,
+    head: &'static str,
+    started_by: Option<i64>,
+    statement: Option<Statement>,
+) {
     let root = abs("reviews-data");
     let agent = w.agent;
     let id = w
@@ -157,6 +168,7 @@ pub(crate) async fn run_with_commit(
     w.store
         .write(move |tx| {
             let mut outcome = RunOutcome::new(RunStatus::Succeeded);
+            outcome.statement = statement;
             outcome.worktree = Some(
                 WorktreeEnd::kept(true, 1, 1, None)
                     .with_files(vec!["a.rs".into()], false)
