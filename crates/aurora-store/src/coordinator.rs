@@ -135,16 +135,31 @@ pub struct Settings {
     pub model_agent_id: Option<i64>,
     pub daily_calls: i64,
     #[serde(skip)]
+    resume_on: bool,
+    #[serde(skip)]
     user_id: Option<i64>,
 }
 
-/// Only what is present changes. `on` is the settings switch: `true` is
-/// `state: on`, `false` is `state: off`.
+impl Settings {
+    /// Whether the switch is on, which a pause leaves as it was.
+    pub fn switched_on(&self) -> bool {
+        match self.state {
+            State::On => true,
+            State::Off => false,
+            State::Paused => self.resume_on,
+        }
+    }
+}
+
+/// Only what is present changes. `on` is the settings switch and does not lift
+/// a pause. `paused` pauses, or goes back to what the switch says. `state` says
+/// exactly and wins over both.
 #[derive(Debug, Clone, Copy, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Change {
     pub state: Option<State>,
     pub on: Option<bool>,
+    pub paused: Option<bool>,
     pub daily_limit: Option<i64>,
     /// `null` clears it.
     #[serde(default, deserialize_with = "present")]
@@ -199,7 +214,7 @@ pub struct Request<'a> {
 pub fn settings(conn: &Connection, project_id: i64) -> Result<Settings, StoreError> {
     let row = conn
         .query_row(
-            "SELECT state, daily_limit, user_id, model_agent_id, daily_calls
+            "SELECT state, daily_limit, user_id, model_agent_id, daily_calls, resume_on
              FROM coordinator WHERE project_id = ?1",
             [project_id],
             |r| {
@@ -209,16 +224,18 @@ pub fn settings(conn: &Connection, project_id: i64) -> Result<Settings, StoreErr
                     r.get(2)?,
                     r.get(3)?,
                     r.get(4)?,
+                    r.get(5)?,
                 ))
             },
         )
         .optional()?;
     Ok(match row {
-        Some((state, daily_limit, user_id, model_agent_id, daily_calls)) => Settings {
+        Some((state, daily_limit, user_id, model_agent_id, daily_calls, resume_on)) => Settings {
             state: State::parse(&state),
             daily_limit,
             model_agent_id,
             daily_calls,
+            resume_on,
             user_id: Some(user_id),
         },
         None => Settings {
@@ -226,6 +243,7 @@ pub fn settings(conn: &Connection, project_id: i64) -> Result<Settings, StoreErr
             daily_limit: DEFAULT_DAILY_LIMIT,
             model_agent_id: None,
             daily_calls: coordinator_model::DEFAULT_DAILY_CALLS,
+            resume_on: false,
             user_id: None,
         },
     })
@@ -247,8 +265,24 @@ pub fn set(
     }
     let project = get_project(tx, key)?;
     let current = settings(tx, project.id)?;
-    let switched = change.on.map(|on| if on { State::On } else { State::Off });
-    let state = change.state.or(switched).unwrap_or(current.state);
+    let mut state = current.state;
+    let mut resume_on = current.switched_on();
+    let switched = |on: bool| if on { State::On } else { State::Off };
+    if let Some(on) = change.on {
+        resume_on = on;
+        if state != State::Paused {
+            state = switched(on);
+        }
+    }
+    match change.paused {
+        Some(true) => state = State::Paused,
+        Some(false) if state == State::Paused => state = switched(resume_on),
+        _ => {}
+    }
+    state = change.state.unwrap_or(state);
+    if state != State::Paused {
+        resume_on = state == State::On;
+    }
     let daily_limit = change.daily_limit.unwrap_or(current.daily_limit);
     if !(0..=MAX_DAILY_LIMIT).contains(&daily_limit) {
         return Err(invalid(format!(
@@ -271,6 +305,7 @@ pub fn set(
         )));
     }
     if state == current.state
+        && resume_on == current.switched_on()
         && daily_limit == current.daily_limit
         && daily_calls == current.daily_calls
         && model_agent_id == current.model_agent_id
@@ -283,12 +318,13 @@ pub fn set(
     };
     tx.execute(
         "INSERT INTO coordinator
-             (project_id, state, daily_limit, user_id, updated, model_agent_id, daily_calls)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             (project_id, state, daily_limit, user_id, updated, model_agent_id, daily_calls,
+              resume_on)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
          ON CONFLICT (project_id) DO UPDATE SET
              state = excluded.state, daily_limit = excluded.daily_limit,
              updated = excluded.updated, model_agent_id = excluded.model_agent_id,
-             daily_calls = excluded.daily_calls",
+             daily_calls = excluded.daily_calls, resume_on = excluded.resume_on",
         params![
             project.id,
             state.as_str(),
@@ -296,7 +332,8 @@ pub fn set(
             user_id,
             now,
             model_agent_id,
-            daily_calls
+            daily_calls,
+            resume_on
         ],
     )?;
     emit(

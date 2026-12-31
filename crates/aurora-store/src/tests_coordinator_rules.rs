@@ -976,3 +976,45 @@ async fn a_card_under_an_idea_says_why_its_team_starts_nothing() {
     approve(&store).await;
     assert_eq!(why(2).await, None);
 }
+
+#[tokio::test]
+async fn resuming_approved_work_leaves_the_switch_as_it_was() {
+    let (_dir, store) = planned().await;
+    approve(&store).await;
+    let change = |change: Change| {
+        let store = store.clone();
+        async move {
+            store
+                .write(move |tx| coordinator::set(tx, NOW, &owner(), "TRK", change))
+                .await
+                .unwrap()
+        }
+    };
+    let pause = |paused| Change {
+        paused: Some(paused),
+        ..Change::default()
+    };
+    let switch = |on| Change {
+        on: Some(on),
+        ..Change::default()
+    };
+
+    // Never switched on: resuming does not switch it on.
+    let held = change(pause(true)).await;
+    assert_eq!((held.state, held.switched_on()), (State::Paused, false));
+    assert_eq!(wake(&store, NOW).await, 0);
+    let resumed = change(pause(false)).await;
+    assert_eq!(resumed.state, State::Off);
+    assert_eq!(wake(&store, NOW).await, 1);
+
+    // The switch does not lift a pause, and says what resuming goes back to.
+    change(switch(true)).await;
+    change(pause(true)).await;
+    let off = change(switch(false)).await;
+    assert_eq!((off.state, off.switched_on()), (State::Paused, false));
+    let on = change(switch(true)).await;
+    assert_eq!((on.state, on.switched_on()), (State::Paused, true));
+    assert_eq!(change(pause(false)).await.state, State::On);
+    // Resuming what is not paused changes nothing.
+    assert_eq!(change(pause(false)).await.state, State::On);
+}

@@ -2689,10 +2689,16 @@
   function setCoordinatorState(button) {
     button.disabled = true;
     message($('#page-msg'), '');
-    api('PUT', '/projects/' + encodeURIComponent(project) + '/coordinator', { state: button.dataset.state })
-      .then(showInitiative).catch(function (err) {
+    var state = button.dataset.state;
+    api('PUT', '/projects/' + encodeURIComponent(project) + '/coordinator',
+      state === 'resume' ? { paused: false } : { state: state })
+      .then(function () {
+        // The board's button is outside what refreshes by itself.
+        if ($('#cycle-content')) { return showInitiative(); }
+        location.reload();
+      }).catch(function (err) {
         button.disabled = false;
-        message($('#page-msg'), err.message);
+        if ($('#page-msg')) { message($('#page-msg'), err.message); } else { toast(err.message, 'error'); }
       });
   }
 

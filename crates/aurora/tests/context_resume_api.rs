@@ -1905,8 +1905,8 @@ async fn the_approve_button_says_what_blocks_the_start_and_fixes_it_there() {
         .await;
     assert_eq!(
         server.sql::<String>("SELECT state FROM coordinator"),
-        "on",
-        "approving resumed it"
+        "off",
+        "approving lifted the pause and switched nothing on"
     );
     let card = server.page("/p/AA/1").await;
     assert!(!card.contains("data-blocker"), "{card}");

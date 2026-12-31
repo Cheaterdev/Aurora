@@ -681,7 +681,7 @@ fn coordinator_box(data: &CycleData) -> Markup {
         coordinator::State::Paused => (
             "The coordinator is paused. What it had not started yet waits. Resume it to go on.",
             coordinator_button(
-                "on",
+                "resume",
                 "primary",
                 listing::ICON_PLAY,
                 "Resume the coordinator",

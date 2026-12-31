@@ -3300,3 +3300,54 @@ async fn the_card_picks_its_cycle_and_the_board_shows_and_filters_by_it() {
     assert!(!board.contains(&format!(r#"data-rule="cycle" data-value="{first}""#)));
     server.shutdown().await;
 }
+
+#[tokio::test]
+async fn the_board_pauses_and_resumes_work_with_no_cycle() {
+    let server = Server::start().await;
+    let cookie = server.owner_cookie().await;
+    seed(&server, &cookie).await;
+    let token = server
+        .store
+        .write(|tx| {
+            tx.execute(
+                "INSERT INTO user (name, kind, role) VALUES ('mia', 'human', 'member')",
+                [],
+            )?;
+            let member = tx.last_insert_rowid();
+            Ok(aurora_store::auth::open_session(tx, aurora_store::now_millis(), member)?.token)
+        })
+        .await
+        .unwrap();
+    let member = format!("aurora_session={token}");
+    let board = |who: String| {
+        let addr = server.addr;
+        async move { get(addr, "/p/WEB", Some(&who)).await.body }
+    };
+    let put = |body: Value| server.api(&cookie, "PUT", "/projects/WEB/coordinator", body);
+
+    let shown = board(cookie.clone()).await;
+    assert!(shown.contains("Pause work"), "{shown}");
+    assert!(shown.contains(r#"data-state="paused""#), "{shown}");
+    let theirs = board(member.clone()).await;
+    assert!(!theirs.contains("coordinator-state"), "{theirs}");
+
+    // What the button sends.
+    let (status, set) = put(json!({"state": "paused"})).await;
+    assert_eq!(status, 200, "{set}");
+    let shown = board(cookie.clone()).await;
+    assert!(shown.contains("Resume work"), "{shown}");
+    assert!(shown.contains(r#"data-state="resume""#), "{shown}");
+    assert!(shown.contains("work is paused"), "{shown}");
+    assert!(!shown.contains("Pause work"), "{shown}");
+
+    // The switch in the settings does not lift the pause.
+    let (status, set) = put(json!({"on": false})).await;
+    assert_eq!((status, &set["state"]), (200, &json!("paused")), "{set}");
+
+    let (status, set) = put(json!({"paused": false})).await;
+    assert_eq!((status, &set["state"]), (200, &json!("off")), "{set}");
+    let shown = board(cookie.clone()).await;
+    assert!(shown.contains("Pause work"), "{shown}");
+    assert!(!shown.contains("work is paused"), "{shown}");
+    server.shutdown().await;
+}

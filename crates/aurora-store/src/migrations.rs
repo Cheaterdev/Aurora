@@ -722,6 +722,11 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         name: "approved_starts",
         sql: include_str!("../migrations/0142_approved_starts.sql"),
     },
+    Migration {
+        version: 143,
+        name: "pause_apart",
+        sql: include_str!("../migrations/0143_pause_apart.sql"),
+    },
 ];
 
 /// Needs code besides its SQL: see [`crate::idea_conversion`].

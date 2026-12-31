@@ -1973,7 +1973,7 @@ async fn move_issue(
 struct ApproveBody {
     /// The fingerprint of the plan as it was shown.
     plan: String,
-    /// Also resume the paused coordinator (the owner only).
+    /// Also lift a pause (the owner only).
     #[serde(default)]
     resume: bool,
 }
@@ -1989,7 +1989,7 @@ async fn approve_plan(
         aurora_store::plan_approval::approve(tx, now_millis(), &actor, &key, number, &body.plan)?;
         if body.resume {
             let change = Change {
-                on: Some(true),
+                paused: Some(false),
                 ..Change::default()
             };
             coordinator::set(tx, now_millis(), &actor, &key, change)?;

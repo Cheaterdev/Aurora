@@ -476,9 +476,11 @@ pub(super) fn blocker_notices(project: &str, standing: &Standing) -> Markup {
             (notice("The coordinator is paused", html! {
                 p {
                     "Nothing of this plan starts while it is paused. "
-                    @if owner {
+                    @if owner && start.resumes_cycle {
                         "Approving here resumes it, so it also starts the ready cards of the \
                          open cycle."
+                    } @else if owner {
+                        "Approving here resumes it."
                     } @else {
                         "Only the owner can resume it."
                     }

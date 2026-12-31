@@ -810,6 +810,9 @@ fn board_summary(data: &BoardData) -> String {
         [one] => parts.push(format!("{one} is working")),
         many => parts.push(format!("{} teams working", many.len())),
     }
+    if data.paused {
+        parts.push("work is paused".to_string());
+    }
     parts.join(" · ")
 }
 
@@ -1481,6 +1484,30 @@ fn coordinator_notes_line(data: &BoardData) -> Markup {
     }
 }
 
+/// Holds or releases all the work Aurora starts by itself in the project:
+/// approved plans, and the open cycle while the coordinator is on.
+fn pause_button(paused: bool) -> Markup {
+    let (state, icon, words, title) = if paused {
+        (
+            "resume",
+            listing::ICON_PLAY,
+            "Resume work",
+            "Let Aurora start the waiting cards again",
+        )
+    } else {
+        (
+            "paused",
+            listing::ICON_PAUSE,
+            "Pause work",
+            "Aurora starts no card by itself until you resume. Runs already going go on.",
+        )
+    };
+    html! {
+        button.btn data-variant="outline" type="button" data-action="coordinator-state"
+            data-state=(state) title=(title) { (shell::icon(icon)) (words) }
+    }
+}
+
 pub fn board_page(data: &BoardData) -> Markup {
     board(data, None)
 }
@@ -1525,6 +1552,9 @@ fn board(data: &BoardData, settings: Option<Markup>) -> Markup {
                                 aria-label="Filter cards by title or number" autocomplete="off";
                         }
                         (filter_menu(data))
+                        @if data.user.role == Role::Owner {
+                            (pause_button(data.paused))
+                        }
                         a.btn data-variant="outline" data-size="icon" href={ "/p/" (key) "/settings" }
                             title="Project settings" {
                             (shell::icon(ICON_GEAR))

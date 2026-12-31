@@ -15,6 +15,8 @@ use crate::{card_review, coordinator, cycles, idea_state, integration, parents, 
 pub struct Blockers {
     /// The coordinator is paused, which holds approved plans too.
     pub paused: bool,
+    /// Resuming also starts the ready cards of the open cycle.
+    pub resumes_cycle: bool,
     /// "Allow integration" is off: a reviewed card stops at the merge.
     pub integration_off: bool,
     /// No second agent team could review the work.
@@ -54,6 +56,7 @@ pub fn of_plan(
     let project = get_project(conn, project)?;
     let settings = coordinator::settings(conn, project.id)?;
     found.paused = settings.state == coordinator::State::Paused;
+    found.resumes_cycle = settings.switched_on();
 
     let card = |number: i64| {
         conn.query_row(

@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use aurora_store::agents::{self, Agent};
 use aurora_store::auth::{self, ApiKey, Principal, User};
 use aurora_store::comments::{self, Comment};
+use aurora_store::coordinator;
 use aurora_store::cycles::{self, Cycle};
 use aurora_store::dashboard::{self, Dashboard};
 use aurora_store::documents::{self, DocumentDetail, DocumentSummary, Revision, RevisionSummary};
@@ -45,6 +46,8 @@ pub struct BoardData {
     pub labels: Vec<Label>,
     pub users: Vec<User>,
     pub cycles: Vec<Cycle>,
+    /// The project's work is paused, see [`aurora_store::coordinator`].
+    pub paused: bool,
     /// Open blockers of the blocked issues, by issue id.
     pub blockers: HashMap<i64, Vec<Blocker>>,
     /// What the cards stopped at a workflow limit wait for, by issue number.
@@ -557,10 +560,13 @@ pub(super) fn all_issues(conn: &Connection, key: &str) -> Result<Vec<Issue>, Sto
 
 pub fn load_board(conn: &Connection, user_id: i64, key: &str) -> Result<BoardData, StoreError> {
     let last_event = events::latest_event_id(conn)?;
+    let project = projects::get_project(conn, key)?;
+    let paused = coordinator::settings(conn, project.id)?.state == coordinator::State::Paused;
     Ok(BoardData {
         teams: Teams::load(conn, key)?,
         user: auth::get_user(conn, user_id)?,
-        project: projects::get_project(conn, key)?,
+        project,
+        paused,
         columns: projects::list_columns(conn, key)?,
         issues: all_issues(conn, key)?,
         types: projects::list_issue_types(conn, key)?,

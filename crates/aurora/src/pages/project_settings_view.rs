@@ -399,13 +399,13 @@ fn general(shell: &Shell, switches: Option<Switches>) -> Markup {
                             "Starts the ready cards of the open cycle by itself, in order. \
                              Approved plans start either way. "
                             @if coordinator.state == State::Paused {
-                                "It is paused: resume it on the cycle page. "
+                                "Work is paused: resume it on the board. "
                             }
                             "Saves at once."
                         }
                     }
                     input.input type="checkbox" role="switch" name="on" data-setting="/coordinator"
-                        checked[coordinator.state != State::Off];
+                        checked[coordinator.switched_on()];
                 }
                 label {
                     span {

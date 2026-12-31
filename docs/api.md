@@ -1784,7 +1784,7 @@ backlog column, and so does every task under it in a proposal column; on a card
 already approved, only those tasks move. `204`. `409` when subtasks, their
 text, teams or links changed since the plan was shown, or nothing waits; then
 nothing is approved. Agents get `403`.
-`resume: true` also switches the paused coordinator on, in the same change (the
+`resume: true` also lifts a pause of the coordinator, in the same change (the
 owner only). The
 [coordinator](#get-apiv1projectskeycoordinator) then starts the subtasks, each
 when what blocks it is done.
@@ -2640,7 +2640,8 @@ same value again writes nothing. It takes a request id.
 ready cards by itself, with no model involved. It takes the subtasks of an
 [approved plan](#post-apiv1projectskeyissuesnumberapprove), which need no cycle
 and no switch, and, while `state` is `on`, the other cards of the open cycle.
-`state` is `off` (the default), `on` or `paused`; a pause stops both.
+`state` is `off` (the default), `on` or `paused`; a pause stops both and keeps
+what the switch was.
 `waiting` lists the cards of either kind that it does not take now.
 
 A card is ready when it is in a backlog or unstarted column, its initiative is
@@ -2665,8 +2666,10 @@ coordinator asks in the inbox (`coordinator_question`), once per cycle. Events:
 
 ### `PUT /api/v1/projects/{key}/coordinator`
 
-Owner only (`403` otherwise). Body: any of `state`, `on` (`true` is `on`,
-`false` is `off`), `daily_limit` (0 to 1000, 10 by default), `model_agent_id`
+Owner only (`403` otherwise). Body: any of `state`, `on` (the switch: `true` is
+`on`, `false` is `off`, and a pause stays), `paused` (`true` pauses, `false`
+goes back to what the switch says; the Pause work and Resume work buttons on the
+board), `daily_limit` (0 to 1000, 10 by default), `model_agent_id`
 and `daily_calls` (see [model calls](#the-coordinators-model)). While it is
 paused it starts nothing, and runs it had queued wait
 (`waiting_on: "coordinator"`); while it is off the same holds for the cards of a
