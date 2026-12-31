@@ -361,6 +361,7 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | GET | `/projects/{key}/issues/{number}` | Any | issues.read |
 | PATCH | `/projects/{key}/issues/{number}` | Writer | issues.write |
 | POST | `/projects/{key}/issues/{number}/move` | Writer (an agent's move to a completed column is held to the completion policy) | issues.write |
+| POST | `/projects/{key}/issues/{number}/approve` | Person | - |
 | PATCH | `/projects/{key}/issues/{number}/readiness` | Writer (a card waiting for triage: a person or the triage agent) | - |
 | POST | `/projects/{key}/issues/{number}/triage` | A person or the triage agent | - |
 | GET | `/projects/{key}/issues/{number}/blocks` | Any | - |
@@ -1772,6 +1773,20 @@ only when the card needs confirmation (see "Human confirmation"). `200` with
 the issue detail. An agent's move into a completed column is subject to the
 project's completion policy and may answer `409` with a `refusal` (see
 "Completion policy").
+
+### `POST /api/v1/projects/{key}/issues/{number}/approve`
+
+Body `{"plan"}`: the fingerprint of the plan as it was shown, carried by the
+approve button on the card and in the planning chat (the chat's `approval`
+field has it too). The card leaves the idea or proposal state for the first
+backlog column, and so does every task under it in a proposal column; on a card
+already approved, only those tasks move. `204`. `409` when subtasks, their
+text, teams or links changed since the plan was shown, or nothing waits; then
+nothing is approved. Agents get `403`.
+
+A task an agent adds under an approved card goes to the proposal column, and
+nothing is started on it until a person approves again. An agent cannot move a
+card from elsewhere into an approved plan (`403`).
 
 ### `GET /api/v1/projects/{key}/issues/{number}/confirmation`
 

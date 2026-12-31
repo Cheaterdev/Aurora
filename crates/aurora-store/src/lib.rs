@@ -75,6 +75,7 @@ pub mod notes;
 pub mod notifications;
 pub mod outcome;
 pub mod parents;
+pub mod plan_approval;
 pub mod plans;
 #[cfg_attr(windows, path = "platform/windows.rs")]
 #[cfg_attr(not(windows), path = "platform/other.rs")]

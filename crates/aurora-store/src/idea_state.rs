@@ -234,6 +234,21 @@ pub(crate) fn check_reparent(
     if state_of(conn, column_id)?.is_held() {
         return Ok(());
     }
+    if actor.role == Role::Agent
+        && let Some(parent) = new_parent
+        && crate::plan_approval::holds_new(conn, actor, parent)?
+    {
+        let under = |card: Option<i64>| match card {
+            Some(id) => crate::plan_approval::approved_above(conn, id),
+            None => Ok(None),
+        };
+        if under(old_parent)? != under(new_parent)? {
+            return Err(Rejection::Forbidden(
+                "only a person can move a card into an approved plan".into(),
+            )
+            .into());
+        }
+    }
     let held = |parent: Option<i64>| match parent {
         Some(id) => holder(conn, id).map(|card| card.is_some()),
         None => Ok(false),

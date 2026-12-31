@@ -1081,6 +1081,8 @@ async fn issue_page(
                             number,
                         )?,
                         check: aurora_store::plans::check(c, &key, number)?,
+                        shown: aurora_store::plan_approval::pending_of(c, &key, number)?
+                            .map(|plan| plan.fingerprint),
                     });
                 }
                 agents = aurora_store::agents::list_agents(c, &principal)?;

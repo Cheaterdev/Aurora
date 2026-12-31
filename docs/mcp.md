@@ -214,6 +214,7 @@ live `tools/list`, and a test checks that every tool has a section below.
 | `delete_comment` | **comment_id**, issue or project, request_id | no | comments.write |
 | `link_issues` | ISSUE, **to**, **kind**, request_id | no | links.write |
 | `unlink_issues` | **link_id**, issue or project, request_id | no | links.write |
+| `request_approval` | ISSUE, request_id | no | - |
 | `create_follow_up` | ISSUE, team, context_id, **title**, description, type_id, priority, request_id | no | - |
 | `get_issue_areas` | ISSUE | yes | - |
 | `get_change` | ISSUE | yes | issues.read |
@@ -519,6 +520,17 @@ Optional `request_id`. A duplicate link or a blocking cycle is an error result.
 ### `unlink_issues`
 
 `link_id` (from `get_issue`) and `project` or `issue`; optional `request_id`.
+
+### `request_approval`
+
+Only for the run of a planning chat, whose read-only key may call it: it asks
+the person to approve the plan under the chat's card, and the chat then shows
+an approve button. It approves nothing. No tool approves a plan; only a person
+does. An error when nothing waits for approval or the card is not the chat's.
+
+```json
+{"name": "request_approval", "arguments": {"issue": "DEMO-12"}}
+```
 
 ### `create_follow_up`
 

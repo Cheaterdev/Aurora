@@ -10,7 +10,7 @@ use crate::auth::{Principal, Role, Scope};
 use crate::issues::{self, IssueDetail, NewIssue};
 use crate::projects::{self, Rejection, StateType, invalid};
 use crate::runs::{self, UsageTotals};
-use crate::{card_chats, inbox, workflow_engine};
+use crate::{card_chats, inbox, plan_approval, workflow_engine};
 
 /// The names tried for the column made for a project's first idea.
 const IDEA_COLUMNS: [&str; 2] = ["Idea", "Ideas"];
@@ -45,6 +45,8 @@ pub struct Task {
     pub state: TaskState,
     /// The open cards that block it.
     pub waits_for: Vec<i64>,
+    /// In a proposal column: it waits for approval.
+    pub proposed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -205,6 +207,7 @@ fn tasks_of(
             depth,
             state,
             waits_for,
+            proposed: child.state_type == StateType::Proposal,
         });
     }
     Ok(tasks)
@@ -349,7 +352,10 @@ pub fn overview(conn: &Connection, now: i64, viewer: i64) -> Result<Overview, St
         };
         let long_done = card.state_type == StateType::Completed
             && now - card.moved.unwrap_or(card.created) > DONE_SHOWN_MS;
-        if full || long_done {
+        // A task added to an approved plan is part of that plan, not an idea.
+        let added = card.state_type == StateType::Proposal
+            && plan_approval::approved_above(conn, id)?.is_some();
+        if full || long_done || added {
             continue;
         }
         card.tasks = tasks_of(conn, &card.project, id, &waiting)?;

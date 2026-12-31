@@ -758,6 +758,13 @@ fn build_specs() -> Vec<Spec> {
             false,
             false,
         ),
+        write_spec(
+            "request_approval",
+            "Only from a planning chat: ask the person to approve the plan under the chat's card. It shows an approve button in the chat and approves nothing; only the person's click does. Call it after the last change to the plan. Name the chat's card.",
+            object(issue_props(), &[]),
+            false,
+            true,
+        ),
         read_spec(
             "get_issue_areas",
             "The areas (folders, files or named areas such as @store) an issue says it touches, and whether the files its latest run changed stayed inside them.",
@@ -2377,7 +2384,8 @@ fn guard(access: &Access, arguments: &Value) -> Result<(), String> {
     Ok(())
 }
 
-const PLANNING_TOOLS: [&str; 4] = [
+const PLANNING_TOOLS: [&str; 5] = [
+    "request_approval",
     "create_issue",
     "update_issue",
     "link_issues",
@@ -2393,6 +2401,7 @@ async fn plan_tool(
     key: Option<RequestKey>,
 ) -> Outcome {
     match name {
+        "request_approval" => request_approval(store, args, key, plan).await,
         "create_issue" => create_issue(store, p, args, key, plan).await,
         "update_issue" => update_issue(store, p, args, key, plan).await,
         "link_issues" => link_issues(store, p, args, key, plan).await,
@@ -2544,6 +2553,7 @@ async fn run(
         "get_validation_policy" => get_validation_policy(store, args).await,
         "edit_comment" => edit_comment(store, p, args, key).await,
         "delete_comment" => delete_comment(store, p, args, key).await,
+        "request_approval" => request_approval(store, args, key, None).await,
         "link_issues" => link_issues(store, p, args, key, None).await,
         "unlink_issues" => unlink_issues(store, p, args, key, None).await,
         "get_issue_areas" => get_issue_areas(store, args).await,
@@ -4458,6 +4468,27 @@ async fn set_card_cycle(
         Ok(made(
             summary,
             json!({ "issue": card.issue.identifier, "cycle_id": card.issue.cycle_id }),
+        ))
+    })
+    .await
+}
+
+async fn request_approval(
+    store: &Store,
+    mut args: Args,
+    request: Option<RequestKey>,
+    plan: Option<i64>,
+) -> Outcome {
+    let target = take_issue(&mut args)?;
+    args.finish()?;
+    let Some(run) = plan else {
+        return Err("only the run of a planning chat asks for approval".into());
+    };
+    write_tool(store, request, move |tx| {
+        aurora_store::plan_approval::request(tx, now_millis(), run, &target.key, target.number)?;
+        Ok(made(
+            "The chat now shows the approve button. Only the person can approve.".to_string(),
+            json!({ "asked": true }),
         ))
     })
     .await

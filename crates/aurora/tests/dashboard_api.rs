@@ -293,14 +293,14 @@ async fn an_idea_goes_from_the_dashboard_to_an_approved_plan() {
     assert!(listed.contains("Review the plan"), "{listed}");
 
     let (_, after) = card
-        .split_once("data-action=\"approve-plan\" data-column=\"")
+        .split_once("data-action=\"approve-plan\" data-shown=\"")
         .unwrap();
-    let column: i64 = after.split('"').next().unwrap().parse().unwrap();
+    let shown = after.split('"').next().unwrap();
     server
         .send_json(
             "POST",
-            "/projects/AA/issues/1/move",
-            json!({"column_id": column}),
+            "/projects/AA/issues/1/approve",
+            json!({"plan": shown}),
         )
         .await;
     let listed = server.page("/dashboard/live").await.body;

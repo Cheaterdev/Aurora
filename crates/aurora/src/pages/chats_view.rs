@@ -4,11 +4,12 @@
 use aurora_store::agents::Agent;
 use aurora_store::card_chats::planning::{FIRST_MESSAGE, NEW_PLANNER};
 use aurora_store::card_chats::{Chat, ChatDetail, Message};
+use aurora_store::plan_approval::{Pending, PendingTask};
 use aurora_store::runs::RunStatus;
 use maud::{Markup, html};
 
 use super::project_settings_view::head_text;
-use super::{listing, shell, window};
+use super::{listing, plans_view, shell, window};
 use crate::ai_tools::Choice;
 use crate::markdown;
 
@@ -124,6 +125,58 @@ fn message(message: &Message) -> Markup {
                     }
                 }
             }
+        }
+    }
+}
+
+fn asked_task(project: &str, task: &PendingTask) -> Markup {
+    html! {
+        li {
+            div.tree-row {
+                a href={ "/p/" (project) "/" (task.number) } {
+                    span.ident { (project) "-" (task.number) } " " (task.title)
+                }
+                span.meta {
+                    (task.team.as_deref().unwrap_or("no team"))
+                    @if !task.waits_for.is_empty() {
+                        " \u{b7} waits for "
+                        @for (i, number) in task.waits_for.iter().enumerate() {
+                            @if i > 0 { ", " }
+                            (project) "-" (number)
+                        }
+                    }
+                }
+            }
+            @if let Some(text) = task.description.as_deref().filter(|d| !d.trim().is_empty()) {
+                details {
+                    summary { "Description" }
+                    p.chat-said { (text) }
+                }
+            }
+        }
+    }
+}
+
+/// The plan the team asked the person to approve, with the button.
+fn approval(chat: &Chat, plan: &Pending) -> Markup {
+    let project = &chat.project;
+    let top = plan.tasks.first().map_or(1, |task| task.depth);
+    html! {
+        div.card-chat-plan data-plan-ask {
+            h3 {
+                @if plan.whole { "The plan waits for your approval" }
+                @else { "New tasks wait for your approval" }
+            }
+            div.tree {
+                ul {
+                    @for task in &plan.tasks {
+                        // Indented by level, in one list.
+                        @if task.depth == top { (asked_task(project, task)) }
+                        @else { li { ul { (asked_task(project, task)) } } }
+                    }
+                }
+            }
+            (plans_view::approve_button(&plan.fingerprint, !plan.whole))
         }
     }
 }
@@ -251,6 +304,7 @@ pub(super) fn part(detail: &ChatDetail, no_tool: Option<&NoTool>, unstarted: boo
                             }
                             @for said in &detail.messages { (message(said)) }
                             (state(detail))
+                            @if let Some(plan) = &detail.approval { (approval(chat, plan)) }
                         }
                     }
                 }
@@ -312,6 +366,7 @@ mod tests {
             }),
             rules: String::new(),
             plans: false,
+            approval: None,
         }
     }
 

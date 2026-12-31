@@ -377,18 +377,24 @@
     return true;
   }
 
-  // The person's approval of an idea's tree: the card leaves the idea state.
+  // The person's approval of the plan the button was shown with. A plan that
+  // changed since is refused: show it again, as it is now.
   function approvePlan(button) {
     var card = panelCard;
-    var path = '/projects/' + encodeURIComponent(project) + '/issues/' + card.number + '/move';
+    var path = '/projects/' + encodeURIComponent(project) + '/issues/' + card.number + '/approve';
+    var again = function () {
+      if (panelCard !== card) { return; }
+      return loadPanel(card).then(refreshChats);
+    };
     button.disabled = true;
-    api('POST', path, { column_id: Number(button.dataset.column) }).then(function () {
+    api('POST', path, { plan: button.dataset.shown }).then(function () {
       toast('The plan is approved.', 'success');
       refreshBoard(false);
-      if (panelCard === card) { return loadPanel(card); }
+      return again();
     }).catch(function (error) {
       button.disabled = false;
       toast(error.message, 'error');
+      return again();
     });
   }
 
@@ -3709,7 +3715,9 @@
     var id = page === 'issue' ? body.dataset.issueId : panelCard.id;
     // Any card may be one of the tree's.
     if (panelCard && (data.entity_kind === 'run' || data.entity_kind === 'issue')) { schedulePlanRefresh(); }
-    if (data.entity_kind === 'run' || (typeof data.kind === 'string' && data.kind.indexOf('chat.') === 0)) {
+    // A plan shown with its approve button stays as the plan is.
+    if (data.entity_kind === 'run' || (typeof data.kind === 'string' && data.kind.indexOf('chat.') === 0) ||
+        (data.entity_kind === 'issue' && $('#card-panel [data-plan-ask]'))) {
       refreshChats();
     }
     if (data.entity_kind === 'run') {

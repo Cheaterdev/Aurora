@@ -23,7 +23,7 @@ use crate::StoreError;
 use crate::auth::{Principal, Role, Scope};
 use crate::projects::{Rejection, conflict, emit, invalid, not_found};
 use crate::runs::{self, RunStatus};
-use crate::{agents, comments, workflow_engine};
+use crate::{agents, comments, plan_approval, workflow_engine};
 
 pub const MAX_MESSAGE_CHARS: usize = 8000;
 pub const MAX_RULES_CHARS: usize = 4000;
@@ -72,6 +72,8 @@ pub struct ChatDetail {
     pub rules: String,
     /// The team may add subtasks under the card from this chat.
     pub plans: bool,
+    /// The plan the team asked the person to approve, as it is now.
+    pub approval: Option<plan_approval::Pending>,
 }
 
 const CHAT: &str = "SELECT ch.id, p.key, i.number, ch.agent_id, u.name, ch.person_id, ch.created
@@ -159,6 +161,7 @@ pub fn detail(conn: &Connection, person: i64, id: i64) -> Result<ChatDetail, Sto
         turn: turn(conn, id)?,
         rules: rules(conn, chat.agent_id)?,
         plans: agents::agent_config(conn, chat.agent_id)?.creates_tasks,
+        approval: plan_approval::asked_in(conn, id)?,
         chat,
     })
 }
@@ -412,7 +415,7 @@ pub fn run_message(conn: &Connection, run_id: i64, resumed: bool) -> Result<Stri
              tell which team a subtask is for, ask the person in this chat, and do so before \
              you ask them to approve the plan. A new subtask starts nothing, and neither does \
              giving it a team. Create no subtask only to review or check another one's work: \
-             Aurora has a different agent review every task that is finished."
+             Aurora has a different agent review every task that is finished. When the plan is              ready, call `request_approval` for {project}-{number}: it shows the person an approve button in this chat.              It approves nothing; only the person's click does, and no step of yours replaces it.              When the person writes \"approve\" or that they agree with the plan, call it and              point to the button in a sentence instead of listing steps. A task you add after an              approval waits for a new one, so call it again then."
         )
     } else {
         "This run only reads: change no file, card or code, and create no task. Give your \

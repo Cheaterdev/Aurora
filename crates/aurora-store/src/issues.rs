@@ -777,7 +777,18 @@ fn create(
             }
         }
     };
-    let asked = match new.column_id {
+    let parent_id = new
+        .parent
+        .map(|number| check_parent(tx, &project, number, None))
+        .transpose()?;
+    // A task added to an approved plan waits in the proposal column.
+    let asked = match parent_id {
+        Some(parent) if crate::plan_approval::holds_new(tx, actor, parent)? => {
+            Some(crate::plans::proposal_column(tx, now, actor, &project.key)?)
+        }
+        _ => new.column_id,
+    };
+    let asked = match asked {
         Some(id) => {
             check_column(tx, &project, id)?;
             id
@@ -814,10 +825,6 @@ fn create(
         (None, Some(team)) => crate::teams::area_for(tx, team, project.id, None)?,
         (None, None) => None,
     };
-    let parent_id = new
-        .parent
-        .map(|number| check_parent(tx, &project, number, None))
-        .transpose()?;
     if let Some(id) = new.initiative {
         check_initiative(tx, &project, id)?;
     }
@@ -1386,6 +1393,14 @@ pub(crate) fn move_unreviewed(
     let current = find(tx, &project, number)?;
     check_column(tx, &project, target.column_id)?;
     crate::idea_state::check_move(tx, actor, current.id, current.column_id, target.column_id)?;
+    crate::plan_approval::moved(
+        tx,
+        now,
+        actor,
+        current.id,
+        current.column_id,
+        target.column_id,
+    )?;
     if current.column_id != target.column_id {
         crate::parents::check_move(tx, actor, current.id, target.column_id)?;
     }

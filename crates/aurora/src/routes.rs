@@ -678,6 +678,11 @@ fn api_tables() -> (Table, Table) {
             post(move_issue),
         )
         .route(
+            "/projects/{key}/issues/{number}/approve",
+            &["POST"],
+            post(approve_plan),
+        )
+        .route(
             "/projects/{key}/issues/{number}/confirmation",
             &["GET", "PUT"],
             get(get_confirmation).put(set_confirmation),
@@ -1960,6 +1965,25 @@ async fn move_issue(
         completion::move_issue(&store, &checks, actor, card, idem::request_key(), render).await?;
     aurora_store::failpoints::hit(aurora_store::failpoints::Point::AfterCommitBeforeResponse);
     Ok(idem::respond(run))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ApproveBody {
+    /// The fingerprint of the plan as it was shown.
+    plan: String,
+}
+
+async fn approve_plan(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path((key, number)): Path<(String, i64)>,
+    ApiJson(body): ApiJson<ApproveBody>,
+) -> ApiResult<Response> {
+    idem::empty(&store, move |tx| {
+        aurora_store::plan_approval::approve(tx, now_millis(), &actor, &key, number, &body.plan)
+    })
+    .await
 }
 
 // ---- intake gate ----

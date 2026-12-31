@@ -219,6 +219,7 @@ fn plan_card(plan: &Plan) -> Markup {
     let [done, _, _, open] = counts(&plan.tasks);
     let all_done = done == plan.tasks.len();
     let finished = plan.state_type == StateType::Completed;
+    let added = plan.tasks.iter().any(|task| task.proposed);
     let not_started = open == plan.tasks.len();
     let approved = matches!(plan.state_type, StateType::Backlog | StateType::Unstarted);
     let tree = window_of(&plan.project, plan.number, "tree");
@@ -261,6 +262,8 @@ fn plan_card(plan: &Plan) -> Markup {
                 @if let Some(waiting) = first_waiting(&plan.tasks) {
                     a.btn data-variant="primary" data-size="sm"
                         href=(window_of(&plan.project, waiting, "task")) { "Answer" }
+                } @else if added {
+                    a.btn data-variant="primary" data-size="sm" href=(tree) { "Review the new tasks" }
                 } @else if approved && not_started && plan.cycle.is_none() {
                     a.btn data-variant="outline" data-size="sm" href=(tree) { "Add to a cycle" }
                 } @else {
@@ -330,6 +333,9 @@ pub struct CardPlan {
     pub tasks: Vec<Task>,
     /// See [`aurora_store::plans::check`].
     pub check: Option<TaskState>,
+    /// The plan that waits for approval, as this window shows it; see
+    /// [`aurora_store::plan_approval::Pending::fingerprint`].
+    pub shown: Option<String>,
 }
 
 fn state_of(data: &IssueData) -> Option<StateType> {
@@ -355,12 +361,34 @@ fn standing(data: &IssueData) -> &str {
 }
 
 fn words(data: &IssueData, plan: &CardPlan) -> String {
+    let added = plan.tasks.iter().filter(|task| task.proposed).count();
+    if added > 0 && !state_of(data).is_some_and(StateType::is_held) {
+        return format!(
+            "{added} new {} for your approval",
+            if added == 1 {
+                "task waits"
+            } else {
+                "tasks wait"
+            }
+        );
+    }
     match state_of(data) {
         Some(StateType::Idea) if plan.tasks.is_empty() => {
             "Nothing under an idea can be started".to_string()
         }
         Some(state) if state.is_held() => format!("{} proposed", tasks_word(plan.tasks.len())),
         _ => progress_words(&plan.tasks),
+    }
+}
+
+/// The person's approval of the plan that `shown` names. `added`: only tasks
+/// added after an earlier approval wait.
+pub(super) fn approve_button(shown: &str, added: bool) -> Markup {
+    html! {
+        button.btn data-variant="primary" data-size="sm" type="button"
+            data-action="approve-plan" data-shown=(shown) {
+            @if added { "Approve the new tasks" } @else { "Approve the plan" }
+        }
     }
 }
 
@@ -372,19 +400,12 @@ fn action(data: &IssueData, plan: &CardPlan, chats: Option<&CardChats>) -> Marku
     if issue.archived || !person {
         return html! {};
     }
-    if state.is_some_and(StateType::is_held) {
-        if plan.tasks.is_empty() {
-            return html! { @if let Some(chats) = chats { (chats_view::plan_button(chats)) } };
-        }
-        let to = [StateType::Backlog, StateType::Unstarted]
-            .into_iter()
-            .find_map(|state| data.columns.iter().find(|c| c.state_type == state));
-        return html! {
-            @if let Some(column) = to {
-                button.btn data-variant="primary" data-size="sm" type="button"
-                    data-action="approve-plan" data-column=(column.id) { "Approve the plan" }
-            }
-        };
+    let held = state.is_some_and(StateType::is_held);
+    if held && plan.tasks.is_empty() {
+        return html! { @if let Some(chats) = chats { (chats_view::plan_button(chats)) } };
+    }
+    if let Some(shown) = &plan.shown {
+        return approve_button(shown, !held);
     }
     if let Some(waiting) = first_waiting(&plan.tasks) {
         return html! {
@@ -474,8 +495,8 @@ fn branch(project: &str, tasks: &[Task], idea: bool, last: Markup) -> Markup {
                                 }
                             }
                         }
-                        span.chip data-s=(state_word(task.state, idea)) {
-                            (state_word(task.state, idea))
+                        span.chip data-s=(state_word(task.state, idea || task.proposed)) {
+                            (state_word(task.state, idea || task.proposed))
                         }
                     }
                     @if !under.is_empty() { (branch(project, under, idea, html! {})) }
@@ -527,6 +548,7 @@ mod tests {
             depth,
             state,
             waits_for: Vec::new(),
+            proposed: false,
         }
     }
 

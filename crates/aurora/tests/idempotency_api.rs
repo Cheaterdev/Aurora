@@ -300,6 +300,8 @@ fn id(value: &Value) -> i64 {
 
 /// The ids of the entities the samples act on.
 struct World {
+    /// The fingerprint of the plan that waits on APV-1.
+    approve: String,
     /// The owner's chat with a team, with nothing said yet.
     chat: i64,
     /// The owner's chat with a team that plans, for choosing its AI tool.
@@ -1438,7 +1440,9 @@ async fn build_world(s: &Server) -> World {
     let held_build = base_build_world(s).await;
     let remote_build = remote_build_world(s).await;
     let (model_agent, proposed) = coordinator_world(s).await;
+    let approve = approval_world(s).await;
     World {
+        approve,
         model_agent,
         proposed,
         team_base,
@@ -1553,6 +1557,47 @@ fn sample(method: &'static str, template: &'static str, path: &str, status: u16)
         secret: false,
         bearer: None,
     }
+}
+
+/// An idea with one task, in project APV (so that the column it makes changes
+/// nothing the column samples see); returns what names its plan.
+async fn approval_world(s: &Server) -> String {
+    s.ok(
+        "POST",
+        "/api/v1/projects",
+        Some(json!({"key": "APV", "name": "Approvals"})),
+    )
+    .await;
+    s.ok(
+        "POST",
+        "/api/v1/projects/APV/issue-types",
+        Some(json!({"name": "Task"})),
+    )
+    .await;
+    s.ok(
+        "POST",
+        "/api/v1/projects/APV/columns",
+        Some(json!({"name": "Later", "state_type": "backlog"})),
+    )
+    .await;
+    s.ok(
+        "POST",
+        "/api/v1/projects/APV/idea-cards",
+        Some(json!({"title": "An idea"})),
+    )
+    .await;
+    s.ok(
+        "POST",
+        "/api/v1/projects/APV/issues",
+        Some(json!({"title": "A task", "parent": 1})),
+    )
+    .await;
+    s.store
+        .read(|c| aurora_store::plan_approval::pending_of(c, "APV", 1))
+        .await
+        .unwrap()
+        .expect("a plan that waits")
+        .fingerprint
 }
 
 /// An agent placed on a worker, a worker that may run two at once, and two
@@ -1696,6 +1741,13 @@ fn samples(w: &World) -> Vec<Sample> {
             201,
         )
         .body(json!({"title": "An idea"}), json!({"title": "Another idea"})),
+        sample(
+            "POST",
+            "/projects/{key}/issues/{number}/approve",
+            "/projects/APV/issues/1/approve",
+            204,
+        )
+        .body(json!({"plan": w.approve}), json!({"plan": "another"})),
         sample(
             "DELETE",
             "/keys/{id}",
@@ -3468,7 +3520,9 @@ async fn every_write_tool_applies_a_repeated_request_id_once() {
             );
             // Only a running run's own key may call it; `mcp_api` covers
             // its repeat.
-            if name != "attach_artifact" {
+            // `request_approval` is for a planning chat's run; asking twice
+            // leaves one request.
+            if name != "attach_artifact" && name != "request_approval" {
                 write_tools.insert(name);
             }
         } else {

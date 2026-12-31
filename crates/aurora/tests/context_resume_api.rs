@@ -189,6 +189,21 @@ impl Server {
         serde_json::from_str(reply.body.trim()).unwrap_or(Value::Null)
     }
 
+    /// A page, or a part of one, as the owner's browser asks for it.
+    async fn page(&self, path: &str) -> String {
+        let request = format!(
+            "GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
+             Authorization: Bearer {}\r\nX-Requested-With: aurora\r\n\r\n",
+            self.owner
+        );
+        let mut stream = TcpStream::connect(self.addr).await.unwrap();
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut text = String::new();
+        stream.read_to_string(&mut text).await.unwrap();
+        assert!(text.starts_with("HTTP/1.1 200"), "{path}: {text}");
+        text
+    }
+
     fn sessions(&self) -> String {
         self.sessions.path().display().to_string()
     }
@@ -1794,6 +1809,150 @@ async fn a_team_that_did_not_work_on_a_card_is_summoned_and_only_proposes() {
 }
 
 // ---- chats ----
+
+/// What the approve button in the chat's page fragment was shown with.
+async fn shown_plan(server: &Server, chat: i64) -> Option<String> {
+    let body = server.page(&format!("/p/AA/1/chats/{chat}")).await;
+    let (_, after) = body.split_once("data-action=\"approve-plan\" data-shown=\"")?;
+    after.split('"').next().map(str::to_string)
+}
+
+#[tokio::test]
+async fn the_planner_asks_and_only_a_person_approves_the_plan_that_was_shown() {
+    let mut server = Server::boot().await;
+    let calls = tempfile::tempdir().unwrap();
+    let file = calls.path().join("AA-1.json");
+    let new = |title: &str| {
+        json!({"tool": "create_issue",
+               "arguments": {"project": "AA", "title": title, "parent": 1}})
+    };
+    let ask = || json!({"tool": "request_approval", "arguments": {}});
+    let column = server
+        .owner(
+            "POST",
+            "/projects/AA/columns",
+            Some(json!({"name": "Idea", "state_type": "idea"})),
+        )
+        .await;
+    server
+        .owner(
+            "POST",
+            "/projects/AA/issues/1/move",
+            Some(json!({"column_id": id_of(&column)})),
+        )
+        .await;
+    server
+        .owner(
+            "POST",
+            "/projects/AA/columns",
+            Some(json!({"name": "Later", "state_type": "backlog"})),
+        )
+        .await;
+    // The first chat makes the planner, which then runs the stand-in.
+    let chat = server
+        .owner(
+            "POST",
+            "/projects/AA/issues/2/chats",
+            Some(json!({"agent": 0})),
+        )
+        .await;
+    let planner = chat["agent_id"].as_i64().unwrap();
+    let folder = calls.path().display().to_string();
+    server
+        .owner(
+            "PATCH",
+            &format!("/agents/{planner}"),
+            Some(json!({"command": fake_agent().display().to_string(),
+                        "args": ["--session-store", server.sessions(), "--calls", folder]})),
+        )
+        .await;
+    std::fs::write(&file, json!([new("First part"), ask()]).to_string()).unwrap();
+    let chat = id_of(
+        &server
+            .owner(
+                "POST",
+                "/projects/AA/issues/1/chats",
+                Some(json!({"agent": planner})),
+            )
+            .await,
+    );
+    let turn = async |chat: i64| {
+        let detail = server.owner("GET", &format!("/chats/{chat}"), None).await;
+        let run = detail["turn"]["run_id"].as_i64().unwrap();
+        server.wait_status(run, "succeeded").await
+    };
+    let first = turn(chat).await;
+    assert!(
+        text(&first, "message").contains("request_approval"),
+        "{first}"
+    );
+    let detail = server.owner("GET", &format!("/chats/{chat}"), None).await;
+    assert_eq!(
+        detail["approval"]["tasks"][0]["title"], "First part",
+        "{detail}"
+    );
+    let old = shown_plan(&server, chat).await.expect("an approve button");
+
+    // Asking approved nothing, and no agent can.
+    let state = "SELECT c.state_type FROM issue i JOIN \"column\" c ON c.id = i.column_id
+                 WHERE i.number = 1";
+    assert_eq!(server.sql::<String>(state), "proposal");
+    let approve = "/projects/AA/issues/1/approve";
+    let (_, agent_key) = server.agent("bot", &[], json!({})).await;
+    let refused = server
+        .api("POST", approve, &agent_key, Some(json!({"plan": old})))
+        .await;
+    assert_eq!(refused.status, 403, "{}", refused.body);
+    assert_eq!(server.sql::<String>(state), "proposal");
+
+    // The plan changes: the old button approves nothing, and it is shown again.
+    server
+        .owner(
+            "PATCH",
+            "/projects/AA/issues/5",
+            Some(json!({"description": "with a new text"})),
+        )
+        .await;
+    let stale = server
+        .api("POST", approve, &server.owner, Some(json!({"plan": old})))
+        .await;
+    assert_eq!(stale.status, 409, "{}", stale.body);
+    assert!(stale.body.contains("the plan changed"), "{}", stale.body);
+    assert_eq!(server.sql::<String>(state), "proposal");
+    let now = shown_plan(&server, chat).await.expect("shown again");
+    assert_ne!(now, old);
+    server
+        .owner("POST", approve, Some(json!({"plan": now})))
+        .await;
+    assert_eq!(server.sql::<String>(state), "backlog");
+    assert_eq!(shown_plan(&server, chat).await, None);
+
+    // A task added after the approval waits for a new one.
+    std::fs::write(&file, json!([new("Second part"), ask()]).to_string()).unwrap();
+    server
+        .owner(
+            "POST",
+            &format!("/chats/{chat}/messages"),
+            Some(json!({"body": "one more"})),
+        )
+        .await;
+    turn(chat).await;
+    let second = "SELECT c.state_type FROM issue i JOIN \"column\" c ON c.id = i.column_id
+                  WHERE i.title = 'Second part'";
+    assert_eq!(server.sql::<String>(second), "proposal");
+    assert_eq!(
+        server.sql::<i64>("SELECT COUNT(*) FROM run WHERE chat_id IS NULL"),
+        0
+    );
+    let added = shown_plan(&server, chat).await.expect("a new button");
+    let card = server.page("/p/AA/1").await;
+    assert!(card.contains("Approve the new tasks"), "{card}");
+    server
+        .owner("POST", approve, Some(json!({"plan": added})))
+        .await;
+    assert_eq!(server.sql::<String>(second), "backlog");
+    server.shutdown().await;
+}
 
 #[tokio::test]
 async fn a_chat_on_an_idea_card_goes_on_later_and_posts_to_the_comments() {

@@ -1232,7 +1232,7 @@ fn apply(s: &mut Snapshot, e: &Event) -> Res<()> {
         // The inbox's assignment and deferral are not modelled here.
         "inbox.assigned" | "inbox.deferred" => {}
         // Chats and a team's chat rules are not modelled here.
-        "chat.started" | "chat.said" | "agent.chat_rules_changed" => {}
+        "chat.started" | "chat.said" | "chat.approval_asked" | "agent.chat_rules_changed" => {}
         // Only takes a run's item out of the inbox.
         "run.dismissed" => {}
         other => return Err(format!("the replay does not know the event kind {other}")),
