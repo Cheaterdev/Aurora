@@ -1782,7 +1782,9 @@ field has it too). The card leaves the idea or proposal state for the first
 backlog column, and so does every task under it in a proposal column; on a card
 already approved, only those tasks move. `204`. `409` when subtasks, their
 text, teams or links changed since the plan was shown, or nothing waits; then
-nothing is approved. Agents get `403`.
+nothing is approved. Agents get `403`. The
+[coordinator](#get-apiv1projectskeycoordinator) then starts the subtasks, each
+when what blocks it is done.
 
 A task an agent adds under an approved card goes to the proposal column, and
 nothing is started on it until a person approves again. An agent cannot move a
@@ -2632,19 +2634,24 @@ same value again writes nothing. It takes a request id.
 
 `{"state", "daily_limit", "started_today", "model_agent_id", "daily_calls",
 "calls_today", "waiting": [{"number", "title", "why"}]}`. The coordinator starts
-the ready cards of the open cycle by itself, with no model involved. `state` is `off` (the default), `on` or `paused`;
-`waiting` lists the open-cycle cards it does not take now.
+ready cards by itself, with no model involved. It takes the subtasks of an
+[approved plan](#post-apiv1projectskeyissuesnumberapprove), which need no cycle
+and no switch, and, while `state` is `on`, the other cards of the open cycle.
+`state` is `off` (the default), `on` or `paused`; a pause stops both.
+`waiting` lists the cards of either kind that it does not take now.
 
 A card is ready when it is in a backlog or unstarted column, its initiative is
 approved and open, nothing blocks it, it has no open question, it meets the
-cycle's rules, no run in progress touches the same areas and the day's limit
+rules of the open cycle if it is in it, no run in progress touches the same
+areas and the day's limit
 (UTC) is not used up. Cards are taken by priority, then board order: a card
 without a team gets the team that owns its area, moves to the first unstarted
 column, and its agent team's run starts. A human team's card is only moved. A
-card is taken once per cycle. It wakes on events, and once a minute to find
-stalled cards.
+card is taken once per cycle, and once as the work of an approved plan. While
+the project lets agents work only on the open cycle, an approved card outside it
+waits. It wakes on events, and once a minute to find stalled cards.
 
-A card of the open cycle has stopped when it is in an unstarted or started
+One of these cards has stopped when it is in an unstarted or started
 column, its agent team has run it before, no run of it is queued or going and
 nothing else says what it waits for. A failed or interrupted run is tried once
 more at once, a run that ended without finishing the card after 10 minutes;
@@ -2658,8 +2665,9 @@ coordinator asks in the inbox (`coordinator_question`), once per cycle. Events:
 Owner only (`403` otherwise). Body: any of `state`, `on` (`true` is `on`,
 `false` is `off`), `daily_limit` (0 to 1000, 10 by default), `model_agent_id`
 and `daily_calls` (see [model calls](#the-coordinators-model)). While it is
-paused or off it starts nothing, and runs it had queued wait
-(`waiting_on: "coordinator"`). Runs already going are left alone, and so are
+paused it starts nothing, and runs it had queued wait
+(`waiting_on: "coordinator"`); while it is off the same holds for the cards of a
+cycle, not for approved plans. Runs already going are left alone, and so are
 starts made by assigning a team or by a workflow. A change writes
 `coordinator.updated` `{state, daily_limit, model_agent_id, daily_calls}`; each
 card it takes writes `coordinator.queued` `{issue_id, number, run_id}`. It takes

@@ -9,6 +9,8 @@ use crate::cycles::{self, CycleState, NewCycle};
 use crate::issues::Priority;
 use crate::issues::{self, IssuePatch, MoveTarget, NewIssue};
 use crate::links::{self, LinkKind};
+use crate::plan_approval;
+use crate::projects::StateType;
 use crate::runs::{self, Limits};
 use crate::tests_support::projects;
 use crate::{Store, StoreError, invariants};
@@ -629,4 +631,197 @@ async fn a_canceled_run_is_not_repeated_by_a_model_and_a_moved_on_card_is_left()
     assert_eq!(call(&store, NOW, "").await, None);
     assert_eq!(decisions(&store).await, ["done stale"]);
     assert!(questions(&store).await.is_empty());
+}
+
+/// Project TRK with no cycle and a coordinator nobody ever switched on: card 1
+/// is an idea whose subtasks 2 to 4 have the team `bot`, 2 blocking 3 and 3
+/// blocking 4.
+async fn planned() -> (tempfile::TempDir, Store) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("test.db")).unwrap();
+    store
+        .write(|tx| {
+            tx.execute_batch(
+                "INSERT INTO user (id, name, kind, role) VALUES
+                     (1, 'owner', 'human', 'owner'),
+                     (3, 'bot', 'agent', 'agent');",
+            )?;
+            projects::create_project(tx, 1, "TRK", "Tracker", None)?;
+            tx.execute(
+                "INSERT INTO issue_type (project_id, name) SELECT id, 'Task' FROM project",
+                [],
+            )?;
+            crate::agents::create_agent(
+                tx,
+                2,
+                &owner(),
+                crate::agents::NewAgent {
+                    user_id: Some(3),
+                    command: "agent".into(),
+                    projects: vec!["TRK".into()],
+                    on_assign: Some(false),
+                    ..Default::default()
+                },
+            )?;
+            let idea =
+                crate::projects::create_column(tx, 2, &owner(), "TRK", "Idea", StateType::Idea)?;
+            for (parent, title) in [
+                (None, "feature"),
+                (Some(1), "first"),
+                (Some(1), "second"),
+                (Some(1), "third"),
+            ] {
+                let new = NewIssue {
+                    title: title.into(),
+                    description: Some("do it".into()),
+                    parent,
+                    ..NewIssue::default()
+                };
+                let number = issues::create_issue(tx, 4, &owner(), "TRK", new)?
+                    .issue
+                    .number;
+                if parent.is_none() {
+                    let to = MoveTarget {
+                        column_id: idea.id,
+                        ..MoveTarget::default()
+                    };
+                    issues::move_issue(tx, 4, &owner(), "TRK", number, to)?;
+                } else {
+                    let patch = IssuePatch {
+                        assignee_id: Some(Some(3)),
+                        ..IssuePatch::default()
+                    };
+                    issues::update_issue(tx, 4, &owner(), "TRK", number, patch)?;
+                }
+            }
+            links::add_link(tx, 6, &owner(), "TRK", 2, 3, LinkKind::Blocks)?;
+            links::add_link(tx, 6, &owner(), "TRK", 3, 4, LinkKind::Blocks)?;
+            coordinator::register_consumer(tx, 8)
+        })
+        .await
+        .unwrap();
+    (dir, store)
+}
+
+async fn approve(store: &Store) {
+    store
+        .write(|tx| {
+            let plan = plan_approval::pending_of(tx, "TRK", 1)?.unwrap();
+            plan_approval::approve(tx, NOW, &owner(), "TRK", 1, &plan.fingerprint)
+        })
+        .await
+        .unwrap();
+}
+
+async fn state(store: &Store) -> State {
+    store
+        .read(|c| coordinator::overview(c, "TRK", NOW))
+        .await
+        .unwrap()
+        .state
+}
+
+#[tokio::test]
+async fn an_approved_plan_is_built_in_order_with_no_cycle_and_no_switch() {
+    let (_dir, store) = planned().await;
+    assert_eq!(wake(&store, NOW).await, 0, "nothing before the approval");
+    approve(&store).await;
+    assert_eq!(wake(&store, NOW).await, 1);
+    assert_eq!(numbers(&store).await, [2]);
+    assert_eq!(
+        waiting(&store).await,
+        [
+            (3, "waits for TRK-2".to_string()),
+            (4, "waits for TRK-3".to_string()),
+        ]
+    );
+    for (done, so_far) in [(2, vec![2, 3]), (3, vec![2, 3, 4])] {
+        finish(&store, done).await;
+        assert_eq!(wake(&store, NOW).await, 1);
+        assert_eq!(numbers(&store).await, so_far);
+    }
+    // The switch stays where it was.
+    assert_eq!(state(&store).await, State::Off);
+    let report = store.read(|c| Ok(invariants::check(c))).await.unwrap();
+    let failed = format!("{:?}", report.failed());
+    assert!(!failed.contains("does not know the event"), "{failed}");
+}
+
+#[tokio::test]
+async fn a_pause_starts_nothing_of_an_approved_plan() {
+    let (_dir, store) = planned().await;
+    set(&store, State::Paused).await;
+    approve(&store).await;
+    assert_eq!(wake(&store, NOW).await, 0);
+    assert_eq!(pass(&store, NOW + DAY).await, 0);
+    assert!(runs_made(&store).await.is_empty());
+
+    set(&store, State::On).await;
+    assert_eq!(wake(&store, NOW).await, 1);
+}
+
+#[tokio::test]
+async fn a_pause_holds_a_queued_approved_run_and_off_does_not() {
+    let (_dir, store) = planned().await;
+    // With nothing blocked there are more starts than the one free slot.
+    store
+        .write(|tx| {
+            tx.execute("DELETE FROM issue_link", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    approve(&store).await;
+    assert_eq!(wake(&store, NOW).await, 3);
+    set(&store, State::Paused).await;
+    finish(&store, 2).await;
+    finish_nothing_promoted(&store).await;
+
+    set(&store, State::Off).await;
+    let promoted = store
+        .write(|tx| runs::schedule(tx, NOW, "boot", None, &Limits::default(), true))
+        .await
+        .unwrap()
+        .promoted;
+    assert_eq!(promoted.len(), 1);
+}
+
+#[tokio::test]
+async fn an_approved_card_that_fails_is_retried_once_and_then_asked_about() {
+    let (_dir, store) = planned().await;
+    approve(&store).await;
+    wake(&store, NOW).await;
+    end(&store, 2, "failed").await;
+    assert_eq!(pass(&store, NOW).await, 1);
+    end(&store, 2, "failed").await;
+    assert_eq!(pass(&store, NOW).await, 0);
+    assert_eq!(pass(&store, NOW).await, 0);
+    assert_eq!(numbers(&store).await, [2, 2]);
+    let asked = questions(&store).await;
+    assert_eq!(asked.len(), 1);
+    assert!(asked[0].1.contains("tried once more"), "{}", asked[0].1);
+    assert!(waiting(&store).await[0].1.contains("asked you"));
+}
+
+#[tokio::test]
+async fn a_canceled_plan_starts_nothing() {
+    let (_dir, store) = planned().await;
+    approve(&store).await;
+    store
+        .write(|tx| {
+            let column_id = tx.query_row(
+                "SELECT id FROM \"column\" WHERE state_type = 'canceled'",
+                [],
+                |r| r.get(0),
+            )?;
+            let to = MoveTarget {
+                column_id,
+                ..MoveTarget::default()
+            };
+            issues::move_issue(tx, NOW, &owner(), "TRK", 1, to)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert_eq!(wake(&store, NOW).await, 0);
 }

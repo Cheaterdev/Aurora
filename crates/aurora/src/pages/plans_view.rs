@@ -1,8 +1,6 @@
 //! Ideas and plans (see `aurora_store::plans`): their two blocks on the
 //! dashboard, the dialog for a new idea, and a card's tree in its window.
 
-use aurora_store::auth::Role;
-use aurora_store::cycles::CycleState;
 use aurora_store::plans::{Idea, Overview, Plan, Task, TaskState};
 use aurora_store::projects::{Project, StateType};
 use maud::{Markup, html};
@@ -264,8 +262,6 @@ fn plan_card(plan: &Plan) -> Markup {
                         href=(window_of(&plan.project, waiting, "task")) { "Answer" }
                 } @else if added {
                     a.btn data-variant="primary" data-size="sm" href=(tree) { "Review the new tasks" }
-                } @else if approved && not_started && plan.cycle.is_none() {
-                    a.btn data-variant="outline" data-size="sm" href=(tree) { "Add to a cycle" }
                 } @else {
                     a.btn data-variant="outline" data-size="sm" href=(tree) { "Open" }
                 }
@@ -413,24 +409,7 @@ fn action(data: &IssueData, plan: &CardPlan, chats: Option<&CardChats>) -> Marku
                 href={ "/p/" (data.project.key) "/" (waiting) } { "Answer" }
         };
     }
-    let waits_for_a_cycle = matches!(state, Some(StateType::Backlog | StateType::Unstarted))
-        && issue.cycle_id.is_none()
-        && !plan.tasks.is_empty()
-        && plan.tasks.iter().all(|t| t.state == TaskState::NotStarted);
-    if !waits_for_a_cycle {
-        return html! {};
-    }
-    // The card's cycle field is the owner's, and only there with a cycle open.
-    let open = data.cycles.iter().any(|c| c.state != CycleState::Closed);
-    html! {
-        @if !open {
-            a.btn data-variant="primary" data-size="sm" data-leave
-                href={ "/p/" (data.project.key) "/cycles" } { "Add to a cycle" }
-        } @else if data.user.role == Role::Owner {
-            button.btn data-variant="primary" data-size="sm" type="button"
-                data-action="pick-cycle" { "Add to a cycle" }
-        }
-    }
+    html! {}
 }
 
 /// Under the card's title, in its Details.

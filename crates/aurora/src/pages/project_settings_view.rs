@@ -396,7 +396,8 @@ fn general(shell: &Shell, switches: Option<Switches>) -> Markup {
                     span {
                         strong { "Coordinator" }
                         span.meta {
-                            "Starts the ready cards of the open cycle by itself, in order. "
+                            "Starts the ready cards of the open cycle by itself, in order. \
+                             Approved plans start either way. "
                             @if coordinator.state == State::Paused {
                                 "It is paused: resume it on the cycle page. "
                             }

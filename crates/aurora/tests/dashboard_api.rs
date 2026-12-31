@@ -308,12 +308,13 @@ async fn an_idea_goes_from_the_dashboard_to_an_approved_plan() {
         "Plans and builds",
         "approved",
         "1 task, none started",
-        "Add to a cycle",
         "href=\"/p/AA#card-1/tree\"",
     ] {
         assert!(listed.contains(text), "missing {text:?}: {listed}");
     }
     assert!(!listed.contains("data-kind=\"idea\""), "{listed}");
+    // Approved work starts by itself, so no cycle is asked for.
+    assert!(!listed.contains("Add to a cycle"), "{listed}");
     let card = server.page("/p/AA/1").await.body;
     assert!(!card.contains("Approve the plan"), "{card}");
     assert!(card.contains("Not started"), "{card}");

@@ -429,10 +429,6 @@
         showRuns();
       } else if (action === 'approve-plan') {
         approvePlan(button);
-      } else if (action === 'pick-cycle') {
-        showPart(panel, 'task');
-        var cycle = $('#f-cycle', panel);
-        if (cycle) { cycle.focus(); }
       } else if (action === 'card-leave') {
         $('#card-panel-leave').close();
         var next = panelNext;

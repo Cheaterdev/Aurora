@@ -204,14 +204,18 @@ pub(crate) fn defer(
     question: &str,
 ) -> Result<bool, StoreError> {
     let project_id = at.project.id;
-    if engine(tx, project_id)?.is_none() {
+    // Calls are made only while it is on; a queued one would leave the card
+    // without its question.
+    if coordinator::settings(tx, project_id)?.state != State::On
+        || engine(tx, project_id)?.is_none()
+    {
         return Ok(false);
     }
     let state: Option<String> = tx
         .query_row(
             "SELECT state FROM coordinator_call
-             WHERE kind = 'stuck' AND cycle_id = ?1 AND issue_id = ?2",
-            [at.cycle, card.id],
+             WHERE kind = 'stuck' AND cycle_id IS ?1 AND issue_id = ?2",
+            params![at.cycle, card.id],
             |r| r.get(0),
         )
         .optional()?;
@@ -239,11 +243,15 @@ pub(crate) fn defer(
 }
 
 /// Whether a model is deciding about the card just now.
-pub(crate) fn deciding(conn: &Connection, cycle: i64, issue_id: i64) -> Result<bool, StoreError> {
+pub(crate) fn deciding(
+    conn: &Connection,
+    cycle: Option<i64>,
+    issue_id: i64,
+) -> Result<bool, StoreError> {
     Ok(conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM coordinator_call WHERE kind = 'stuck' AND cycle_id = ?1
+        "SELECT EXISTS (SELECT 1 FROM coordinator_call WHERE kind = 'stuck' AND cycle_id IS ?1
                         AND issue_id = ?2 AND state IN ('queued', 'running'))",
-        [cycle, issue_id],
+        params![cycle, issue_id],
         |r| r.get(0),
     )?)
 }
@@ -391,23 +399,16 @@ fn still_stopped(
     project: &Project,
     call: &Queued,
 ) -> Result<Option<(Stopped, i64, String, bool)>, StoreError> {
-    let (Some(cycle), Some(issue)) = (call.cycle, call.issue) else {
+    let Some(issue) = call.issue else {
         return Ok(None);
     };
-    let open: bool = conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM cycle WHERE id = ?1 AND state = 'open')",
-        [cycle],
-        |r| r.get(0),
-    )?;
-    if !open {
-        return Ok(None);
-    }
     let blocked = crate::links::open_blockers(conn, &project.key)?
         .into_keys()
         .collect();
-    let found = watch::stopped(conn, project, cycle, &blocked, now)?
+    // A cycle that is no longer open has no stopped cards.
+    let found = watch::stopped(conn, project, &blocked, now)?
         .into_iter()
-        .find(|card| card.id == issue);
+        .find(|card| card.id == issue && card.cycle == call.cycle);
     Ok(found.and_then(|card| match &card.next {
         Next::Ask {
             run,
@@ -508,7 +509,7 @@ fn fail(tx: &Transaction<'_>, now: i64, call: &Queued, why: &str) -> Result<(), 
                     now,
                     actor: &actor,
                     project: &project,
-                    cycle: call.cycle.unwrap_or_default(),
+                    cycle: call.cycle,
                 };
                 watch::ask(tx, &at, &card, run, &question)?;
                 Some("fallback")
@@ -628,7 +629,7 @@ pub fn finish(
                             now,
                             actor: &actor,
                             project: &project,
-                            cycle: call.cycle.unwrap_or_default(),
+                            cycle: call.cycle,
                         };
                         match retry(tx, &at, card, *repeatable, starter)? {
                             Ok(created) => {
@@ -656,7 +657,7 @@ pub fn finish(
                             now,
                             actor: &actor,
                             project: &project,
-                            cycle: call.cycle.unwrap_or_default(),
+                            cycle: call.cycle,
                         };
                         let question: String =
                             question.trim().chars().take(MAX_ASK_CHARS).collect();
@@ -945,7 +946,7 @@ fn message(
     }
     let waiting = coordinator::overview(conn, key, now)?.waiting;
     if !waiting.is_empty() {
-        text.push_str("\n## Cards of the open cycle that wait\n");
+        text.push_str("\n## Cards that wait\n");
         for card in waiting.iter().take(50) {
             text.push_str(&format!(
                 "- {key}-{} {}: {}\n",

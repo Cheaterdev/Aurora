@@ -670,7 +670,7 @@ fn coordinator_box(data: &CycleData) -> Markup {
         }
         coordinator::State::Off => (
             "The coordinator is off. Switch it on and it starts the ready cards of the open cycle \
-             in order; until then you start each card yourself.",
+             in order. Approved plans start without it.",
             coordinator_button(
                 "on",
                 "primary",

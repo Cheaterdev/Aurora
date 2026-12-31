@@ -1,5 +1,5 @@
-//! What the coordinator does about a card of the open cycle that has stopped:
-//! it starts its team once more, and after that asks a person, in the inbox.
+//! What the coordinator does about one of its cards that has stopped: it starts
+//! its team once more, and after that asks a person, in the inbox.
 //!
 //! A card has stopped when it is in an unstarted or started column, its agent
 //! team has run it before, no run of it is queued or going, and nothing else
@@ -19,7 +19,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::json;
 
 use crate::StoreError;
-use crate::coordinator::{Request, Starter};
+use crate::coordinator::{Request, SCOPED, Starter};
 use crate::projects::{Project, emit};
 use crate::{auth::Principal, runs};
 
@@ -30,7 +30,8 @@ pub(crate) struct At<'a> {
     pub now: i64,
     pub actor: &'a Principal,
     pub project: &'a Project,
-    pub cycle: i64,
+    /// The card's cycle; none for the work of an approved plan.
+    pub cycle: Option<i64>,
 }
 
 /// A stopped card and what is next for it.
@@ -38,6 +39,7 @@ pub(crate) struct Stopped {
     pub id: i64,
     pub number: i64,
     pub title: String,
+    pub cycle: Option<i64>,
     pub next: Next,
 }
 
@@ -69,39 +71,40 @@ struct Row {
     since: i64,
     retried: bool,
     asked: bool,
+    cycle: Option<i64>,
 }
 
-/// The stopped cards of the cycle, in board order. `blocked` are the cards
+/// The stopped cards of the project, in board order. `blocked` are the cards
 /// with an open blocker.
 pub(crate) fn stopped(
     conn: &Connection,
     project: &Project,
-    cycle: i64,
     blocked: &HashSet<i64>,
     now: i64,
 ) -> Result<Vec<Stopped>, StoreError> {
-    let mut stmt = conn.prepare(
-        "SELECT i.id, i.number, i.title, u.name, a.id, r.id,
+    let mut stmt = conn.prepare_cached(&format!(
+        "{SCOPED}
+         SELECT i.id, i.number, i.title, u.name, a.id, r.id,
                 r.status IN ('queued', 'starting', 'running'),
                 r.outcome, r.outcome_reason, r.dismissed IS NOT NULL,
                 MAX(COALESCE(r.finished, r.created), i.updated),
-                f.retried IS NOT NULL, f.asked IS NOT NULL
-         FROM cycle_card m JOIN issue i ON i.id = m.issue_id
+                f.retried IS NOT NULL, f.asked IS NOT NULL, m.cycle_id
+         FROM scoped m JOIN issue i ON i.id = m.issue_id
          JOIN \"column\" c ON c.id = i.column_id
          JOIN user u ON u.id = i.assignee_id AND u.disabled = 0
          JOIN agent a ON a.user_id = u.id AND a.enabled = 1
          JOIN agent_project ap ON ap.agent_id = a.id AND ap.project_id = i.project_id
          JOIN run r ON r.id = (SELECT MAX(x.id) FROM run x
                                WHERE x.issue_id = i.id AND x.question_id IS NULL)
-         LEFT JOIN coordinator_follow f ON f.cycle_id = m.cycle_id AND f.issue_id = i.id
-         WHERE m.cycle_id = ?1 AND i.archived = 0 AND c.state_type IN ('unstarted', 'started')
+         LEFT JOIN coordinator_follow f ON f.cycle_id IS m.cycle_id AND f.issue_id = i.id
+         WHERE i.archived = 0 AND c.state_type IN ('unstarted', 'started')
            AND NOT EXISTS (SELECT 1 FROM issue s JOIN \"column\" sc ON sc.id = s.column_id
                            WHERE s.parent_id = i.id AND s.archived = 0
                              AND sc.state_type <> 'canceled')
-         ORDER BY i.position, i.number",
-    )?;
+         ORDER BY i.position, i.number"
+    ))?;
     let rows = stmt
-        .query_map([cycle], |r| {
+        .query_map([project.id], |r| {
             Ok(Row {
                 id: r.get(0)?,
                 number: r.get(1)?,
@@ -116,6 +119,7 @@ pub(crate) fn stopped(
                 since: r.get(10)?,
                 retried: r.get(11)?,
                 asked: r.get(12)?,
+                cycle: r.get(13)?,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -146,6 +150,7 @@ pub(crate) fn stopped(
             id: row.id,
             number: row.number,
             title: row.title,
+            cycle: row.cycle,
             next,
         });
     }
@@ -229,7 +234,7 @@ pub(crate) fn ask(
     tx.execute(
         "INSERT INTO coordinator_follow (cycle_id, issue_id, asked, asked_run_id, question)
          VALUES (?1, ?2, ?3, ?4, ?5)
-         ON CONFLICT (cycle_id, issue_id) DO UPDATE SET
+         ON CONFLICT (IFNULL(cycle_id, 0), issue_id) DO UPDATE SET
              asked = excluded.asked, asked_run_id = excluded.asked_run_id,
              question = excluded.question",
         params![at.cycle, card.id, at.now, run, question],
@@ -269,7 +274,7 @@ pub(crate) fn retry(
     tx.execute(
         "INSERT INTO coordinator_follow (cycle_id, issue_id, retried, retry_run_id)
          VALUES (?1, ?2, ?3, ?4)
-         ON CONFLICT (cycle_id, issue_id) DO UPDATE SET
+         ON CONFLICT (IFNULL(cycle_id, 0), issue_id) DO UPDATE SET
              retried = excluded.retried, retry_run_id = excluded.retry_run_id",
         params![at.cycle, card.id, at.now, created.run.id],
     )?;
@@ -289,13 +294,13 @@ pub(crate) fn retry(
 /// The open question's words for a card, for the cycle page.
 pub(crate) fn question_of(
     conn: &Connection,
-    cycle: i64,
+    cycle: Option<i64>,
     issue_id: i64,
 ) -> Result<Option<String>, StoreError> {
     Ok(conn
         .query_row(
-            "SELECT question FROM coordinator_follow WHERE cycle_id = ?1 AND issue_id = ?2",
-            [cycle, issue_id],
+            "SELECT question FROM coordinator_follow WHERE cycle_id IS ?1 AND issue_id = ?2",
+            params![cycle, issue_id],
             |r| r.get(0),
         )
         .optional()?

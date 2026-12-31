@@ -1,19 +1,24 @@
-//! The coordinator's rules: which ready cards of the open cycle start, with no
-//! model involved. Off until the owner switches it on, per project.
+//! The coordinator's rules: which ready cards start, with no model involved.
+//!
+//! It takes two kinds of card ([`SCOPED`]). The subtasks of an approved plan
+//! start by themselves, with no cycle and no switch. The other cards of the
+//! open cycle start when the owner has switched the coordinator on, per
+//! project. A pause stops both.
 //!
 //! A card without a team gets the one that owns its area.
 //!
-//! A card is ready when it is in the open cycle and still in a backlog or
-//! unstarted column, its initiative (if any) is approved and open, nothing
-//! blocks it, it has no open question, it meets the cycle's rules, a team can
-//! be given to it, no run in progress touches the same areas and the day's
-//! limit (UTC) is not used up. Ready cards are taken by priority, then board
-//! order: each is given its team, moved to the first unstarted column and
-//! started, in one transaction.
+//! A card is ready when it is still in a backlog or unstarted column, its
+//! initiative (if any) is approved and open, nothing blocks it, it has no open
+//! question, it meets the rules of the open cycle if it is in it, a team can be
+//! given to it, no run in progress touches the same areas and the day's limit
+//! (UTC) is not used up. Ready cards are taken by priority, then board order:
+//! each is given its team, moved to the first unstarted column and started, in
+//! one transaction.
 //!
 //! [`step`] is the event consumer: one batch of events becomes at most one pass
 //! per project. A pass repeated finds nothing new to do. Runs it started wait
-//! while it is paused or off ([`CoordinatorHold`]).
+//! while it is paused, and those of a cycle also while it is off
+//! ([`CoordinatorHold`]).
 //!
 //! A card that stopped gets one more start, within the same day's limit, and
 //! then one question ([`coordinator_watch`](crate::coordinator_watch)). When
@@ -47,6 +52,41 @@ pub const COORDINATOR_GATE: &str = "coordinator";
 const USER_NAME: &str = "Coordinator";
 const DAY_MILLIS: i64 = 86_400_000;
 const BATCH: i64 = 200;
+
+/// `scoped (issue_id, cycle_id)`: the cards of project `?1` that the
+/// coordinator looks after. Those under an approved plan have no `cycle_id`,
+/// whether or not they are also in a cycle; the others are the open cycle's. A
+/// plan counts only while nothing at or above its card is held, canceled or
+/// archived.
+pub(crate) const SCOPED: &str = "WITH RECURSIVE
+    plan (id) AS (
+        SELECT a.issue_id FROM plan_approval a JOIN issue p ON p.id = a.issue_id
+        WHERE p.project_id = ?1 AND NOT EXISTS (
+            WITH RECURSIVE up (id) AS (
+                SELECT a.issue_id
+                UNION
+                SELECT i.parent_id FROM up JOIN issue i ON i.id = up.id
+                WHERE i.parent_id IS NOT NULL
+            )
+            SELECT 1 FROM up JOIN issue i ON i.id = up.id
+            JOIN \"column\" c ON c.id = i.column_id
+            WHERE i.archived = 1 OR c.state_type IN ('idea', 'proposal', 'canceled'))
+    ),
+    under (id) AS (
+        SELECT i.id FROM plan JOIN issue i ON i.parent_id = plan.id
+        JOIN \"column\" c ON c.id = i.column_id
+        WHERE i.archived = 0 AND c.state_type NOT IN ('idea', 'proposal', 'canceled')
+        UNION
+        SELECT i.id FROM under JOIN issue i ON i.parent_id = under.id
+        JOIN \"column\" c ON c.id = i.column_id
+        WHERE i.archived = 0 AND c.state_type NOT IN ('idea', 'proposal', 'canceled')
+    ),
+    scoped (issue_id, cycle_id) AS (
+        SELECT id, NULL FROM under
+        UNION ALL
+        SELECT m.issue_id, m.cycle_id FROM cycle_card m JOIN cycle y ON y.id = m.cycle_id
+        WHERE y.project_id = ?1 AND y.state = 'open' AND m.issue_id NOT IN (SELECT id FROM under)
+    )";
 
 /// The kinds of thing whose changes can make a card ready.
 const WAKING: [&str; 8] = [
@@ -116,7 +156,7 @@ fn present<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<Option<i64>
     Option::<i64>::deserialize(de).map(Some)
 }
 
-/// An open-cycle card that does not start now, and why.
+/// A card of the coordinator's that does not start now, and why.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Waiting {
     pub number: i64,
@@ -239,10 +279,7 @@ pub fn set(
     }
     let user_id = match current.user_id {
         Some(id) => id,
-        None => {
-            let name = crate::teams::free_name(tx, USER_NAME, "")?;
-            auth::create_automation_user(tx, now, &name)?.id
-        }
+        None => new_user(tx, now)?,
     };
     tx.execute(
         "INSERT INTO coordinator
@@ -280,6 +317,29 @@ pub fn set(
     settings(tx, project.id)
 }
 
+fn new_user(tx: &Transaction<'_>, now: i64) -> Result<i64, StoreError> {
+    let name = crate::teams::free_name(tx, USER_NAME, "")?;
+    Ok(auth::create_automation_user(tx, now, &name)?.id)
+}
+
+/// The user an approved plan's cards are taken as in a project whose
+/// coordinator was never set. The row it makes leaves the switch off.
+fn enlist(tx: &Transaction<'_>, now: i64, project_id: i64) -> Result<i64, StoreError> {
+    let user_id = new_user(tx, now)?;
+    tx.execute(
+        "INSERT INTO coordinator (project_id, state, daily_limit, user_id, updated, daily_calls)
+         VALUES (?1, 'off', ?2, ?3, ?4, ?5)",
+        params![
+            project_id,
+            DEFAULT_DAILY_LIMIT,
+            user_id,
+            now,
+            coordinator_model::DEFAULT_DAILY_CALLS
+        ],
+    )?;
+    Ok(user_id)
+}
+
 /// Runs it started today (UTC), the second starts and a model's retries
 /// included.
 pub(crate) fn started_today(
@@ -288,10 +348,10 @@ pub(crate) fn started_today(
     now: i64,
 ) -> Result<i64, StoreError> {
     Ok(conn.query_row(
-        "SELECT (SELECT COUNT(*) FROM coordinator_pick p JOIN cycle c ON c.id = p.cycle_id
-                 WHERE c.project_id = ?1 AND p.run_id IS NOT NULL AND p.picked >= ?2)
-              + (SELECT COUNT(*) FROM coordinator_follow f JOIN cycle c ON c.id = f.cycle_id
-                 WHERE c.project_id = ?1 AND f.retried >= ?2)
+        "SELECT (SELECT COUNT(*) FROM coordinator_pick p JOIN issue i ON i.id = p.issue_id
+                 WHERE i.project_id = ?1 AND p.run_id IS NOT NULL AND p.picked >= ?2)
+              + (SELECT COUNT(*) FROM coordinator_follow f JOIN issue i ON i.id = f.issue_id
+                 WHERE i.project_id = ?1 AND f.retried >= ?2)
               + (SELECT COUNT(*) FROM coordinator_call
                  WHERE project_id = ?1 AND run_id IS NOT NULL AND finished >= ?2)",
         [project_id, now - now.rem_euclid(DAY_MILLIS)],
@@ -308,33 +368,25 @@ struct Card {
     assignee: Option<i64>,
     initiative: Option<i64>,
     area: Option<i64>,
+    /// The open cycle it is taken for; none for the work of an approved plan.
+    cycle: Option<i64>,
 }
 
-/// The open cycle and its cards that have not started, in the order they are
-/// taken.
-fn candidates(conn: &Connection, project_id: i64) -> Result<(Option<i64>, Vec<Card>), StoreError> {
-    let cycle: Option<i64> = conn
-        .query_row(
-            "SELECT id FROM cycle WHERE project_id = ?1 AND state = 'open'",
-            [project_id],
-            |r| r.get(0),
-        )
-        .optional()?;
-    let Some(cycle) = cycle else {
-        return Ok((None, Vec::new()));
-    };
-    let mut stmt = conn.prepare(
-        "SELECT i.id, i.number, i.title, i.column_id, c.state_type = 'backlog',
-                i.assignee_id, i.initiative_id, i.context_id
-         FROM cycle_card m JOIN issue i ON i.id = m.issue_id
+/// The cards that have not started, in the order they are taken.
+fn candidates(conn: &Connection, project_id: i64) -> Result<Vec<Card>, StoreError> {
+    let mut stmt = conn.prepare_cached(&format!(
+        "{SCOPED}
+         SELECT i.id, i.number, i.title, i.column_id, c.state_type = 'backlog',
+                i.assignee_id, i.initiative_id, i.context_id, m.cycle_id
+         FROM scoped m JOIN issue i ON i.id = m.issue_id
          JOIN \"column\" c ON c.id = i.column_id
-         WHERE m.cycle_id = ?1 AND i.archived = 0 AND c.state_type IN ('backlog', 'unstarted')
+         WHERE i.archived = 0 AND c.state_type IN ('backlog', 'unstarted')
          ORDER BY CASE i.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1
                       WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END,
-                  c.state_type = 'backlog', i.position, i.number",
-    )?;
+                  c.state_type = 'backlog', i.position, i.number"
+    ))?;
     let cards = stmt
-        .query_map([cycle], |r| {
+        .query_map([project_id], |r| {
             Ok(Card {
                 id: r.get(0)?,
                 number: r.get(1)?,
@@ -344,10 +396,11 @@ fn candidates(conn: &Connection, project_id: i64) -> Result<(Option<i64>, Vec<Ca
                 assignee: r.get(5)?,
                 initiative: r.get(6)?,
                 area: r.get(7)?,
+                cycle: r.get(8)?,
             })
         })?
         .collect::<Result<_, _>>()?;
-    Ok((Some(cycle), cards))
+    Ok(cards)
 }
 
 /// What to do with a card.
@@ -365,7 +418,6 @@ enum Judged {
 
 struct Pass<'a> {
     project: &'a Project,
-    cycle: i64,
     /// Where a ready card goes.
     todo: i64,
     actor: Principal,
@@ -375,7 +427,6 @@ struct Pass<'a> {
 fn pass<'a>(
     conn: &Connection,
     project: &'a Project,
-    cycle: i64,
     user_id: i64,
 ) -> Result<Option<Pass<'a>>, StoreError> {
     let todo = list_columns(conn, &project.key)?
@@ -390,7 +441,6 @@ fn pass<'a>(
         .collect();
     Ok(Some(Pass {
         project,
-        cycle,
         todo: todo.id,
         actor: Principal {
             user_id,
@@ -426,8 +476,8 @@ fn judge(conn: &Connection, pass: &Pass<'_>, card: &Card) -> Result<Judged, Stor
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
     let taken: bool = conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM coordinator_pick WHERE cycle_id = ?1 AND issue_id = ?2)",
-        [pass.cycle, card.id],
+        "SELECT EXISTS (SELECT 1 FROM coordinator_pick WHERE cycle_id IS ?1 AND issue_id = ?2)",
+        params![card.cycle, card.id],
         |r| r.get(0),
     )?;
     if !card.backlog && active {
@@ -523,6 +573,14 @@ fn judge(conn: &Connection, pass: &Pass<'_>, card: &Card) -> Result<Judged, Stor
             (!active).then_some(agent)
         }
     };
+    // Its run would only wait in the queue, and use up one of the day's starts.
+    if agent.is_some()
+        && card.cycle.is_none()
+        && crate::cycles::required(conn, pass.project.id)?
+        && !crate::cycles::in_open_cycle(conn, card.id)?
+    {
+        return wait("the project lets agents work only on the open cycle".into());
+    }
     if agent.is_some() {
         let holders = crate::areas::hold_for(conn, pass.project.id, card.id, None)?;
         if !holders.is_empty() {
@@ -555,31 +613,27 @@ fn over_limit(limit: i64) -> String {
     format!("today's limit of {limit} starts is used up")
 }
 
-/// The switch, the day's count and the cards of the open cycle that wait.
+/// The switch, the day's count and the cards that wait.
 pub fn overview(conn: &Connection, key: &str, now: i64) -> Result<Overview, StoreError> {
     let project = get_project(conn, key)?;
     let current = settings(conn, project.id)?;
     let started = started_today(conn, project.id, now)?;
     let mut waiting = Vec::new();
-    let (cycle, cards) = candidates(conn, project.id)?;
-    let pass = match cycle {
-        // Who would move is only asked about for the gates; before the first
-        // switch-on there is no user of its own yet.
-        Some(cycle) => pass(conn, &project, cycle, current.user_id.unwrap_or(0))?,
-        None => None,
-    };
-    if let Some(pass) = &pass {
+    let cards = candidates(conn, project.id)?;
+    // Who would move is only asked about for the gates; a project may have no
+    // user of the coordinator's own yet.
+    if let Some(pass) = &pass(conn, &project, current.user_id.unwrap_or(0))? {
         let mut told = HashSet::new();
         for card in stopped(conn, pass, now)? {
             let why = match card.next {
-                Next::Asked => match watch::question_of(conn, pass.cycle, card.id)? {
+                Next::Asked => match watch::question_of(conn, card.cycle, card.id)? {
                     Some(question) => format!("it asked you in the inbox: {question}"),
                     None => continue,
                 },
                 Next::Retry { .. } if started >= current.daily_limit => {
                     over_limit(current.daily_limit)
                 }
-                Next::Ask { .. } if coordinator_model::deciding(conn, pass.cycle, card.id)? => {
+                Next::Ask { .. } if coordinator_model::deciding(conn, card.cycle, card.id)? => {
                     "a model is deciding what to do about it".into()
                 }
                 Next::Retry { .. } | Next::Ask { .. } => continue,
@@ -620,7 +674,7 @@ pub fn overview(conn: &Connection, key: &str, now: i64) -> Result<Overview, Stor
 /// The cards of the pass that came to a stop.
 fn stopped(conn: &Connection, pass: &Pass<'_>, now: i64) -> Result<Vec<Stopped>, StoreError> {
     let blocked = pass.blockers.keys().copied().collect();
-    watch::stopped(conn, pass.project, pass.cycle, &blocked, now)
+    watch::stopped(conn, pass.project, &blocked, now)
 }
 
 /// Why a second start of the card must wait, if it must.
@@ -638,23 +692,28 @@ pub(crate) fn retry_waits(
     Ok(closed || !crate::areas::hold_for(conn, project_id, card, None)?.is_empty())
 }
 
-/// Retries or asks about each stopped card, and returns the runs made.
+/// Retries or asks about each stopped card, and returns the runs made. With
+/// `cycles` off, only the work of approved plans is looked at.
 fn follow_up(
     tx: &Transaction<'_>,
     now: i64,
     pass: &Pass<'_>,
+    cycles: bool,
     daily_limit: i64,
     starter: &dyn Starter,
 ) -> Result<Vec<runs::Created>, StoreError> {
     let mut started = started_today(tx, pass.project.id, now)?;
     let mut made = Vec::new();
-    let at = At {
-        now,
-        actor: &pass.actor,
-        project: pass.project,
-        cycle: pass.cycle,
-    };
     for card in stopped(tx, pass, now)? {
+        if card.cycle.is_some() && !cycles {
+            continue;
+        }
+        let at = At {
+            now,
+            actor: &pass.actor,
+            project: pass.project,
+            cycle: card.cycle,
+        };
         match &card.next {
             Next::Asked => {}
             Next::Ask { run, question, .. } => {
@@ -749,7 +808,7 @@ fn take(
     let run_id = created.as_ref().filter(|c| !c.duplicate).map(|c| c.run.id);
     tx.execute(
         "INSERT INTO coordinator_pick (cycle_id, issue_id, picked, run_id) VALUES (?1, ?2, ?3, ?4)",
-        params![pass.cycle, card.id, now, run_id],
+        params![card.cycle, card.id, now, run_id],
     )?;
     emit(
         tx,
@@ -764,8 +823,9 @@ fn take(
     Ok(created.filter(|c| !c.duplicate))
 }
 
-/// One pass over a project that has the coordinator on. A card that cannot be
-/// taken is left as it was and does not stop the others.
+/// One pass over a project: nothing while paused, approved plans only while
+/// off. A card that cannot be taken is left as it was and does not stop the
+/// others.
 pub fn run_project(
     tx: &Transaction<'_>,
     now: i64,
@@ -773,22 +833,26 @@ pub fn run_project(
     starter: &dyn Starter,
 ) -> Result<Vec<runs::Created>, StoreError> {
     let current = settings(tx, project_id)?;
-    let (State::On, Some(user_id)) = (current.state, current.user_id) else {
+    if current.state == State::Paused {
         return Ok(Vec::new());
+    }
+    let on = current.state == State::On;
+    let mut cards = candidates(tx, project_id)?;
+    cards.retain(|card| on || card.cycle.is_none());
+    let user_id = match current.user_id {
+        Some(id) => id,
+        None if cards.is_empty() => return Ok(Vec::new()),
+        None => enlist(tx, now, project_id)?,
     };
     let key: String = tx.query_row("SELECT key FROM project WHERE id = ?1", [project_id], |r| {
         r.get(0)
     })?;
     let project = get_project(tx, &key)?;
-    let (cycle, cards) = candidates(tx, project_id)?;
-    let Some(cycle) = cycle else {
-        return Ok(Vec::new());
-    };
-    let Some(pass) = pass(tx, &project, cycle, user_id)? else {
+    let Some(pass) = pass(tx, &project, user_id)? else {
         return Ok(Vec::new());
     };
     // Cards that stopped come first: they are work already begun.
-    let mut made = follow_up(tx, now, &pass, current.daily_limit, starter)?;
+    let mut made = follow_up(tx, now, &pass, on, current.daily_limit, starter)?;
     let mut started = started_today(tx, project_id, now)?;
     for card in cards {
         let Judged::Ready { team, agent } = judge(tx, &pass, &card)? else {
@@ -816,9 +880,16 @@ pub fn run_project(
     Ok(made)
 }
 
-/// The projects that have it on.
-fn on_projects(conn: &Connection) -> Result<BTreeSet<i64>, StoreError> {
-    let mut stmt = conn.prepare("SELECT project_id FROM coordinator WHERE state = 'on'")?;
+/// The projects it may have something to do in: it is on, or a plan was
+/// approved and it is not paused.
+fn active_projects(conn: &Connection) -> Result<BTreeSet<i64>, StoreError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT project_id FROM coordinator WHERE state = 'on'
+         UNION
+         SELECT i.project_id FROM plan_approval a JOIN issue i ON i.id = a.issue_id
+         WHERE i.project_id NOT IN
+               (SELECT project_id FROM coordinator WHERE state = 'paused')",
+    )?;
     let ids = stmt
         .query_map([], |r| r.get(0))?
         .collect::<Result<_, _>>()?;
@@ -833,7 +904,7 @@ pub fn run_all(
     starter: &dyn Starter,
 ) -> Result<Vec<runs::Created>, StoreError> {
     let mut made = Vec::new();
-    for project in on_projects(tx)? {
+    for project in active_projects(tx)? {
         made.extend(run_project(tx, now, project, starter)?);
     }
     Ok(made)
@@ -862,7 +933,7 @@ pub fn step(tx: &Transaction<'_>, now: i64, starter: &dyn Starter) -> Result<Ste
     let Some(last) = batch.last().map(|e| e.id) else {
         return Ok(Step::default());
     };
-    let on = on_projects(tx)?;
+    let on = active_projects(tx)?;
     let mut woken = BTreeSet::new();
     for event in &batch {
         if event.kind == gates::DECIDED_EVENT || !WAKING.contains(&event.entity_kind.as_str()) {
@@ -888,7 +959,7 @@ pub fn step(tx: &Transaction<'_>, now: i64, starter: &dyn Starter) -> Result<Ste
     })
 }
 
-/// Whether the queued run is one the coordinator started and it is not on.
+/// Whether the queued run is one the coordinator started and may not go now.
 pub(crate) fn queued_waits(conn: &Connection, run_id: i64) -> Result<bool, StoreError> {
     Ok(held(conn, run_id)?.is_some())
 }
@@ -899,12 +970,16 @@ fn held(conn: &Connection, run_id: i64) -> Result<Option<State>, StoreError> {
             "SELECT k.state FROM run q
              JOIN coordinator k ON k.project_id = q.project_id
              WHERE q.id = ?1 AND q.status = 'queued' AND k.state <> 'on'
+               -- Off holds only the runs of a cycle; a pause holds all.
                AND (EXISTS (SELECT 1 FROM coordinator_pick p
-                            WHERE p.run_id IN (q.id, q.restart_of))
+                            WHERE p.run_id IN (q.id, q.restart_of)
+                              AND (k.state = 'paused' OR p.cycle_id IS NOT NULL))
                     OR EXISTS (SELECT 1 FROM coordinator_call m
-                               WHERE m.run_id IN (q.id, q.restart_of))
+                               WHERE m.run_id IN (q.id, q.restart_of)
+                                 AND (k.state = 'paused' OR m.cycle_id IS NOT NULL))
                     OR EXISTS (SELECT 1 FROM coordinator_follow f
-                               WHERE f.retry_run_id IN (q.id, q.restart_of)))",
+                               WHERE f.retry_run_id IN (q.id, q.restart_of)
+                                 AND (k.state = 'paused' OR f.cycle_id IS NOT NULL)))",
             [run_id],
             |r| r.get(0),
         )
