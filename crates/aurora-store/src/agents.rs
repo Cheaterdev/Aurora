@@ -1156,7 +1156,8 @@ pub struct Trigger {
 /// * `issue.created` with an `assignee_id`, and `issue.updated` whose
 ///   `assignee_id` change has a new assignee, are `Assigned` for that
 ///   assignee only (the previous assignee and a cleared assignee wake nobody);
-///   a card made from an accepted plan (`starts_nothing`) wakes nobody;
+///   a card made from an accepted plan, or given to a team in a planning chat
+///   (`starts_nothing`), wakes nobody;
 /// * `mention.created` with `user_kind` `agent` is `Mentioned`, unless the
 ///   mentioned user wrote the comment;
 /// * `comment.created` of a person's reply that mentions no agent is
@@ -1201,7 +1202,9 @@ pub fn triggers_for_event(conn: &Connection, event: &Event) -> Result<Vec<Trigge
             None,
         ),
         "issue.updated" => (
-            payload["changes"]["assignee_id"]["to"].as_i64(),
+            payload["changes"]["assignee_id"]["to"]
+                .as_i64()
+                .filter(|_| payload["starts_nothing"] != true),
             TriggerReason::Assigned,
             None,
         ),

@@ -406,9 +406,13 @@ pub fn run_message(conn: &Connection, run_id: i64, resumed: bool) -> Result<Stri
             "Change no file and no code. You plan under this card: with the Aurora tools \
              `create_issue` (with `parent` {project}-{number} or a card under it), `update_issue`, \
              `link_issues` and `unlink_issues` you may create, edit and link its subtasks, and \
-             nothing outside it. A new subtask starts nothing. Create no subtask only to review \
-             or check another one's work: Aurora has a different agent review every task that \
-             is finished."
+             nothing outside it. Make at least one subtask, even when it says the same as this \
+             card. Give every subtask a team, with `assignee` (`list_teams` names the teams); \
+             you may change the team of a subtask until work on it has started. If you cannot \
+             tell which team a subtask is for, ask the person in this chat, and do so before \
+             you ask them to approve the plan. A new subtask starts nothing, and neither does \
+             giving it a team. Create no subtask only to review or check another one's work: \
+             Aurora has a different agent review every task that is finished."
         )
     } else {
         "This run only reads: change no file, card or code, and create no task. Give your \

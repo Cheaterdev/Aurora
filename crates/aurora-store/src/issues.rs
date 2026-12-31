@@ -988,6 +988,30 @@ pub fn update_issue(
     number: i64,
     patch: IssuePatch,
 ) -> Result<IssueDetail, StoreError> {
+    update(tx, now, actor, project_key, number, patch, false)
+}
+
+/// A change made in a planning chat: a team given here starts no run.
+pub(crate) fn update_planned(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project_key: &str,
+    number: i64,
+    patch: IssuePatch,
+) -> Result<IssueDetail, StoreError> {
+    update(tx, now, actor, project_key, number, patch, true)
+}
+
+fn update(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    project_key: &str,
+    number: i64,
+    patch: IssuePatch,
+    planned: bool,
+) -> Result<IssueDetail, StoreError> {
     let project = get_project(tx, project_key)?;
     let current = find(tx, &project, number)?;
     let mut next = current.clone();
@@ -1182,6 +1206,12 @@ pub fn update_issue(
         && let Some(map) = payload.as_object_mut()
     {
         map.insert("intake".into(), json!("edited"));
+    }
+    if planned
+        && given_to.is_some()
+        && let Some(map) = payload.as_object_mut()
+    {
+        map.insert("starts_nothing".into(), json!(true));
     }
     emit(
         tx,

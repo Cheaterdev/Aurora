@@ -2015,7 +2015,14 @@ async fn only_the_planner_adds_tasks_from_its_chat_and_only_under_its_card() {
     assert_eq!(detail["messages"][0]["from_team"], false, "{detail}");
     let run = detail["turn"]["run_id"].as_i64().unwrap();
     let run = server.wait_status(run, "succeeded").await;
-    assert!(text(&run, "message").contains("create_issue"), "{run}");
+    for part in [
+        "create_issue",
+        "at least one subtask",
+        "Give every subtask a team",
+        "before you ask them to approve",
+    ] {
+        assert!(text(&run, "message").contains(part), "{part}: {run}");
+    }
     // Opening it again starts nothing.
     server.owner("POST", chats, Some(json!({"agent": 0}))).await;
     assert_eq!(server.sql::<i64>(&planner_runs), 1);
@@ -2047,5 +2054,68 @@ async fn only_the_planner_adds_tasks_from_its_chat_and_only_under_its_card() {
         )
         .await;
     assert_eq!(refused.status, 409, "{}", refused.body);
+
+    // It changes the team of a subtask until work on it has started.
+    server.agent("api", &[], json!({"on_assign": true})).await;
+    let team_of = |number: i64| {
+        server.sql::<String>(&format!(
+            "SELECT u.name FROM issue i JOIN user u ON u.id = i.assignee_id WHERE i.number = {number}"
+        ))
+    };
+    let give = |number: i64, team: Value| {
+        json!({"tool": "update_issue",
+               "arguments": {"issue": format!("AA-{number}"), "assignee": team}})
+    };
+    let plan_again = async |asked: Value| {
+        std::fs::write(calls.path().join("AA-1.json"), asked.to_string()).unwrap();
+        let say = format!("/chats/{}/messages", id_of(&chat));
+        let sent = server
+            .owner("POST", &say, Some(json!({"body": "other teams"})))
+            .await;
+        let run = sent["turn"]["run_id"].as_i64().unwrap();
+        server.wait_status(run, "succeeded").await
+    };
+    plan_again(json!([give(5, json!("ui")), give(6, json!("ui"))])).await;
+    assert_eq!((team_of(5), team_of(6)), ("ui".into(), "ui".into()));
+    let started = server
+        .owner(
+            "POST",
+            "/projects/AA/columns",
+            Some(json!({"name": "Doing", "state_type": "started"})),
+        )
+        .await;
+    // The person approves the plan and work on one subtask starts.
+    let backlog = server
+        .owner(
+            "POST",
+            "/projects/AA/columns",
+            Some(json!({"name": "Later", "state_type": "backlog"})),
+        )
+        .await;
+    for (number, column) in [(1, id_of(&backlog)), (5, id_of(&started))] {
+        server
+            .owner(
+                "POST",
+                &format!("/projects/AA/issues/{number}/move"),
+                Some(json!({"column_id": column})),
+            )
+            .await;
+    }
+    plan_again(json!([
+        give(5, json!("api")),
+        give(6, json!("api")),
+        give(6, Value::Null),
+        give(2, json!("api")),
+    ]))
+    .await;
+    assert_eq!((team_of(5), team_of(6)), ("ui".into(), "api".into()));
+    assert_eq!(
+        server.sql::<i64>("SELECT COUNT(*) FROM issue WHERE number = 2 AND assignee_id IS NULL"),
+        1
+    );
+    assert_eq!(
+        server.sql::<i64>("SELECT COUNT(*) FROM run WHERE chat_id IS NULL"),
+        0
+    );
     server.shutdown().await;
 }

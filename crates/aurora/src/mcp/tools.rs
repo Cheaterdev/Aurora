@@ -3315,7 +3315,7 @@ async fn update_issue(
             priority,
             labels,
         };
-        let p = match planning_in(tx, plan)? {
+        let mut detail = match planning_in(tx, plan)? {
             Some(plan) => {
                 if !marks.is_empty() {
                     return Err(Rejection::Forbidden(
@@ -3323,12 +3323,10 @@ async fn update_issue(
                     )
                     .into());
                 }
-                plan.check_update(tx, &key, number, &patch)?;
-                plan.actor()
+                plan.update(tx, now_millis(), &key, number, patch)?
             }
-            None => p,
+            None => issues::update_issue(tx, now_millis(), &p, &key, number, patch)?,
         };
-        let mut detail = issues::update_issue(tx, now_millis(), &p, &key, number, patch)?;
         if !marks.is_empty() {
             detail = intake::mark(tx, now_millis(), &p, &key, number, marks)?;
         }

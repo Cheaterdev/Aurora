@@ -891,6 +891,22 @@ async fn assignment_triggers_follow_the_registry() {
     let renamed = f.newest().await;
     assert!(f.triggers(&renamed).await.is_empty());
 
+    // A team given in a planning chat waits for its turn.
+    f.store
+        .write(move |tx| {
+            let patch = IssuePatch {
+                assignee_id: Some(Some(b)),
+                ..IssuePatch::default()
+            };
+            crate::issues::update_planned(tx, 13, &owner(), "AA", 1, patch)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let planned = f.newest().await;
+    assert_eq!(planned.payload["changes"]["assignee_id"]["to"], b);
+    assert!(f.triggers(&planned).await.is_empty());
+
     // The switches.
     f.patch(
         f.a.id,

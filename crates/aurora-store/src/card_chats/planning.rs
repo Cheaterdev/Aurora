@@ -150,6 +150,26 @@ fn make(
     Ok(id)
 }
 
+/// Whether work on the card has started: it is in a started or closed column,
+/// or has a run other than an answer to a question.
+fn has_started(conn: &Connection, project: &str, number: i64) -> Result<bool, StoreError> {
+    Ok(conn.query_row(
+        "SELECT c.state_type IN (?3, ?4, ?5)
+             OR EXISTS (SELECT 1 FROM run r WHERE r.issue_id = i.id AND r.question_id IS NULL)
+         FROM issue i JOIN project p ON p.id = i.project_id
+         JOIN \"column\" c ON c.id = i.column_id
+         WHERE p.key = ?1 AND i.number = ?2",
+        params![
+            project,
+            number,
+            StateType::Started,
+            StateType::Completed,
+            StateType::Canceled
+        ],
+        |row| row.get(0),
+    )?)
+}
+
 /// What the run of a planning chat may change: the cards under the chat's card.
 pub struct Planning {
     project: String,
@@ -245,8 +265,23 @@ impl Planning {
         issues::create_planned(tx, now, &self.actor, project, new)
     }
 
-    /// Who does a card and where it stands are not the chat's to change.
-    pub fn check_update(
+    /// Changes a subtask. Like [`Self::create`], it starts nothing, also when
+    /// it gives the subtask to a team.
+    pub fn update(
+        &self,
+        tx: &Transaction<'_>,
+        now: i64,
+        project: &str,
+        number: i64,
+        patch: IssuePatch,
+    ) -> Result<IssueDetail, StoreError> {
+        self.check_update(tx, project, number, &patch)?;
+        issues::update_planned(tx, now, &self.actor, project, number, patch)
+    }
+
+    /// Where a card stands is not the chat's to change, and who does it only
+    /// until work on it has started.
+    fn check_update(
         &self,
         conn: &Connection,
         project: &str,
@@ -254,11 +289,24 @@ impl Planning {
         patch: &IssuePatch,
     ) -> Result<(), StoreError> {
         self.check(conn, project, number, false)?;
-        if patch.assignee_id.is_some() || patch.context_id.is_some() || patch.initiative.is_some() {
+        if patch.context_id.is_some() || patch.initiative.is_some() {
             return Err(invalid(
-                "a planning chat changes a subtask's title, description, type, parent, priority \
-                 and labels only",
+                "a planning chat changes a subtask's title, description, type, parent, priority, \
+                 labels and team only",
             ));
+        }
+        if let Some(team) = patch.assignee_id {
+            if team.is_none() {
+                return Err(invalid(
+                    "a planned subtask keeps a team: name another one instead of clearing it",
+                ));
+            }
+            if has_started(conn, project, number)? {
+                return Err(invalid(format!(
+                    "work on {project}-{number} has started, so a planning chat no longer \
+                     changes its team"
+                )));
+            }
         }
         match patch.parent {
             Some(Some(parent)) => self.check(conn, project, parent, true),
