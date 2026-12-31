@@ -3232,6 +3232,12 @@ off or the owner took the right from it). `422` when
 the team is off or does not work in the project. A new chat writes one
 `chat.started` event. Takes a request id.
 
+When the team has `creates_tasks` and a tool it can run, and the card is in an
+idea column, has no subtasks and has no message in a chat with a planning team,
+the same request also stores a first message in the person's name and starts its
+run, as `POST /api/v1/chats/{id}/messages` does. A server without a runner only
+opens the chat.
+
 ### `GET /api/v1/chats/{id}`
 
 The chat with its messages. `404` for anyone but its person.
@@ -3249,7 +3255,8 @@ Owner only, on their own chat with a team that plans. Body
 `{"choice": "server/claude/sonnet"}`: where (`server` or `worker`), the tool and
 the model. Sets the team's program, arguments, model, placement and tool. `200`
 with the chat. `422` for a choice that is not available. One agent change event.
-Takes a request id.
+Where opening the chat would have started the planning, this starts it. Takes a
+request id.
 
 ## Agent contexts
 

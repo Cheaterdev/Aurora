@@ -745,10 +745,16 @@ team that creates cards until the owner gives another the right: Settings ›
 Teams, the team, Rights, **Create and propose tasks**. The same switch takes it
 away ([api.md](api.md#planning-in-a-chat)).
 
+Opening the planning of a new idea (in an idea column, without subtasks and not
+yet planned in a chat) sends the first message itself and starts the planner.
+Opening a chat again starts nothing. If it could not start, the chat shows
+**Start planning**. Once the card has subtasks, no run that would work on it
+starts, so a workflow's planning step does not plan it a second time.
+
 When the planner's program is not found (or, for a team on a connected computer,
 no computer has its tool), its chat says **No AI tool chosen**. The owner picks
 one there and presses **Use it**; this changes the planner team's program, model
-and place. Offered are the tools found on the server's `PATH` and on connected
+and place, and starts the planning of a new idea. Offered are the tools found on the server's `PATH` and on connected
 computers. Today only Claude Code is offered. Whether it is signed in is not
 checked.
 

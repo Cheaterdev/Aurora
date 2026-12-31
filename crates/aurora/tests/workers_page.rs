@@ -60,15 +60,27 @@ impl Drop for Server {
 
 impl Server {
     async fn start() -> Server {
+        Server::start_as(false).await
+    }
+
+    /// `running`: with a runner, as in the real server.
+    async fn start_as(running: bool) -> Server {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path().join("test.db")).unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        tokio::spawn(aurora::serve(
+        let runner = if running {
+            let config = aurora::runner::RunnerConfig::for_server(&store, addr, Default::default());
+            Some(aurora::Runner::start(store.clone(), config).await.unwrap())
+        } else {
+            None
+        };
+        tokio::spawn(aurora::serve_with(
             listener,
             store.clone(),
             std::future::pending(),
             aurora::ShutdownHooks::new(),
+            runner,
         ));
         let resp = send(
             addr,
@@ -276,6 +288,9 @@ async fn the_planning_chat_offers_a_tool_a_connected_computer_has() {
     let picked = r#"{"choice":"worker/claude/opus"}"#;
     let chosen = server.api("POST", &tool, picked).await;
     assert_eq!(chosen.status, 200, "{}", chosen.body);
+    // The card is no idea, so choosing starts no planning.
+    let runs = "SELECT COUNT(*) FROM run";
+    assert_eq!(server.number(runs).await, 0);
     let set = server
         .number(
             "SELECT COUNT(*) FROM agent WHERE placement = 'worker' AND tool = 'claude'
@@ -285,6 +300,61 @@ async fn the_planning_chat_offers_a_tool_a_connected_computer_has() {
     assert_eq!(set, 1);
     let shown = server.get(&fragment, &server.owner).await;
     assert!(!shown.body.contains("No AI tool chosen"), "{}", shown.body);
+}
+
+#[tokio::test]
+async fn the_planning_of_a_new_idea_waits_for_a_tool_and_then_starts() {
+    let server = Server::start_as(true).await;
+    server.worker("DESK").await;
+    let project = r#"{"key":"AA","name":"A"}"#;
+    server.api("POST", "/projects", project).await;
+    server
+        .api("POST", "/projects/AA/issue-types", r#"{"name":"Task"}"#)
+        .await;
+    server
+        .api("POST", "/projects/AA/issues", r#"{"title":"one"}"#)
+        .await;
+    // The planner is made on a card that is no idea, and loses its program.
+    let chats = "/projects/AA/issues/1/chats";
+    server.api("POST", chats, r#"{"agent":0}"#).await;
+    let chat = server.number("SELECT id FROM card_chat").await;
+    let planner = server.number("SELECT agent_id FROM card_chat").await;
+    let gone = r#"{"command":"no-such-program-here"}"#;
+    server
+        .api("PATCH", &format!("/agents/{planner}"), gone)
+        .await;
+    server
+        .api(
+            "POST",
+            "/projects/AA/columns",
+            r#"{"name":"Idea","state_type":"idea"}"#,
+        )
+        .await;
+    let column = server
+        .number("SELECT id FROM \"column\" WHERE state_type = 'idea'")
+        .await;
+    let moved = format!(r#"{{"column_id":{column}}}"#);
+    server
+        .api("POST", "/projects/AA/issues/1/move", &moved)
+        .await;
+
+    let runs = "SELECT COUNT(*) FROM run";
+    let opened = server.api("POST", chats, r#"{"agent":0}"#).await;
+    assert_eq!(opened.status, 201, "{}", opened.body);
+    assert_eq!(server.number(runs).await, 0);
+
+    let fragment = format!("/p/AA/1/chats/{chat}");
+    let shown = server.get(&fragment, &server.owner).await;
+    assert!(shown.body.contains("No AI tool chosen"), "{}", shown.body);
+    let tool = format!("/chats/{chat}/tool");
+    let picked = r#"{"choice":"worker/claude/opus"}"#;
+    let chosen = server.api("POST", &tool, picked).await;
+    assert_eq!(chosen.status, 200, "{}", chosen.body);
+    assert_eq!(server.number(runs).await, 1);
+    server.api("POST", chats, r#"{"agent":0}"#).await;
+    assert_eq!(server.number(runs).await, 1);
+    let messages = "SELECT COUNT(*) FROM chat_message";
+    assert_eq!(server.number(messages).await, 1);
 }
 
 #[tokio::test]

@@ -8,7 +8,7 @@ use crate::StoreError;
 use crate::agents::{self, AgentPatch, NewAgent};
 use crate::auth::{Principal, Role, Scope};
 use crate::issues::{self, IssueDetail, IssuePatch, NewIssue};
-use crate::projects::{Rejection, get_project, invalid};
+use crate::projects::{Rejection, StateType, get_project, invalid};
 use crate::teams::{self, Duty};
 
 /// The name of the planner Aurora makes, when it is free.
@@ -94,6 +94,33 @@ pub fn open_planner(
         Some(id) => id,
     };
     super::open(tx, now, actor, project, number, agent_id)
+}
+
+/// What opening the planning of a new idea says in the person's name.
+pub const FIRST_MESSAGE: &str = "Plan this idea. Ask me only what I have to decide, and when \
+    nothing is open, add the tasks under this card for me to approve.";
+
+/// Whether the chat is the planning of an idea that nobody has started to plan:
+/// its team plans, and its card is in an idea column, has no subtasks and has
+/// no message in any chat with a planning team.
+pub fn is_unstarted(conn: &Connection, chat_id: i64) -> Result<bool, StoreError> {
+    let issue: Option<i64> = conn
+        .query_row(
+            "SELECT i.id FROM card_chat ch JOIN issue i ON i.id = ch.issue_id
+             JOIN \"column\" c ON c.id = i.column_id JOIN agent a ON a.id = ch.agent_id
+             WHERE ch.id = ?1 AND a.creates_tasks = 1 AND c.state_type = ?2
+               AND NOT EXISTS (SELECT 1 FROM card_chat other
+                               JOIN agent oa ON oa.id = other.agent_id
+                               JOIN chat_message m ON m.chat_id = other.id
+                               WHERE other.issue_id = i.id AND oa.creates_tasks = 1)",
+            params![chat_id, StateType::Idea],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(match issue {
+        Some(issue) => !crate::parents::has_subtasks(conn, issue)?,
+        None => false,
+    })
 }
 
 fn make(

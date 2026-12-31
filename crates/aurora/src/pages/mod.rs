@@ -2314,7 +2314,7 @@ async fn chat_fragment(
     Extension(principal): Extension<Principal>,
     Path((key, number, chat)): Path<(String, i64, i64)>,
 ) -> PageResult {
-    let (detail, no_tool) = store
+    let (detail, no_tool, unstarted) = store
         .read(move |c| {
             let detail = aurora_store::card_chats::detail(c, principal.user_id, chat)?;
             if detail.chat.project != key || detail.chat.number != number {
@@ -2329,10 +2329,15 @@ async fn chat_fragment(
                 choices,
                 owner: principal.is_owner(),
             });
-            Ok((detail, no_tool))
+            let unstarted = aurora_store::card_chats::planning::is_unstarted(c, chat)?;
+            Ok((detail, no_tool, unstarted))
         })
         .await?;
-    Ok(no_store(ok(chats_view::part(&detail, no_tool.as_ref()))))
+    Ok(no_store(ok(chats_view::part(
+        &detail,
+        no_tool.as_ref(),
+        unstarted,
+    ))))
 }
 
 async fn comments_fragment(

@@ -2,7 +2,7 @@
 //! starts one, and one chat (see `aurora_store::card_chats`).
 
 use aurora_store::agents::Agent;
-use aurora_store::card_chats::planning::NEW_PLANNER;
+use aurora_store::card_chats::planning::{FIRST_MESSAGE, NEW_PLANNER};
 use aurora_store::card_chats::{Chat, ChatDetail, Message};
 use aurora_store::runs::RunStatus;
 use maud::{Markup, html};
@@ -211,8 +211,21 @@ fn no_tool_notice(detail: &ChatDetail, no_tool: &NoTool) -> Markup {
     }
 }
 
-/// One chat, fetched into its section of the card window.
-pub(super) fn part(detail: &ChatDetail, no_tool: Option<&NoTool>) -> Markup {
+/// For a planning that did not start by itself: no runner or no tool when the
+/// chat was opened.
+fn start_button(chat: &Chat) -> Markup {
+    html! {
+        form data-form="chat-say" data-chat=(chat.id) {
+            input type="hidden" name="body" value=(FIRST_MESSAGE);
+            button.btn type="submit" data-variant="primary" data-size="sm" { "Start planning" }
+            p.field-msg role="alert" {}
+        }
+    }
+}
+
+/// One chat, fetched into its section of the card window. `unstarted`: see
+/// [`aurora_store::card_chats::planning::is_unstarted`].
+pub(super) fn part(detail: &ChatDetail, no_tool: Option<&NoTool>, unstarted: bool) -> Markup {
     let chat = &detail.chat;
     let team = &chat.team;
     let waiting = detail
@@ -231,7 +244,9 @@ pub(super) fn part(detail: &ChatDetail, no_tool: Option<&NoTool>) -> Markup {
                     div.chat-viewport tabindex="0" {
                         div.chat-content data-chat-log role="log" aria-label={ "Chat with " (team) }
                             data-waiting[waiting] {
-                            @if detail.messages.is_empty() {
+                            @if unstarted && no_tool.is_none() {
+                                (start_button(chat))
+                            } @else if detail.messages.is_empty() {
                                 p.meta { "Nothing said yet. Write what you want to settle." }
                             }
                             @for said in &detail.messages { (message(said)) }
@@ -304,7 +319,7 @@ mod tests {
     fn a_planner_without_a_tool_says_what_can_be_done() {
         let shown = |choices: Vec<Choice>, owner| {
             let no_tool = NoTool { choices, owner };
-            part(&detail(RunStatus::Failed, false), Some(&no_tool)).into_string()
+            part(&detail(RunStatus::Failed, false), Some(&no_tool), false).into_string()
         };
         let choice = || Choice {
             value: "server/claude/sonnet".into(),
@@ -325,7 +340,7 @@ mod tests {
 
     #[test]
     fn a_chat_shows_what_was_said_and_how_the_answer_stands() {
-        let waiting = part(&detail(RunStatus::Running, false), None).into_string();
+        let waiting = part(&detail(RunStatus::Running, false), None, false).into_string();
         for wanted in [
             "data-part",
             "data-waiting",
@@ -334,10 +349,10 @@ mod tests {
         ] {
             assert!(waiting.contains(wanted), "{wanted} is missing: {waiting}");
         }
-        let answered = part(&detail(RunStatus::Succeeded, true), None).into_string();
+        let answered = part(&detail(RunStatus::Succeeded, true), None, false).into_string();
         assert!(answered.contains("Posted to the card"), "{answered}");
         assert!(!answered.contains("did not answer"), "{answered}");
-        let failed = part(&detail(RunStatus::Failed, false), None).into_string();
+        let failed = part(&detail(RunStatus::Failed, false), None, false).into_string();
         assert!(failed.contains("UI did not answer"), "{failed}");
         assert!(!failed.contains("No AI tool chosen"), "{failed}");
     }

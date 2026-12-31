@@ -1983,12 +1983,20 @@ async fn only_the_planner_adds_tasks_from_its_chat_and_only_under_its_card() {
     ask(ui).await;
     assert_eq!(server.sql::<i64>(cards), 4);
 
-    // The first planning chat makes the planner.
-    let chat = server.owner("POST", chats, Some(json!({"agent": 0}))).await;
+    // The first planning chat makes the planner; on a card that is no idea it
+    // starts nothing.
+    let elsewhere = "/projects/AA/issues/2/chats";
+    let chat = server
+        .owner("POST", elsewhere, Some(json!({"agent": 0})))
+        .await;
     let planner = chat["agent_id"].as_i64().unwrap();
     assert_eq!(chat["team"], "planner", "{chat}");
-    let again = server.owner("POST", chats, Some(json!({"agent": 0}))).await;
+    let again = server
+        .owner("POST", elsewhere, Some(json!({"agent": 0})))
+        .await;
     assert_eq!(id_of(&again), id_of(&chat));
+    let planner_runs = format!("SELECT COUNT(*) FROM run WHERE agent_id = {planner}");
+    assert_eq!(server.sql::<i64>(&planner_runs), 0);
     // It runs the stand-in instead of the real program.
     server
         .owner(
@@ -1998,8 +2006,19 @@ async fn only_the_planner_adds_tasks_from_its_chat_and_only_under_its_card() {
                         "args": ["--session-store", server.sessions(), "--calls", folder]})),
         )
         .await;
-    let run = ask(planner).await;
+    // Opening the planning of the idea starts the planner; the person types
+    // nothing.
+    let chat = server.owner("POST", chats, Some(json!({"agent": 0}))).await;
+    let detail = server
+        .owner("GET", &format!("/chats/{}", id_of(&chat)), None)
+        .await;
+    assert_eq!(detail["messages"][0]["from_team"], false, "{detail}");
+    let run = detail["turn"]["run_id"].as_i64().unwrap();
+    let run = server.wait_status(run, "succeeded").await;
     assert!(text(&run, "message").contains("create_issue"), "{run}");
+    // Opening it again starts nothing.
+    server.owner("POST", chats, Some(json!({"agent": 0}))).await;
+    assert_eq!(server.sql::<i64>(&planner_runs), 1);
     assert_eq!(
         server.sql::<i64>("SELECT COUNT(*) FROM issue WHERE parent_id IS NOT NULL"),
         2
@@ -2016,5 +2035,17 @@ async fn only_the_planner_adds_tasks_from_its_chat_and_only_under_its_card() {
         server.sql::<i64>("SELECT COUNT(*) FROM run WHERE chat_id IS NULL"),
         0
     );
+    // The planned card is not planned again by a run that would work on it, as a
+    // workflow's planning step would.
+    let body = json!({"issue": "AA-1"});
+    let refused = server
+        .api(
+            "POST",
+            &format!("/agents/{planner}/runs"),
+            &server.owner,
+            Some(body),
+        )
+        .await;
+    assert_eq!(refused.status, 409, "{}", refused.body);
     server.shutdown().await;
 }
