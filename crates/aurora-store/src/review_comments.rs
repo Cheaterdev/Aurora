@@ -269,7 +269,7 @@ pub fn add(
             .as_ref()
             .map(|a| (a.path.clone(), a.side.as_str(), a.line)),
     };
-    let team_speaks = crate::agents::is_uncalled_team(tx, actor.user_id, now)?;
+    let team_speaks = crate::agents::is_uncalled_team(tx, actor.user_id)?;
     let comment = comments::insert(
         tx,
         now,

@@ -619,7 +619,7 @@ fn add(
             None => return Err(invalid(format!("comment {parent} not found"))),
         }
     }
-    let team_speaks = !by_workflow && crate::agents::is_uncalled_team(tx, actor.user_id, now)?;
+    let team_speaks = !by_workflow && crate::agents::is_uncalled_team(tx, actor.user_id)?;
     let mut comment = insert(
         tx,
         now,
@@ -915,7 +915,7 @@ pub fn edit_comment(
         }),
     )?;
     for user in mentions.iter().filter(|u| !already.contains(&u.id)) {
-        let team_speaks = crate::agents::is_uncalled_team(tx, actor.user_id, now)?;
+        let team_speaks = crate::agents::is_uncalled_team(tx, actor.user_id)?;
         emit_mention(
             tx,
             now,

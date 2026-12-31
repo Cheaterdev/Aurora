@@ -385,7 +385,7 @@ pub fn add_comment(
     let body = comments::clean_body(body)?;
     let project = get_project(tx, project_key)?;
     let found = find(tx, project.id, artifact_id, number)?;
-    let team_speaks = crate::agents::is_uncalled_team(tx, actor.user_id, now)?;
+    let team_speaks = crate::agents::is_uncalled_team(tx, actor.user_id)?;
     comments::insert(
         tx,
         now,

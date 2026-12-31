@@ -3,6 +3,7 @@
 use serde_json::json;
 
 use super::*;
+use crate::comments::NewComment;
 use crate::issues::{IssuePatch, MoveTarget};
 
 const HELPER: i64 = 4;
@@ -211,4 +212,36 @@ async fn a_human_teams_card_starts_nothing_and_says_so() {
         .await,
         1
     );
+}
+
+#[tokio::test]
+async fn a_run_that_is_still_starting_can_call_another_team() {
+    let (_dir, store) = teams(0).await;
+    give(&store, 2, HELPER).await;
+    move_to(&store, 2, "unstarted").await;
+    run_engine(&store, 100).await;
+    let called = store
+        .write(|tx| {
+            let status: String = tx.query_row("SELECT status FROM run", [], |r| r.get(0))?;
+            assert_eq!(status, "starting");
+            let helper = Principal {
+                user_id: HELPER,
+                role: Role::Agent,
+                scope: Scope::Write,
+            };
+            let new = NewComment {
+                body: "@scout your turn".into(),
+                parent: None,
+            };
+            crate::comments::add_comment(tx, 101, &helper, "TRK", 2, new)?;
+            Ok(tx.query_row(
+                "SELECT COUNT(*) FROM event WHERE kind = 'mention.created'
+                 AND json_extract(payload_json, '$.starts_nothing') IS NULL",
+                [],
+                |r| r.get::<_, i64>(0),
+            )?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(called, 1);
 }

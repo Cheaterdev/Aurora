@@ -1301,13 +1301,14 @@ pub fn triggers_for_event(conn: &Connection, event: &Event) -> Result<Vec<Trigge
 
 /// Whether what `user` writes now is a team speaking for itself, which calls no
 /// other team: it has no run of a workflow going.
-pub(crate) fn is_uncalled_team(conn: &Connection, user: i64, now: i64) -> Result<bool, StoreError> {
+pub(crate) fn is_uncalled_team(conn: &Connection, user: i64) -> Result<bool, StoreError> {
+    // A run's key works from `starting` on, before `started` is set.
     Ok(conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM agent a WHERE a.user_id = ?1
              AND NOT EXISTS (SELECT 1 FROM run r WHERE r.agent_id = a.id
                              AND r.workflow_id IS NOT NULL AND r.question_id IS NULL
-                             AND r.started <= ?2 AND r.finished IS NULL))",
-        params![user, now],
+                             AND r.status IN ('starting', 'running')))",
+        [user],
         |row| row.get(0),
     )?)
 }
