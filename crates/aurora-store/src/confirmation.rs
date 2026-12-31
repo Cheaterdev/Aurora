@@ -13,8 +13,9 @@
 //!
 //! A person who moves the card into a completed column by hand confirms it.
 //!
-//! A card whose agent reports it finished becomes `ready` by itself
-//! ([`finished`]), marked or not.
+//! A finished card that nothing can review becomes `ready` by itself, marked
+//! or not; a marked one that is reviewed becomes `ready` once the review
+//! passed (see [`crate::card_review`]).
 //!
 //! The rule is the execution gate [`NeedsPerson`]; the completion policy asks
 //! it where it always checked the rule.
@@ -261,37 +262,49 @@ pub(crate) fn mark_ready(
     Ok(())
 }
 
-/// The run `run_id` reports its card finished. Until a review step exists the
-/// card stays open and waits for a person, with or without a mark. A card
-/// whose work has not begun (and that got no commit) is left alone: the run
-/// did something else with it, such as triage.
-pub(crate) fn finished(
+/// A card a run reports finished, and who reports it.
+pub(crate) struct Built {
+    pub issue_id: i64,
+    pub agent: String,
+}
+
+/// The card of the run `run_id`, when its work has begun (or the run made a
+/// commit). `None` for a card the run did something else with, such as triage.
+pub(crate) fn built_card(
+    conn: &Connection,
+    run_id: i64,
+    committed: bool,
+) -> Result<Option<Built>, StoreError> {
+    let found: Option<(i64, StateType, String)> = conn
+        .query_row(
+            "SELECT i.id, c.state_type, u.name
+             FROM run r
+             JOIN issue i ON i.id = r.issue_id
+             JOIN \"column\" c ON c.id = i.column_id
+             JOIN agent a ON a.id = r.agent_id
+             JOIN user u ON u.id = a.user_id
+             WHERE r.id = ?1 AND i.archived = 0",
+            [run_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    Ok(found
+        .filter(|(_, column, _)| {
+            *column == StateType::Started || (*column == StateType::Unstarted && committed)
+        })
+        .map(|(issue_id, _, agent)| Built { issue_id, agent }))
+}
+
+/// Puts the card before a person, marked or not, with `note` on what to look
+/// at. An earlier note that still waits stays.
+pub(crate) fn hand_over(
     tx: &Transaction<'_>,
     now: i64,
     actor: Option<i64>,
-    run_id: i64,
-    committed: bool,
+    issue_id: i64,
+    note: &str,
+    run_id: Option<i64>,
 ) -> Result<(), StoreError> {
-    let (issue_id, project_id, column, agent): (i64, i64, StateType, String) = tx.query_row(
-        "SELECT i.id, i.project_id, c.state_type, u.name
-         FROM run r
-         JOIN issue i ON i.id = r.issue_id
-         JOIN \"column\" c ON c.id = i.column_id
-         JOIN agent a ON a.id = r.agent_id
-         JOIN user u ON u.id = a.user_id
-         WHERE r.id = ?1 AND i.archived = 0",
-        [run_id],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-    )?;
-    let built = column == StateType::Started || (column == StateType::Unstarted && committed);
-    if !built {
-        return Ok(());
-    }
-    let note = format!(
-        "{agent} reports the task finished. Nothing has reviewed it: look at the work and the \
-         handoff comment."
-    );
-    // An agent's own note on what to look at stays.
     let changed = tx.execute(
         "INSERT INTO issue_confirmation (issue_id, state, note, changed)
          VALUES (?1, 'ready', ?2, ?3)
@@ -301,6 +314,11 @@ pub(crate) fn finished(
         params![issue_id, note, now],
     )?;
     if changed > 0 {
+        let project_id: i64 = tx.query_row(
+            "SELECT project_id FROM issue WHERE id = ?1",
+            [issue_id],
+            |row| row.get(0),
+        )?;
         emit_as(
             tx,
             now,
@@ -313,6 +331,58 @@ pub(crate) fn finished(
         )?;
     }
     Ok(())
+}
+
+/// A review comes first: a card that already waits for a person goes back to
+/// only needing one, with its note kept.
+pub(crate) fn hold_for_review(
+    conn: &Connection,
+    now: i64,
+    issue_id: i64,
+) -> Result<(), StoreError> {
+    conn.execute(
+        "UPDATE issue_confirmation SET state = 'required', changed = ?1
+         WHERE issue_id = ?2 AND state = 'ready'",
+        params![now, issue_id],
+    )?;
+    Ok(())
+}
+
+/// The card's work goes back to its builder: nothing waits for a person now.
+pub(crate) fn reopened(conn: &Connection, now: i64, issue_id: i64) -> Result<(), StoreError> {
+    conn.execute(
+        "UPDATE issue_confirmation SET state = 'required', note = '', changed = ?1
+         WHERE issue_id = ?2 AND state = 'ready'",
+        params![now, issue_id],
+    )?;
+    Ok(())
+}
+
+/// The review passed: a card marked as needing a person now waits for one.
+pub(crate) fn review_passed(
+    tx: &Transaction<'_>,
+    now: i64,
+    issue_id: i64,
+) -> Result<(), StoreError> {
+    let marked: Option<String> = tx
+        .query_row(
+            "SELECT note FROM issue_confirmation WHERE issue_id = ?1 AND state = 'required'",
+            [issue_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match marked {
+        Some(note) if note.is_empty() => hand_over(
+            tx,
+            now,
+            None,
+            issue_id,
+            "The review passed. This card needs a person to confirm it: look at the work.",
+            None,
+        ),
+        Some(note) => hand_over(tx, now, None, issue_id, &note, None),
+        None => Ok(()),
+    }
 }
 
 /// A later run on the card says the task is not finished after all: there is

@@ -9,6 +9,31 @@ The change, its revisions and integration are in
 [version-control.md](version-control.md); the gate interface is in
 [gates.md](gates.md).
 
+## The review every card gets
+
+When a run reports its card finished, Aurora asks a different agent to review
+the change (`card_review`). No setting turns this on.
+
+- **Who.** An enabled worker agent allowed on the project that made no
+  revision of the change (nor is a copy of one that did): the card's earlier
+  reviewer, else one whose name or description says it reviews, then one on a
+  cheaper model than the builder's, then a role team.
+- **Approved.** The reviewer's approval, or a person's, counts for this merge
+  whatever "agent approvals count" says. The server runs the project's
+  completion check, if required, on the approved revision, integrates it and
+  moves the card to the first completed column, in the owner's name. Only then
+  do the cards it blocks start.
+- **Changes requested, a failed check or a conflict.** The builder is queued
+  again and reads the findings. After two such returns a person is asked.
+- **A person is asked** (the card waits for confirmation and shows in the
+  Inbox, with the reason) when no other agent can review; there is no
+  committed change, or files were left uncommitted; the reviewer's run ends
+  without a decision or cannot start; the review rejects the change; "allow
+  integration" is off; the blockers or artifacts the completion policy asks
+  for are missing; or the merge fails.
+- **A card a person must confirm** still waits for that person after the
+  review, and is merged once confirmed.
+
 ## Concepts
 
 - **Review.** One review belongs to one revision of a change (`review`,
@@ -37,7 +62,8 @@ Each actor's newest decision counts:
 
 An agent's approval is recorded and counted apart (`agent_approvals`) and
 never makes the review `approved`; it only counts towards integration when
-the project's setting says so (see below).
+the project's setting says so (see below), or when it is the approval of the
+reviewer Aurora chose for the card.
 
 **Approvals never carry over.** A new revision starts a new review with no
 decisions. When a run adds a revision to a change whose newest review has

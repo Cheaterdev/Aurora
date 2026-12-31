@@ -91,6 +91,7 @@ use aurora_exec::vcs::{Prepared, RevisionId};
 use aurora_store::agents::{self, Trigger, TriggerReason};
 use aurora_store::auth::Principal;
 use aurora_store::card_chats;
+use aurora_store::card_review;
 use aurora_store::contexts;
 use aurora_store::events::{self, EventFilter, Start};
 use aurora_store::failpoints::{self, Point};
@@ -107,6 +108,7 @@ use aurora_store::{Store, StoreError, now_millis};
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 
+use crate::completion::Checks;
 use crate::gitwork::{self, Evidence, Git, PrepareRequest, Provider, Source};
 use crate::transcript::{self, Scrubber, Stream, TranscriptWriter};
 pub(crate) use capture::{SharedTail, Sink, Tail, drain, pump};
@@ -282,6 +284,9 @@ struct Inner {
     scheduler: Mutex<Option<JoinHandle<()>>>,
     /// Ends remote runs whose worker stopped renewing the lease.
     reaper: Mutex<Option<JoinHandle<()>>>,
+    /// Merges and completes the cards that passed their review.
+    reviews: Mutex<Option<JoinHandle<()>>>,
+    review_checks: Checks,
     /// Wakes the scheduler: a run ended, was queued or canceled.
     wake: Notify,
     max_runs: AtomicI64,
@@ -568,6 +573,8 @@ impl Runner {
                 dispatcher: Mutex::new(None),
                 scheduler: Mutex::new(None),
                 reaper: Mutex::new(None),
+                reviews: Mutex::new(None),
+                review_checks: Checks::default(),
                 wake: Notify::new(),
                 max_runs,
                 queue_full_drops: AtomicU64::new(0),
@@ -602,6 +609,15 @@ impl Runner {
             .await;
         });
         *lock(&runner.inner.reaper) = Some(handle);
+        let reviewed = runner.clone();
+        let handle = tokio::spawn(async move {
+            keep_running("card-reviews", RESTART_DELAY, move || {
+                let again = reviewed.clone();
+                async move { again.review_loop().await }
+            })
+            .await;
+        });
+        *lock(&runner.inner.reviews) = Some(handle);
         Ok(runner)
     }
 
@@ -1421,9 +1437,29 @@ impl Runner {
                     )?);
                 }
                 let answering = question.map(|_| Answering::Question);
-                runner.create_marked(tx, now_millis(), &request, None, answering)
+                let created = runner.create_marked(tx, now_millis(), &request, None, answering)?;
+                if let Some(review) = review
+                    && !created.duplicate
+                {
+                    card_review::mark_run(tx, created.run.id, review)?;
+                    if created.run.status == RunStatus::Failed {
+                        let why = "its run could not be started";
+                        card_review::not_started(tx, now_millis(), review, why)?;
+                    }
+                }
+                Ok(created)
             })
             .await;
+        // A card must not wait for a reviewer that will never come.
+        if let (Some(review), Err(StoreError::Rejected(why))) = (review, &outcome) {
+            let why = format!("its run could not be started: {why}");
+            self.inner
+                .store
+                .write_background(move |tx| {
+                    card_review::not_started(tx, now_millis(), review, &why)
+                })
+                .await?;
+        }
         match outcome {
             Ok(created) if created.duplicate => {
                 tracing::debug!(event = trigger.event_id, "event already has its run");
@@ -1456,6 +1492,20 @@ impl Runner {
             Err(other) => return Err(other),
         }
         Ok(())
+    }
+
+    async fn review_loop(&self) {
+        let mut halt = self.inner.halt.subscribe();
+        while !self.stopping() {
+            let merged = crate::card_review::step(&self.inner.store, &self.inner.review_checks);
+            if let Err(err) = merged.await {
+                tracing::warn!(error = %err, "could not complete a reviewed card; retrying");
+            }
+            tokio::select! {
+                () = tokio::time::sleep(self.inner.config.options.poll_every) => {}
+                _ = halt.wait_for(|stopped| *stopped) => return,
+            }
+        }
     }
 
     // ---- one run ----
@@ -2646,6 +2696,11 @@ impl Runner {
             );
         }
         self.stop_all_builds().await;
+        self.inner.review_checks.stop_all();
+        let handle = lock(&self.inner.reviews).take();
+        if let Some(handle) = handle {
+            let _ = tokio::time::timeout(Duration::from_secs(2), handle).await;
+        }
         let handle = lock(&self.inner.dispatcher).take();
         if let Some(handle) = handle {
             let _ = tokio::time::timeout(Duration::from_secs(2), handle).await;

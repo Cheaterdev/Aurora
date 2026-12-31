@@ -2631,7 +2631,11 @@ pub fn finish_run(
         auth::revoke_key(tx, now, &principal, key_id)?;
     }
     let mut report = report_of(&outcome);
-    report.works = !question && works_on_card(tx, run_id)?;
+    let review_of: Option<i64> =
+        tx.query_row("SELECT review_of FROM run WHERE id = ?1", [run_id], |row| {
+            row.get(0)
+        })?;
+    report.works = !question && review_of.is_none() && works_on_card(tx, run_id)?;
     // Work its own agent calls unfinished is not put up for review.
     let unfinished = outcome.status == RunStatus::Succeeded
         && report.works
@@ -2798,8 +2802,8 @@ pub fn finish_run(
                     .as_ref()
                     .and_then(|end| end.evidence.as_ref())
                     .is_some_and(|repo| repo.head_moved);
-                crate::confirmation::finished(tx, now, actor, run_id, head_moved)?;
                 crate::reviews::open_when_finished(tx, now, run_id)?;
+                crate::card_review::start(tx, now, actor, run_id, head_moved)?;
             }
             // Silence takes nothing back: an earlier run's finished work
             // still waits for its person.
@@ -2860,8 +2864,21 @@ pub fn finish_run(
             }),
         )?;
     }
-    if let Some(plan) = restart {
-        crate::run_restart::queue(tx, now, run_id, plan)?;
+    if let Some(review) = review_of
+        && restart.is_none()
+    {
+        let why = match &report.statement {
+            Some(Statement::NotFinished(why)) if !why.is_empty() => Some(why.as_str()),
+            _ => report.question.as_deref().or(error.as_deref()),
+        };
+        crate::card_review::review_run_ended(tx, now, run_id, review, why)?;
+    }
+    if let Some(plan) = restart
+        && crate::run_restart::queue(tx, now, run_id, plan)?.is_none()
+        && let Some(review) = review_of
+    {
+        let why = "its run could not be started again";
+        crate::card_review::review_run_ended(tx, now, run_id, review, Some(why))?;
     }
     Ok(true)
 }

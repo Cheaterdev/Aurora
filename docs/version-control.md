@@ -276,7 +276,8 @@ with a request id of the request log: the API, MCP and the page).
    repository (see "Checked-out target" below).
 2. A run on a task commits work; the task's change gets a revision (see "A
    task's change").
-3. A person, or a coordinator agent, asks to integrate the change: the
+3. A person, or a coordinator agent, asks to integrate the change (Aurora
+   does it itself for a card that passed its [review](review.md)): the
    Integrate button on the task's Changes tab, `POST
    /projects/{key}/issues/{number}/change/integrate` with an
    `Idempotency-Key`, or the MCP tool `integrate_change` with a

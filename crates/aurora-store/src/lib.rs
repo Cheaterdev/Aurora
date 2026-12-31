@@ -21,6 +21,7 @@ pub mod automations;
 mod backup;
 pub mod blocker_hold;
 pub mod card_chats;
+pub mod card_review;
 pub mod changes;
 pub mod comments;
 pub mod completion;
@@ -1288,6 +1289,8 @@ mod tests_auth;
 mod tests_automations;
 #[cfg(test)]
 mod tests_blocker_hold;
+#[cfg(test)]
+mod tests_card_review;
 #[cfg(test)]
 mod tests_changes;
 #[cfg(test)]

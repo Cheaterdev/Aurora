@@ -120,7 +120,7 @@ pub fn get_policy(conn: &Connection, project_key: &str) -> Result<Policy, StoreE
     policy_of(conn, project.id)
 }
 
-fn policy_of(conn: &Connection, project_id: i64) -> Result<Policy, StoreError> {
+pub(crate) fn policy_of(conn: &Connection, project_id: i64) -> Result<Policy, StoreError> {
     let row = conn
         .query_row(
             "SELECT require_blockers_done, require_check, check_command, check_dir,
@@ -588,6 +588,30 @@ impl Refusal {
 #[derive(Debug)]
 pub struct Passed(());
 
+impl Passed {
+    /// For the move that follows a review: Aurora checked before it merged.
+    pub(crate) fn by_review() -> Passed {
+        Passed(())
+    }
+}
+
+/// Which rule, other than the check, keeps the card from being completed.
+pub(crate) fn unmet(
+    conn: &Connection,
+    project: &Project,
+    issue_id: i64,
+    policy: &Policy,
+) -> Result<Option<String>, StoreError> {
+    if policy.require_blockers_done && !open_blockers(conn, project, issue_id)?.is_empty() {
+        return Ok(Some("cards that block this one are not done".into()));
+    }
+    if policy.require_artifacts_approved && !artifact_review::unapproved(conn, issue_id)?.is_empty()
+    {
+        return Ok(Some("artifacts of the card are not approved".into()));
+    }
+    Ok(None)
+}
+
 /// What deciding a move came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Plan {
@@ -775,6 +799,7 @@ pub(crate) fn guard_move(
 ) -> Result<Option<Value>, StoreError> {
     let mut note = match plan(conn, actor, project, issue_id, from_column, to_column)? {
         Plan::Free => None,
+        Plan::Bypass if passed.is_some() => Some(json!({ "review": "passed" })),
         Plan::Bypass => Some(json!({ "bypassed": true })),
         Plan::Refuse(refusal) => return Err(conflict(refusal.message())),
         Plan::Check(_) => match passed {

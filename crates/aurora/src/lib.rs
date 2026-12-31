@@ -8,6 +8,7 @@ pub mod auth;
 pub mod automations;
 pub mod backups;
 mod base_freshness;
+mod card_review;
 mod chats;
 pub mod check;
 pub mod claude_args;

@@ -112,6 +112,16 @@ impl Checks {
         }
     }
 
+    /// [`Checks::run`] for the step after a review; `None` when the server is
+    /// stopping.
+    pub(crate) async fn after_review(
+        &self,
+        store: &Store,
+        spec: &CheckSpec,
+    ) -> Option<CheckResult> {
+        self.run(store, spec).await.ok()
+    }
+
     /// Runs the check to its end, on a fresh copy of the card's newest work
     /// when it has some. `Err` only when the server is stopping.
     async fn run(&self, store: &Store, spec: &CheckSpec) -> Result<CheckResult, Stopped> {

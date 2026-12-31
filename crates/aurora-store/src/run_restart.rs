@@ -44,6 +44,8 @@ pub(crate) struct Plan {
     /// `None`: as soon as the runner has room.
     pub not_before: Option<i64>,
     pub attempt: i64,
+    /// Whether a message a person wrote goes on to the new run.
+    pub keep_message: bool,
 }
 
 /// Why the card no longer needs a restart of `restart_of`; `this` is the
@@ -107,7 +109,7 @@ pub(crate) fn problem(
     }
     let newer: bool = tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM run WHERE issue_id = ?1 AND id > ?2 AND id <> ?3
-                        AND question_id IS NULL)",
+                        AND question_id IS NULL AND review_of IS NULL)",
         params![issue_id, restart_of, this.unwrap_or(0)],
         |row| row.get(0),
     )?;
@@ -153,6 +155,7 @@ pub(crate) fn plan(
     Ok(Some(Plan {
         not_before,
         attempt,
+        keep_message: true,
     }))
 }
 
@@ -173,6 +176,20 @@ pub(crate) fn queue(
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;
     let run = &detail.run;
+    // A reviewer's run keeps what it was asked; no longer askable, no restart.
+    let review: Option<i64> =
+        tx.query_row("SELECT review_of FROM run WHERE id = ?1", [run_id], |row| {
+            row.get(0)
+        })?;
+    let asked = match review {
+        Some(review) => match crate::reviews::reviewer_prompt(tx, review) {
+            Ok(text) => Some(text),
+            Err(StoreError::Rejected(_)) => return Ok(None),
+            Err(err) => return Err(err),
+        },
+        None => None,
+    };
+    let edited = asked.is_some() || (run.edited && plan.keep_message);
     let new = NewRun {
         agent_id: run.agent_id,
         project: run.project.clone(),
@@ -181,10 +198,10 @@ pub(crate) fn queue(
         trigger_event_id: None,
         // A message a person wrote is kept; any other is rendered again when
         // the run starts, so it names the state of the card then.
-        message: run.edited.then(|| detail.message.clone()),
+        message: asked.or_else(|| edited.then(|| detail.message.clone())),
         template_source: None,
         template_id: None,
-        edited: run.edited,
+        edited,
         boot_id: boot_id.unwrap_or_default(),
         failed: None,
         worktree_root: None,
@@ -224,7 +241,35 @@ pub(crate) fn queue(
         "UPDATE run SET not_before = ?1, restart_of = ?2, restart_attempt = ?3 WHERE id = ?4",
         params![plan.not_before, run_id, plan.attempt, id],
     )?;
+    if let Some(review) = review {
+        crate::card_review::mark_run(tx, id, review)?;
+    }
     Ok(Some(id))
+}
+
+/// Queues the builder of `run_id` once more because its work was sent back;
+/// the findings are in the message rendered when it starts. `false` when the
+/// run cannot be made.
+pub(crate) fn rework(tx: &Transaction<'_>, now: i64, run_id: i64) -> Result<bool, StoreError> {
+    let enabled: bool = tx.query_row(
+        "SELECT a.enabled FROM run r JOIN agent a ON a.id = r.agent_id WHERE r.id = ?1",
+        [run_id],
+        |row| row.get(0),
+    )?;
+    let taken: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM run WHERE restart_of = ?1)",
+        [run_id],
+        |row| row.get(0),
+    )?;
+    if !enabled || taken || problem(tx, run_id, None)?.is_some() {
+        return Ok(false);
+    }
+    let plan = Plan {
+        not_before: None,
+        attempt: 0,
+        keep_message: false,
+    };
+    Ok(queue(tx, now, run_id, plan)?.is_some())
 }
 
 /// Whether `run_id` is the second try of a run that could not finish, or a
@@ -266,6 +311,7 @@ pub(crate) fn try_again(tx: &Transaction<'_>, now: i64, run_id: i64) -> Result<b
     let plan = Plan {
         not_before: None,
         attempt,
+        keep_message: true,
     };
     let Some(id) = queue(tx, now, run_id, plan)? else {
         return Ok(false);

@@ -6,8 +6,8 @@
 //!   only). The [`IntegrationSetting`] gate blocks the `integrate` operation
 //!   otherwise; like every gate, its block is asked live and shown in "why
 //!   is this blocked" ([`crate::why_blocked`]) once an attempt was blocked.
-//! * **Never automatic.** Only a caller that a person or a coordinator asked
-//!   calls [`begin`]; nothing in Aurora starts one by itself.
+//! * **Asked for.** A person or a coordinator calls [`begin`]; Aurora itself
+//!   does only for a card that passed its review ([`crate::card_review`]).
 //! * **Repeat-safe by request id.** [`begin`] keeps one attempt per change
 //!   and request id. A repeat of a finished attempt (integrated, or stopped
 //!   at a conflict) answers what was recorded and changes nothing; a repeat

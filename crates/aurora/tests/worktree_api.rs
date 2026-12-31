@@ -1865,3 +1865,87 @@ async fn rework_after_request_changes_goes_on_from_the_newest_revision() {
     assert!(third["continues_run"].is_null(), "{third}");
     assert!(copy.join("c.txt").is_file() && !copy.join("a.txt").exists());
 }
+
+// ---- the built-in review ----
+
+#[tokio::test]
+async fn a_passed_review_merges_the_change_completes_the_card_and_releases_the_next_one() {
+    let repo = Repo::new();
+    let server = Server::start().await;
+    server.project(2, Some(&repo)).await;
+    // Integration is refused while the base branch is checked out.
+    git(repo.path(), &["checkout", "-q", "--detach"]);
+    server
+        .store
+        .write(|tx| {
+            let owner = aurora_store::auth::Principal {
+                user_id: 1,
+                role: aurora_store::auth::Role::Owner,
+                scope: aurora_store::auth::Scope::Write,
+            };
+            aurora_store::integration::set_allowed(tx, 1, &owner, "AA", true)
+        })
+        .await
+        .unwrap();
+    let calls = tempfile::tempdir().unwrap();
+    std::fs::write(
+        calls.path().join("AA-1.json"),
+        json!([{"tool": "decide_review",
+                "arguments": {"review": 1, "decision": "approve"}}])
+        .to_string(),
+    )
+    .unwrap();
+    let args = ["--touch", "a.txt", "--commit", "--say", "FINISHED"];
+    let (_, builder, _) = server.agent(&args, json!({})).await;
+    let folder = calls.path().display().to_string();
+    let args = ["--calls", folder.as_str(), "--say", "FINISHED"];
+    server.agent(&args, json!({"name": "reviewer"})).await;
+
+    let columns = server.owner("GET", "/projects/AA/columns", None).await;
+    let todo = columns
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["state_type"] == "unstarted")
+        .unwrap()["id"]
+        .clone();
+    for number in [1, 2] {
+        server
+            .owner(
+                "POST",
+                &format!("/projects/AA/issues/{number}/move"),
+                Some(json!({ "column_id": todo })),
+            )
+            .await;
+    }
+    server
+        .owner(
+            "POST",
+            "/projects/AA/issues/1/links",
+            Some(json!({"kind": "blocks", "to": 2})),
+        )
+        .await;
+    server.assign(2, builder).await;
+    server.assign(1, builder).await;
+
+    // Build and review of the first card, then of the card it released.
+    let runs = server.finished(4).await;
+    let card = server.owner("GET", "/projects/AA/issues/1", None).await;
+    let done = columns
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["state_type"] == "completed")
+        .unwrap()["id"]
+        .clone();
+    assert_eq!(card["column_id"], done, "{card}");
+    git(repo.path(), &["cat-file", "-e", "main:a.txt"]);
+    // The next card started from the base branch with the earlier work in it.
+    let merged = git(repo.path(), &["rev-parse", "main"]);
+    assert!(
+        runs.iter()
+            .any(|r| r["issue"] == "AA-2" && r["base_commit"] == merged),
+        "{merged} {runs:#?}"
+    );
+    assert_consistent(&server);
+}

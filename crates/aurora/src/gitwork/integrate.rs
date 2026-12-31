@@ -1,7 +1,7 @@
 //! Integrating a task's change into the project's base branch: the store's
 //! request ([`aurora_store::integration`]) around the provider's
-//! [`Provider::integrate`]. Nothing in Aurora calls [`integrate`] by itself;
-//! a person or a coordinator asks for it through the API.
+//! [`Provider::integrate`]. A person or a coordinator asks for it through the
+//! API; Aurora calls [`integrate`] itself only after a card passed its review.
 //!
 //! 1. [`aurora_store::integration::begin`] asks the gates and records the
 //!    attempt as `pending` under the request id (or answers a repeat).

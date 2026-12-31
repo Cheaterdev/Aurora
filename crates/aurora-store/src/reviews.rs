@@ -325,6 +325,8 @@ pub fn reviewer_prompt(conn: &Connection, review_id: i64) -> Result<String, Stor
          else a general comment.\n\
          3. Record your decision with decide_review (review {review_id}): approve, or \
          request_changes with a note saying what must change.\n\n\
+         If you cannot check the result (it lies outside the change, or a person has to look \
+         at it), do not decide: end with `NOT_FINISHED: why`.\n\n\
          Act only on review {review_id}. You were not asked to review any other change, and \
          the server refuses what you try on one."
     ))
@@ -453,6 +455,74 @@ fn reviewer_ids(conn: &Connection, review_id: i64) -> Result<Vec<i64>, StoreErro
         conn.prepare("SELECT user_id FROM review_reviewer WHERE review_id = ?1 ORDER BY user_id")?;
     let rows = stmt.query_map([review_id], |row| row.get(0))?;
     Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// The review of `revision_id` with `user_id`, an agent, asked for it. Asked
+/// again when a run of an earlier request ended without the review deciding.
+pub(crate) fn ensure_asked(
+    tx: &Transaction<'_>,
+    now: i64,
+    change_id: i64,
+    revision_id: i64,
+    user_id: i64,
+) -> Result<i64, StoreError> {
+    let (project_id, issue_id, number): (i64, i64, i64) = tx.query_row(
+        "SELECT c.project_id, c.issue_id, i.number
+         FROM change c JOIN issue i ON i.id = c.issue_id WHERE c.id = ?1",
+        [change_id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    let existing: Option<i64> = tx
+        .query_row(
+            "SELECT id FROM review WHERE revision_id = ?1",
+            [revision_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let id = match existing {
+        Some(id) => id,
+        None => insert_review(
+            tx,
+            now,
+            None,
+            project_id,
+            issue_id,
+            number,
+            change_id,
+            revision_id,
+        )?,
+    };
+    let added = tx.execute(
+        "INSERT OR IGNORE INTO review_reviewer (review_id, user_id, kind, requested_by, requested)
+         VALUES (?1, ?2, ?3, NULL, ?4)",
+        params![id, user_id, ActorKind::Agent, now],
+    )?;
+    let ran: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM run r JOIN agent a ON a.id = r.agent_id
+                        WHERE r.review_of = ?1 AND a.user_id = ?2
+                          AND r.status NOT IN ('queued', 'starting', 'running'))",
+        [id, user_id],
+        |row| row.get(0),
+    )?;
+    if added == 1 || ran {
+        emit_as(
+            tx,
+            now,
+            None,
+            Some(project_id),
+            "review",
+            id,
+            "review.reviewer_requested",
+            &json!({
+                "issue_id": issue_id,
+                "number": number,
+                "change_id": change_id,
+                "user_id": user_id,
+                "kind": ActorKind::Agent,
+            }),
+        )?;
+    }
+    Ok(id)
 }
 
 /// Called by the end of a run that added `revision_id` to an existing
@@ -840,8 +910,9 @@ pub fn set_agent_approvals_count(
 
 /// Whether the revision `revision_id` (a change revision's row id) is
 /// approved: its review has no rejection and no request for changes standing,
-/// and a person's approval, or an agent's while the project's "agent
-/// approvals count" is on. `false` for a revision with no review.
+/// and a person's approval, an agent's while the project's "agent approvals
+/// count" is on, or that of the reviewer Aurora chose for the card
+/// ([`crate::card_review`]). `false` for a revision with no review.
 pub fn revision_approved(conn: &Connection, revision_id: i64) -> Result<bool, StoreError> {
     let found: Option<(i64, i64)> = conn
         .query_row(
@@ -858,7 +929,10 @@ pub fn revision_approved(conn: &Connection, revision_id: i64) -> Result<bool, St
     if rejects > 0 || changes > 0 {
         return Ok(false);
     }
-    Ok(people > 0 || (agents > 0 && agent_approvals_count(conn, project_id)?))
+    Ok(people > 0
+        || (agents > 0
+            && (agent_approvals_count(conn, project_id)?
+                || crate::card_review::approved(conn, review_id)?)))
 }
 
 /// The state the decisions give: each actor's newest decision counts.
@@ -955,6 +1029,15 @@ pub fn decide(
             "from": found.state,
             "to": to,
         }),
+    )?;
+    crate::card_review::decided(
+        tx,
+        now,
+        actor,
+        found.issue_id,
+        found.id,
+        verdict,
+        note.as_deref(),
     )?;
     Ok((read_review(tx, found.id)?, decision_id))
 }
