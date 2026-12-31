@@ -115,7 +115,7 @@ fn price_class(model: Option<&str>) -> Option<u8> {
 /// copy of one that did). The card's earlier reviewer goes on; else one whose
 /// name or description says it reviews, then one on a cheaper model than the
 /// builder's, then a team that works on anyone's cards.
-fn reviewer_for(
+pub(crate) fn reviewer_for(
     conn: &Connection,
     project_id: i64,
     change_id: i64,

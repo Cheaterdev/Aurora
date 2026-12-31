@@ -161,6 +161,19 @@ pub(crate) async fn say(
     Ok(response)
 }
 
+/// Sets a team's AI tool from the plan it is to build (see [`ai_tools::set`]).
+pub(crate) async fn set_team_tool(
+    State(store): State<Store>,
+    Extension(principal): Extension<Principal>,
+    Path(id): Path<i64>,
+    ApiJson(body): ApiJson<ToolBody>,
+) -> ApiResult<Response> {
+    idem::empty(&store, move |tx| {
+        ai_tools::set(tx, now_millis(), &principal, id, &body.choice)
+    })
+    .await
+}
+
 /// Sets the planner's AI tool from its chat (see [`ai_tools::choose`]), and
 /// starts the planning that waited for it.
 pub(crate) async fn choose_tool(

@@ -6,12 +6,14 @@ use crate::auth::{Principal, Role, Scope};
 use crate::coordinator::{self, Change, Request, Starter, State};
 use crate::coordinator_model;
 use crate::cycles::{self, CycleState, NewCycle};
+use crate::integration;
 use crate::issues::Priority;
 use crate::issues::{self, IssuePatch, MoveTarget, NewIssue};
 use crate::links::{self, LinkKind};
 use crate::plan_approval;
 use crate::projects::StateType;
 use crate::runs::{self, Limits};
+use crate::start_blockers::{self, Blockers};
 use crate::tests_support::projects;
 use crate::{Store, StoreError, invariants};
 
@@ -824,4 +826,153 @@ async fn a_canceled_plan_starts_nothing() {
         .await
         .unwrap();
     assert_eq!(wake(&store, NOW).await, 0);
+}
+
+async fn blockers(store: &Store) -> Blockers {
+    store
+        .read(|c| start_blockers::of_plan(c, "TRK", 1, NOW))
+        .await
+        .unwrap()
+}
+
+/// Adds the agent team `checker` as agent 2, so that the work can be reviewed.
+async fn second_team(store: &Store) {
+    store
+        .write(|tx| {
+            tx.execute(
+                "INSERT INTO user (id, name, kind, role) VALUES (4, 'checker', 'agent', 'agent')",
+                [],
+            )?;
+            crate::agents::create_agent(
+                tx,
+                9,
+                &owner(),
+                crate::agents::NewAgent {
+                    user_id: Some(4),
+                    command: "agent".into(),
+                    projects: vec!["TRK".into()],
+                    on_assign: Some(false),
+                    ..Default::default()
+                },
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+async fn allow_integration(store: &Store) {
+    store
+        .write(|tx| integration::set_allowed(tx, NOW, &owner(), "TRK", true))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_plan_that_nothing_blocks_names_only_the_teams_that_take_part() {
+    let (_dir, store) = planned().await;
+    second_team(&store).await;
+    allow_integration(&store).await;
+    let found = blockers(&store).await;
+    let mut agents = found.agents.clone();
+    agents.sort_unstable();
+    assert_eq!(agents, [1, 2], "the builder and who reviews it");
+    assert_eq!(
+        Blockers {
+            agents: Vec::new(),
+            ..found
+        },
+        Blockers::default()
+    );
+    approve(&store).await;
+    assert_eq!(blockers(&store).await, Blockers::default(), "nothing waits");
+}
+
+#[tokio::test]
+async fn a_pause_blocks_the_start_of_a_plan() {
+    let (_dir, store) = planned().await;
+    set(&store, State::Paused).await;
+    assert!(blockers(&store).await.paused);
+}
+
+#[tokio::test]
+async fn integration_off_blocks_the_start_of_a_plan() {
+    let (_dir, store) = planned().await;
+    assert!(blockers(&store).await.integration_off);
+    allow_integration(&store).await;
+    assert!(!blockers(&store).await.integration_off);
+}
+
+#[tokio::test]
+async fn one_agent_team_cannot_review_its_own_work() {
+    let (_dir, store) = planned().await;
+    assert!(blockers(&store).await.unreviewed);
+    second_team(&store).await;
+    assert!(!blockers(&store).await.unreviewed);
+}
+
+#[tokio::test]
+async fn a_task_without_a_team_and_a_team_that_is_off_block_the_start() {
+    let (_dir, store) = planned().await;
+    store
+        .write(|tx| {
+            let patch = IssuePatch {
+                assignee_id: Some(None),
+                ..IssuePatch::default()
+            };
+            issues::update_issue(tx, NOW, &owner(), "TRK", 2, patch)?;
+            tx.execute("UPDATE agent SET enabled = 0 WHERE id = 1", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let found = blockers(&store).await;
+    assert_eq!(found.without_team, [2]);
+    assert_eq!(found.teams_off, ["bot"]);
+}
+
+#[tokio::test]
+async fn a_used_up_day_and_the_open_cycle_rule_block_the_start() {
+    let (_dir, store) = planned().await;
+    let found = blockers(&store).await;
+    assert_eq!((found.day_used_up, found.outside_cycle), (None, false));
+    store
+        .write(|tx| {
+            let change = Change {
+                daily_limit: Some(0),
+                ..Change::default()
+            };
+            coordinator::set(tx, NOW, &owner(), "TRK", change)?;
+            cycles::set_required(tx, NOW, &owner(), "TRK", true)?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let found = blockers(&store).await;
+    assert_eq!(
+        found.day_used_up,
+        Some(Some(coordinator::DEFAULT_DAILY_LIMIT))
+    );
+    assert!(found.outside_cycle);
+}
+
+#[tokio::test]
+async fn a_card_under_an_idea_says_why_its_team_starts_nothing() {
+    let (_dir, store) = planned().await;
+    let why = |number: i64| {
+        let store = store.clone();
+        async move {
+            store
+                .read(move |c| {
+                    let card = issues::get_issue(c, "TRK", number)?;
+                    start_blockers::held(c, card.issue.id)
+                })
+                .await
+                .unwrap()
+        }
+    };
+    let said = why(2).await.expect("held under the idea");
+    assert!(said.contains("TRK-1 is still an idea"), "{said}");
+    approve(&store).await;
+    assert_eq!(why(2).await, None);
 }

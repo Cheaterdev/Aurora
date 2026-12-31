@@ -1083,6 +1083,7 @@ async fn issue_page(
                         check: aurora_store::plans::check(c, &key, number)?,
                         shown: aurora_store::plan_approval::pending_of(c, &key, number)?
                             .map(|plan| plan.fingerprint),
+                        standing: plans_view::Standing::load(c, &principal, &key, number)?,
                     });
                 }
                 agents = aurora_store::agents::list_agents(c, &principal)?;
@@ -2316,7 +2317,7 @@ async fn chat_fragment(
     Extension(principal): Extension<Principal>,
     Path((key, number, chat)): Path<(String, i64, i64)>,
 ) -> PageResult {
-    let (detail, no_tool, unstarted) = store
+    let (detail, no_tool, unstarted, standing) = store
         .read(move |c| {
             let detail = aurora_store::card_chats::detail(c, principal.user_id, chat)?;
             if detail.chat.project != key || detail.chat.number != number {
@@ -2332,13 +2333,18 @@ async fn chat_fragment(
                 owner: principal.is_owner(),
             });
             let unstarted = aurora_store::card_chats::planning::is_unstarted(c, chat)?;
-            Ok((detail, no_tool, unstarted))
+            let standing = match detail.approval {
+                Some(_) => Some(plans_view::Standing::load(c, &principal, &key, number)?),
+                None => None,
+            };
+            Ok((detail, no_tool, unstarted, standing))
         })
         .await?;
     Ok(no_store(ok(chats_view::part(
         &detail,
         no_tool.as_ref(),
         unstarted,
+        standing.as_ref(),
     ))))
 }
 

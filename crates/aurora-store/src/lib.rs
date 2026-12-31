@@ -102,6 +102,7 @@ pub mod runs;
 pub mod search;
 pub mod settings;
 pub mod snapshot;
+pub mod start_blockers;
 pub mod team_areas;
 pub mod team_base;
 pub mod team_base_build;

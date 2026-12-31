@@ -452,7 +452,7 @@ fn pass<'a>(
 }
 
 /// The team that owns the card's area.
-fn area_team(conn: &Connection, area: i64) -> Result<Option<i64>, StoreError> {
+pub(crate) fn area_team(conn: &Connection, area: i64) -> Result<Option<i64>, StoreError> {
     Ok(conn
         .query_row(
             "SELECT team_user_id FROM project_context WHERE id = ?1 AND archived = 0",

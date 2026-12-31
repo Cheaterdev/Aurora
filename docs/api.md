@@ -517,6 +517,7 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | DELETE | `/agents/{id}/templates/{template_id}` | Owner | - |
 | POST | `/agents/{id}/prompt-preview` | Person | - |
 | PUT | `/agents/{id}/chat-rules` | Owner | - |
+| POST | `/agents/{id}/tool` | Owner | - |
 | GET | `/prompt/variables` | Any | - |
 | GET | `/agents/{id}/contexts` | Any (an agent: its own) | - |
 | POST | `/agents/{id}/contexts` | Person; an agent with `manage_contexts` for itself | - |
@@ -1776,13 +1777,15 @@ project's completion policy and may answer `409` with a `refusal` (see
 
 ### `POST /api/v1/projects/{key}/issues/{number}/approve`
 
-Body `{"plan"}`: the fingerprint of the plan as it was shown, carried by the
+Body `{"plan", "resume"?}`: `plan` is the fingerprint of the plan as it was shown, carried by the
 approve button on the card and in the planning chat (the chat's `approval`
 field has it too). The card leaves the idea or proposal state for the first
 backlog column, and so does every task under it in a proposal column; on a card
 already approved, only those tasks move. `204`. `409` when subtasks, their
 text, teams or links changed since the plan was shown, or nothing waits; then
-nothing is approved. Agents get `403`. The
+nothing is approved. Agents get `403`.
+`resume: true` also switches the paused coordinator on, in the same change (the
+owner only). The
 [coordinator](#get-apiv1projectskeycoordinator) then starts the subtasks, each
 when what blocks it is done.
 
@@ -3203,6 +3206,13 @@ example}` with `type` one of `text`, `number`, `boolean`, `list`; a list also
 has `item` (`text` or `record`) and, for records, `fields: [{name, type,
 description}]`. `limits` has `max_template_chars`, `max_depth`,
 `max_output_chars`, `max_comments` and `max_comment_chars`.
+
+### `POST /api/v1/agents/{id}/tool`
+
+Owner only. Body `{"choice": "server/claude/sonnet"}`: sets the AI tool of a
+team, as `POST /api/v1/chats/{id}/tool` does for the planner. The approve button
+of a plan uses it for a team that has no tool it can run. No content. Takes a
+request id.
 
 ### `PUT /api/v1/agents/{id}/chat-rules`
 

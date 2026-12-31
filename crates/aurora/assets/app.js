@@ -387,7 +387,8 @@
       return loadPanel(card).then(refreshChats);
     };
     button.disabled = true;
-    api('POST', path, { plan: button.dataset.shown }).then(function () {
+    var body = { plan: button.dataset.shown, resume: button.hasAttribute('data-resume') };
+    api('POST', path, body).then(function () {
       toast('The plan is approved.', 'success');
       refreshBoard(false);
       return again();
@@ -395,6 +396,24 @@
       button.disabled = false;
       toast(error.message, 'error');
       return again();
+    });
+  }
+
+  // Shows the card and its chats again, so what is in the way is looked at anew.
+  function recheckStart(card) {
+    if (panelCard !== card) { return Promise.resolve(); }
+    return loadPanel(card).then(refreshChats);
+  }
+
+  // A setting of the project that stands in the way of a plan, changed here.
+  function fixStart(button, setting, body) {
+    var card = panelCard;
+    button.disabled = true;
+    api('PUT', '/projects/' + encodeURIComponent(project) + setting, body).then(function () {
+      return recheckStart(card);
+    }).catch(function (error) {
+      button.disabled = false;
+      toast(error.message, 'error');
     });
   }
 
@@ -429,6 +448,14 @@
         showRuns();
       } else if (action === 'approve-plan') {
         approvePlan(button);
+      } else if (action === 'allow-integration') {
+        fixStart(button, '/integration', { allowed: true });
+      } else if (action === 'allow-outside-cycle') {
+        fixStart(button, '/cycle-requirement', { required: false });
+      } else if (action === 'raise-limit') {
+        fixStart(button, '/coordinator', { daily_limit: Number(button.dataset.limit) });
+      } else if (action === 'recheck-start') {
+        recheckStart(panelCard);
       } else if (action === 'card-leave') {
         $('#card-panel-leave').close();
         var next = panelNext;
@@ -2399,6 +2426,13 @@
       var choice = { choice: form.elements.choice.value };
       return api('POST', '/chats/' + form.dataset.chat + '/tool', choice).then(function () {
         return loadPart(section, section.dataset.src);
+      });
+    },
+    'team-tool': function (form) {
+      var card = panelCard;
+      var choice = { choice: form.elements.choice.value };
+      return api('POST', '/agents/' + form.dataset.agent + '/tool', choice).then(function () {
+        return recheckStart(card);
       });
     },
     'chat-rules': function (form) {

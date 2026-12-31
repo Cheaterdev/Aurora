@@ -212,6 +212,7 @@ fn api_tables() -> (Table, Table) {
         )
         .route("/agents/{id}/enable", &["POST"], post(agents::enable_agent))
         .route("/agents/{id}/chat-rules", &["PUT"], put(chats::set_rules))
+        .route("/agents/{id}/tool", &["POST"], post(chats::set_team_tool))
         .route(
             "/projects/{key}/issues/{number}/chats",
             &["POST"],
@@ -1972,6 +1973,9 @@ async fn move_issue(
 struct ApproveBody {
     /// The fingerprint of the plan as it was shown.
     plan: String,
+    /// Also resume the paused coordinator (the owner only).
+    #[serde(default)]
+    resume: bool,
 }
 
 async fn approve_plan(
@@ -1981,7 +1985,16 @@ async fn approve_plan(
     ApiJson(body): ApiJson<ApproveBody>,
 ) -> ApiResult<Response> {
     idem::empty(&store, move |tx| {
-        aurora_store::plan_approval::approve(tx, now_millis(), &actor, &key, number, &body.plan)
+        use aurora_store::coordinator::{self, Change};
+        aurora_store::plan_approval::approve(tx, now_millis(), &actor, &key, number, &body.plan)?;
+        if body.resume {
+            let change = Change {
+                on: Some(true),
+                ..Change::default()
+            };
+            coordinator::set(tx, now_millis(), &actor, &key, change)?;
+        }
+        Ok(())
     })
     .await
 }

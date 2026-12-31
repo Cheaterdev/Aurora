@@ -64,6 +64,9 @@ pub struct BoardData {
 }
 
 pub struct IssueData {
+    /// Why a team given to the card starts nothing; see
+    /// [`aurora_store::start_blockers::held`].
+    pub held: Option<String>,
     pub teams: Teams,
     /// What a member's own agent is told, when a human team holds the card.
     pub brief: Option<String>,
@@ -876,6 +879,7 @@ pub fn load_issue(
     let integrates_here = integrates_here(conn, project_id, key, number)?;
     let earlier_cycles = cycles::closed_cycles_of(conn, detail.issue.id)?;
     Ok(IssueData {
+        held: aurora_store::start_blockers::held(conn, detail.issue.id)?,
         integrates_here,
         cycles: cycles::list_cycles(conn, key, None)?,
         earlier_cycles,

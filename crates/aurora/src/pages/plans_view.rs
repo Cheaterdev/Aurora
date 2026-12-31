@@ -1,9 +1,15 @@
 //! Ideas and plans (see `aurora_store::plans`): their two blocks on the
 //! dashboard, the dialog for a new idea, and a card's tree in its window.
 
+use aurora_store::auth::Principal;
 use aurora_store::plans::{Idea, Overview, Plan, Task, TaskState};
 use aurora_store::projects::{Project, StateType};
+use aurora_store::rusqlite::Connection;
+use aurora_store::start_blockers::{self, Blockers};
+use aurora_store::{StoreError, agents};
 use maud::{Markup, html};
+
+use crate::ai_tools::{self, Choice};
 
 use super::chats_view::{self, CardChats};
 use super::dashboard_view::{card_head, mark, meter, quiet};
@@ -332,6 +338,7 @@ pub struct CardPlan {
     /// The plan that waits for approval, as this window shows it; see
     /// [`aurora_store::plan_approval::Pending::fingerprint`].
     pub shown: Option<String>,
+    pub standing: Standing,
 }
 
 fn state_of(data: &IssueData) -> Option<StateType> {
@@ -377,13 +384,185 @@ fn words(data: &IssueData, plan: &CardPlan) -> String {
     }
 }
 
+/// What would stop the work of a plan that waits, and who looks at it.
+pub(super) struct Standing {
+    start: Blockers,
+    no_tool: Vec<TeamTool>,
+    /// Most fixes are the owner's.
+    owner: bool,
+}
+
+/// A team of the plan that has no AI tool it can run.
+struct TeamTool {
+    agent: i64,
+    team: String,
+    choices: Vec<Choice>,
+}
+
+impl Standing {
+    pub(super) fn load(
+        conn: &Connection,
+        principal: &Principal,
+        project: &str,
+        number: i64,
+    ) -> Result<Self, StoreError> {
+        let start = start_blockers::of_plan(conn, project, number, aurora_store::now_millis())?;
+        let mut no_tool = Vec::new();
+        for &agent in &start.agents {
+            if let Some(choices) = ai_tools::missing(conn, agent)? {
+                no_tool.push(TeamTool {
+                    agent,
+                    team: agents::agent_config(conn, agent)?.name,
+                    choices,
+                });
+            }
+        }
+        Ok(Self {
+            start,
+            no_tool,
+            owner: principal.is_owner(),
+        })
+    }
+}
+
 /// The person's approval of the plan that `shown` names. `added`: only tasks
 /// added after an earlier approval wait.
-pub(super) fn approve_button(shown: &str, added: bool) -> Markup {
+pub(super) fn approve_button(shown: &str, added: bool, standing: &Standing) -> Markup {
+    let resume = standing.start.paused && standing.owner;
     html! {
         button.btn data-variant="primary" data-size="sm" type="button"
-            data-action="approve-plan" data-shown=(shown) {
-            @if added { "Approve the new tasks" } @else { "Approve the plan" }
+            data-action="approve-plan" data-shown=(shown) data-resume[resume] {
+            @if resume { "Approve and resume" }
+            @else if added { "Approve the new tasks" }
+            @else { "Approve the plan" }
+        }
+    }
+}
+
+fn notice(title: &str, body: Markup) -> Markup {
+    html! {
+        div.alert data-blocker {
+            (shell::icon(listing::ICON_WARN))
+            h2 { (title) }
+            section { (body) }
+        }
+    }
+}
+
+/// One notice per thing in the way, each with its fix.
+pub(super) fn blocker_notices(project: &str, standing: &Standing) -> Markup {
+    let start = &standing.start;
+    let owner = standing.owner;
+    let fix = |action: &str, words: &str| {
+        html! {
+            button.btn data-variant="outline" data-size="sm" type="button" data-action=(action) {
+                (words)
+            }
+        }
+    };
+    let teams = |words: &str| {
+        html! {
+            a.btn data-variant="outline" data-size="sm" data-leave
+                href={ "/p/" (project) "/settings/teams" } { (words) }
+        }
+    };
+    let owners = |markup: Markup| {
+        html! {
+            @if owner { (markup) } @else { p { "Only the owner can change this." } }
+        }
+    };
+    html! {
+        @if start.paused {
+            (notice("The coordinator is paused", html! {
+                p {
+                    "Nothing of this plan starts while it is paused. "
+                    @if owner {
+                        "Approving here resumes it, so it also starts the ready cards of the \
+                         open cycle."
+                    } @else {
+                        "Only the owner can resume it."
+                    }
+                }
+            }))
+        }
+        @if start.integration_off {
+            (notice("Integration is off", html! {
+                p { "Every reviewed task would stop before its change is merged." }
+                (owners(fix("allow-integration", "Turn on integration")))
+            }))
+        }
+        @if start.unreviewed {
+            (notice("Nothing can review the work", html! {
+                p { "A second agent team has to check what the first one builds." }
+                (owners(teams("Add a team")))
+            }))
+        }
+        @if !start.without_team.is_empty() {
+            (notice("Tasks without a team", html! {
+                p {
+                    "They are not started until each has a team: "
+                    @for (i, number) in start.without_team.iter().enumerate() {
+                        @if i > 0 { ", " }
+                        a href={ "/p/" (project) "/" (number) } { (project) "-" (number) }
+                    }
+                }
+            }))
+        }
+        @for team in &start.teams_off {
+            (notice(&format!("{team} cannot work here"), html! {
+                p { "It is switched off, or may not work on this project." }
+                (owners(teams("Open teams")))
+            }))
+        }
+        @for tool in &standing.no_tool {
+            (notice(&format!("{} has no AI tool it can run", tool.team), html! {
+                @if !owner {
+                    p { "Ask the owner to choose one." }
+                } @else if tool.choices.is_empty() {
+                    p {
+                        "None was found. Install Claude Code on the computer Aurora runs on, or \
+                         connect a computer that has it."
+                    }
+                    div.card-chat-foot {
+                        (fix("recheck-start", "Check again"))
+                        a.btn data-variant="outline" data-size="sm" href="/settings/workers"
+                            data-leave { "Connect a computer" }
+                    }
+                } @else {
+                    form data-form="team-tool" data-agent=(tool.agent) {
+                        div.card-chat-foot {
+                            select.select name="choice" aria-label={ "AI tool of " (tool.team) } {
+                                @for choice in &tool.choices {
+                                    option value=(choice.value) { (choice.label) }
+                                }
+                            }
+                            button.btn type="submit" data-variant="outline" data-size="sm" {
+                                "Use it"
+                            }
+                        }
+                        p.field-msg role="alert" {}
+                    }
+                }
+            }))
+        }
+        @if let Some(higher) = start.day_used_up {
+            (notice("Today's starts are used up", html! {
+                p { "Nothing more starts before tomorrow (UTC)." }
+                @if let Some(limit) = higher {
+                    (owners(html! {
+                        button.btn data-variant="outline" data-size="sm" type="button"
+                            data-action="raise-limit" data-limit=(limit) {
+                            "Raise the daily limit to " (limit)
+                        }
+                    }))
+                }
+            }))
+        }
+        @if start.outside_cycle {
+            (notice("Agents work only on the open cycle", html! {
+                p { "This plan is not in it, so its tasks would wait." }
+                (owners(fix("allow-outside-cycle", "Let agents work outside the cycle")))
+            }))
         }
     }
 }
@@ -401,7 +580,7 @@ fn action(data: &IssueData, plan: &CardPlan, chats: Option<&CardChats>) -> Marku
         return html! { @if let Some(chats) = chats { (chats_view::plan_button(chats)) } };
     }
     if let Some(shown) = &plan.shown {
-        return approve_button(shown, !held);
+        return approve_button(shown, !held, &plan.standing);
     }
     if let Some(waiting) = first_waiting(&plan.tasks) {
         return html! {
@@ -421,7 +600,16 @@ pub(super) fn card_summary(data: &IssueData, plan: &CardPlan, chats: Option<&Car
                 span.meta { (words(data, plan)) }
             }
             (action(data, plan, chats))
+            (notices(data, plan))
         }
+    }
+}
+
+/// Only where the approve button is.
+fn notices(data: &IssueData, plan: &CardPlan) -> Markup {
+    let shows = plan.shown.is_some() && !data.detail.issue.archived && data.user.kind == "human";
+    html! {
+        @if shows { (blocker_notices(&data.project.key, &plan.standing)) }
     }
 }
 
@@ -496,6 +684,7 @@ pub(super) fn tree_part(data: &IssueData, plan: &CardPlan, chats: Option<&CardCh
     html! {
         div data-plan="tree" {
             (head_text("Tasks", html! { (words(data, plan)) }, action(data, plan, chats)))
+            (notices(data, plan))
             @if !idea && started { (progress_meter(&plan.tasks)) }
             @if plan.tasks.is_empty() {
                 (quiet(listing::ICON_TREE, html! {
@@ -529,6 +718,94 @@ mod tests {
             waits_for: Vec::new(),
             proposed: false,
         }
+    }
+
+    fn drawn(start: Blockers, tools: Vec<TeamTool>, owner: bool) -> String {
+        let standing = Standing {
+            start,
+            no_tool: tools,
+            owner,
+        };
+        let notices = blocker_notices("TRK", &standing).into_string();
+        notices + &approve_button("abc", false, &standing).into_string()
+    }
+
+    /// The owner gets `fix`; anyone else is told and offered nothing.
+    fn offers(start: Blockers, says: &str, fix: &str) {
+        let owner = drawn(start.clone(), Vec::new(), true);
+        assert!(owner.contains(says) && owner.contains(fix), "{owner}");
+        let other = drawn(start, Vec::new(), false);
+        assert!(other.contains(says) && !other.contains(fix), "{other}");
+    }
+
+    #[test]
+    fn nothing_in_the_way_leaves_only_the_approve_button() {
+        let shown = drawn(Blockers::default(), Vec::new(), true);
+        assert!(!shown.contains("data-blocker"), "{shown}");
+        assert!(shown.contains("Approve the plan") && !shown.contains("data-resume"));
+    }
+
+    #[test]
+    fn each_thing_in_the_way_is_said_with_its_fix() {
+        let with = |change: fn(&mut Blockers)| {
+            let mut start = Blockers::default();
+            change(&mut start);
+            start
+        };
+        offers(
+            with(|b| b.paused = true),
+            "The coordinator is paused",
+            "Approve and resume",
+        );
+        offers(
+            with(|b| b.integration_off = true),
+            "Integration is off",
+            "data-action=\"allow-integration\"",
+        );
+        offers(
+            with(|b| b.unreviewed = true),
+            "Nothing can review the work",
+            "href=\"/p/TRK/settings/teams\"",
+        );
+        offers(
+            with(|b| b.teams_off = vec!["bot".into()]),
+            "bot cannot work here",
+            "Open teams",
+        );
+        offers(
+            with(|b| b.day_used_up = Some(Some(20))),
+            "starts are used up",
+            "data-limit=\"20\"",
+        );
+        offers(
+            with(|b| b.outside_cycle = true),
+            "only on the open cycle",
+            "data-action=\"allow-outside-cycle\"",
+        );
+        let unteamed = drawn(with(|b| b.without_team = vec![2]), Vec::new(), false);
+        assert!(unteamed.contains("href=\"/p/TRK/2\""), "{unteamed}");
+    }
+
+    #[test]
+    fn a_team_without_a_tool_gets_one_chosen_or_connected_there() {
+        let tool = |choices| {
+            vec![TeamTool {
+                agent: 7,
+                team: "bot".into(),
+                choices,
+            }]
+        };
+        let choice = || Choice {
+            value: "server/claude/sonnet".into(),
+            label: "Claude Code, Sonnet".into(),
+        };
+        let picked = drawn(Blockers::default(), tool(vec![choice()]), true);
+        assert!(picked.contains("bot has no AI tool it can run"), "{picked}");
+        assert!(picked.contains("data-form=\"team-tool\" data-agent=\"7\""));
+        let none = drawn(Blockers::default(), tool(Vec::new()), true);
+        assert!(none.contains("Check again") && none.contains("/settings/workers"));
+        let other = drawn(Blockers::default(), tool(vec![choice()]), false);
+        assert!(other.contains("Ask the owner") && !other.contains("<form"));
     }
 
     #[test]

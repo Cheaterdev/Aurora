@@ -2187,6 +2187,16 @@ fn samples(w: &World) -> Vec<Sample> {
         ),
         sample(
             "POST",
+            "/agents/{id}/tool",
+            &format!("/agents/{}/tool", w.agent_patch),
+            204,
+        )
+        .body(
+            json!({"choice": "worker/claude/sonnet"}),
+            json!({"choice": "worker/claude/opus"}),
+        ),
+        sample(
+            "POST",
             "/agents/{id}/contexts",
             &format!("/agents/{}/contexts", w.agent_runs),
             201,

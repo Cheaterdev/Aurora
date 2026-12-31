@@ -1818,6 +1818,102 @@ async fn shown_plan(server: &Server, chat: i64) -> Option<String> {
 }
 
 #[tokio::test]
+async fn the_approve_button_says_what_blocks_the_start_and_fixes_it_there() {
+    let mut server = Server::boot().await;
+    let column = server
+        .owner(
+            "POST",
+            "/projects/AA/columns",
+            Some(json!({"name": "Idea", "state_type": "idea"})),
+        )
+        .await;
+    server
+        .owner(
+            "POST",
+            "/projects/AA/issues/1/move",
+            Some(json!({"column_id": id_of(&column)})),
+        )
+        .await;
+    server
+        .owner(
+            "POST",
+            "/projects/AA/columns",
+            Some(json!({"name": "Later", "state_type": "backlog"})),
+        )
+        .await;
+    let (bot, _) = server.agent("bot", &[], json!({})).await;
+    let user = server.owner("GET", &format!("/agents/{bot}"), None).await["user_id"]
+        .as_i64()
+        .unwrap();
+    let task = server
+        .owner(
+            "POST",
+            "/projects/AA/issues",
+            Some(json!({"title": "Part", "parent": 1, "assignee_id": user})),
+        )
+        .await;
+    let task = task["number"].as_i64().unwrap();
+
+    // The team of a card under an idea: said at the field.
+    let part = server.page(&format!("/p/AA/{task}")).await;
+    assert!(part.contains("A team starts nothing here yet."), "{part}");
+
+    server
+        .owner(
+            "PUT",
+            "/projects/AA/coordinator",
+            Some(json!({"state": "paused"})),
+        )
+        .await;
+    let card = server.page("/p/AA/1").await;
+    for said in [
+        "Approve and resume",
+        "Integration is off",
+        "Nothing can review the work",
+    ] {
+        assert!(card.contains(said), "{said}: {card}");
+    }
+
+    // A tool that is not on this computer, and one picked for the team.
+    server
+        .owner(
+            "PATCH",
+            &format!("/agents/{bot}"),
+            Some(json!({"command": "aurora-no-such-program"})),
+        )
+        .await;
+    let card = server.page("/p/AA/1").await;
+    assert!(card.contains("bot has no AI tool it can run"), "{card}");
+    let (_, key) = server.agent("other", &[], json!({})).await;
+    let choice = Some(json!({"choice": "server/claude/sonnet"}));
+    let refused = server
+        .api("POST", &format!("/agents/{bot}/tool"), &key, choice)
+        .await;
+    assert_eq!(refused.status, 403, "{}", refused.body);
+
+    let (_, after) = card
+        .split_once("data-action=\"approve-plan\" data-shown=\"")
+        .unwrap();
+    let shown = after.split('"').next().unwrap();
+    let approve = "/projects/AA/issues/1/approve";
+    server
+        .owner(
+            "POST",
+            approve,
+            Some(json!({"plan": shown, "resume": true})),
+        )
+        .await;
+    assert_eq!(
+        server.sql::<String>("SELECT state FROM coordinator"),
+        "on",
+        "approving resumed it"
+    );
+    let card = server.page("/p/AA/1").await;
+    assert!(!card.contains("data-blocker"), "{card}");
+    server.shutdown().await;
+}
+
+#[tokio::test]
 async fn the_planner_asks_and_only_a_person_approves_the_plan_that_was_shown() {
     let mut server = Server::boot().await;
     let calls = tempfile::tempdir().unwrap();

@@ -158,7 +158,7 @@ fn asked_task(project: &str, task: &PendingTask) -> Markup {
 }
 
 /// The plan the team asked the person to approve, with the button.
-fn approval(chat: &Chat, plan: &Pending) -> Markup {
+fn approval(chat: &Chat, plan: &Pending, standing: &plans_view::Standing) -> Markup {
     let project = &chat.project;
     let top = plan.tasks.first().map_or(1, |task| task.depth);
     html! {
@@ -176,7 +176,8 @@ fn approval(chat: &Chat, plan: &Pending) -> Markup {
                     }
                 }
             }
-            (plans_view::approve_button(&plan.fingerprint, !plan.whole))
+            (plans_view::blocker_notices(project, standing))
+            (plans_view::approve_button(&plan.fingerprint, !plan.whole, standing))
         }
     }
 }
@@ -278,7 +279,12 @@ fn start_button(chat: &Chat) -> Markup {
 
 /// One chat, fetched into its section of the card window. `unstarted`: see
 /// [`aurora_store::card_chats::planning::is_unstarted`].
-pub(super) fn part(detail: &ChatDetail, no_tool: Option<&NoTool>, unstarted: bool) -> Markup {
+pub(super) fn part(
+    detail: &ChatDetail,
+    no_tool: Option<&NoTool>,
+    unstarted: bool,
+    standing: Option<&plans_view::Standing>,
+) -> Markup {
     let chat = &detail.chat;
     let team = &chat.team;
     let waiting = detail
@@ -304,7 +310,9 @@ pub(super) fn part(detail: &ChatDetail, no_tool: Option<&NoTool>, unstarted: boo
                             }
                             @for said in &detail.messages { (message(said)) }
                             (state(detail))
-                            @if let Some(plan) = &detail.approval { (approval(chat, plan)) }
+                            @if let (Some(plan), Some(standing)) = (&detail.approval, standing) {
+                                (approval(chat, plan, standing))
+                            }
                         }
                     }
                 }
@@ -374,7 +382,13 @@ mod tests {
     fn a_planner_without_a_tool_says_what_can_be_done() {
         let shown = |choices: Vec<Choice>, owner| {
             let no_tool = NoTool { choices, owner };
-            part(&detail(RunStatus::Failed, false), Some(&no_tool), false).into_string()
+            part(
+                &detail(RunStatus::Failed, false),
+                Some(&no_tool),
+                false,
+                None,
+            )
+            .into_string()
         };
         let choice = || Choice {
             value: "server/claude/sonnet".into(),
@@ -395,7 +409,7 @@ mod tests {
 
     #[test]
     fn a_chat_shows_what_was_said_and_how_the_answer_stands() {
-        let waiting = part(&detail(RunStatus::Running, false), None, false).into_string();
+        let waiting = part(&detail(RunStatus::Running, false), None, false, None).into_string();
         for wanted in [
             "data-part",
             "data-waiting",
@@ -404,10 +418,10 @@ mod tests {
         ] {
             assert!(waiting.contains(wanted), "{wanted} is missing: {waiting}");
         }
-        let answered = part(&detail(RunStatus::Succeeded, true), None, false).into_string();
+        let answered = part(&detail(RunStatus::Succeeded, true), None, false, None).into_string();
         assert!(answered.contains("Posted to the card"), "{answered}");
         assert!(!answered.contains("did not answer"), "{answered}");
-        let failed = part(&detail(RunStatus::Failed, false), None, false).into_string();
+        let failed = part(&detail(RunStatus::Failed, false), None, false, None).into_string();
         assert!(failed.contains("UI did not answer"), "{failed}");
         assert!(!failed.contains("No AI tool chosen"), "{failed}");
     }

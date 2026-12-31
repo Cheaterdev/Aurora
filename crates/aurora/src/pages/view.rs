@@ -4601,6 +4601,9 @@ fn fields(data: &IssueData, compact: bool) -> Markup {
                     current: issue.assignee_id.map(|id| (id, holder.as_str())),
                     none: "No team",
                 }))
+                @if let Some(why) = &data.held {
+                    p.meta data-held { "A team starts nothing here yet. " (why) "." }
+                }
                 p.field-msg role="alert" {}
             }
             // A card moved to a human team keeps the rules of the area it had.

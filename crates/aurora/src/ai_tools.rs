@@ -115,6 +115,20 @@ pub(crate) fn choose(
     if !detail.plans {
         return Err(refused("this team does not plan"));
     }
+    set(tx, now, actor, detail.chat.agent_id, choice)?;
+    card_chats::detail(tx, actor.user_id, chat_id)
+}
+
+/// Sets the tool of the team `agent` to one of [`missing`]'s choices. Only the
+/// owner changes a team.
+pub(crate) fn set(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    agent: i64,
+    choice: &str,
+) -> Result<(), StoreError> {
+    let refused = |why: &str| StoreError::from(Rejection::Invalid(why.to_string()));
     if !choices(tx, on_this_computer)?
         .iter()
         .any(|offered| offered.value == choice)
@@ -132,7 +146,7 @@ pub(crate) fn choose(
     let Some(offer) = &adapter.offer else {
         return Err(refused("unknown AI tool"));
     };
-    let team = agents::agent_config(tx, detail.chat.agent_id)?;
+    let team = agents::agent_config(tx, agent)?;
     let current = team
         .private
         .as_ref()
@@ -151,5 +165,5 @@ pub(crate) fn choose(
         ..AgentPatch::default()
     };
     agents::update_agent(tx, now, actor, team.id, patch)?;
-    card_chats::detail(tx, actor.user_id, chat_id)
+    Ok(())
 }
