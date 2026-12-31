@@ -1,12 +1,13 @@
 //! Ideas and plans: a card in the idea state, or a card with subtasks and none
 //! above it, seen with its whole tree. Also how a new idea is made.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::StoreError;
 use crate::auth::{Principal, Role, Scope};
+use crate::cycles::{self, CycleState};
 use crate::issues::{self, IssueDetail, NewIssue};
 use crate::projects::{self, Rejection, StateType, invalid};
 use crate::runs::{self, UsageTotals};
@@ -16,10 +17,6 @@ use crate::{card_chats, inbox, parents, plan_approval, workflow_engine};
 const IDEA_COLUMNS: [&str; 2] = ["Idea", "Ideas"];
 /// The same, for the column of proposals.
 const PROPOSAL_COLUMNS: [&str; 2] = ["Proposal", "Proposals"];
-/// How long a finished plan stays listed.
-const DONE_SHOWN_MS: i64 = 7 * crate::dashboard::DAY_MS;
-/// Most cards of either list, newest first.
-const CAP: usize = 50;
 
 /// How a task of a tree stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,6 +44,8 @@ pub struct Task {
     pub waits_for: Vec<i64>,
     /// In a proposal column: it waits for approval.
     pub proposed: bool,
+    /// In the project's open cycle.
+    pub in_cycle: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,8 +60,10 @@ pub struct Plan {
     pub created: i64,
     /// When it last changed column.
     pub moved: Option<i64>,
-    /// The cycle, not closed, that holds it or a task of it.
+    /// The project's open cycle, when it holds the card or a task of it.
     pub cycle: Option<String>,
+    /// Why the card itself waits for a person, in the inbox's words.
+    pub waits: Option<String>,
     /// Depth first, by number.
     pub tasks: Vec<Task>,
     /// See [`check`].
@@ -95,19 +96,86 @@ pub struct Idea {
     pub planner: Option<i64>,
 }
 
+/// `(project key, number)` of every card that waits for a person, and why.
+type Waiting = HashMap<(String, i64), String>;
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Overview {
+    /// Ideas that are not approved yet.
     pub ideas: Vec<Idea>,
+    /// Approved ideas that are not finished.
     pub plans: Vec<Plan>,
+    /// Last finished first; only when one project is asked for.
+    pub finished: Vec<Plan>,
+    pub waiting: Waiting,
+    /// The open cycles, one of a project at most.
+    pub cycles: Vec<OpenCycle>,
 }
 
-/// `(project key, number)` of every card that waits for `viewer`.
-fn waiting(conn: &Connection, now: i64, viewer: i64) -> Result<HashSet<(String, i64)>, StoreError> {
+/// An open cycle and how its cards stand; canceled and archived ones are not
+/// counted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenCycle {
+    pub project: String,
+    pub id: i64,
+    pub name: String,
+    pub objective: String,
+    pub done: usize,
+    pub running: usize,
+    pub waits: usize,
+    pub total: usize,
+}
+
+fn waiting(conn: &Connection, now: i64, viewer: i64) -> Result<Waiting, StoreError> {
     Ok(inbox::items(conn, now, None, Some(viewer))?
         .into_iter()
         .filter(|item| item.subject == inbox::SubjectKind::Card)
-        .map(|item| (item.project, item.number))
+        .map(|item| ((item.project, item.number), item.reason))
         .collect())
+}
+
+fn open_cycles(
+    conn: &Connection,
+    project: Option<&str>,
+    waiting: &Waiting,
+) -> Result<Vec<OpenCycle>, StoreError> {
+    let keys: Vec<String> = conn
+        .prepare(
+            "SELECT p.key FROM cycle y JOIN project p ON p.id = y.project_id
+             WHERE y.state = 'open' AND (?1 IS NULL OR p.key = ?1) ORDER BY p.id",
+        )?
+        .query_map([project], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    let mut open = Vec::new();
+    for key in keys {
+        for cycle in cycles::list_cycles(conn, &key, Some(CycleState::Open))? {
+            let mut stands = OpenCycle {
+                project: key.clone(),
+                id: cycle.id,
+                name: cycle.name,
+                objective: cycle.objective,
+                done: 0,
+                running: 0,
+                waits: 0,
+                total: 0,
+            };
+            for card in cycles::cycle_cards(conn, cycle.id)? {
+                if card.archived || card.state_type == StateType::Canceled {
+                    continue;
+                }
+                stands.total += 1;
+                if card.state_type == StateType::Completed {
+                    stands.done += 1;
+                } else if waiting.contains_key(&(key.clone(), card.number)) {
+                    stands.waits += 1;
+                } else if card.state_type == StateType::Started {
+                    stands.running += 1;
+                }
+            }
+            open.push(stands);
+        }
+    }
+    Ok(open)
 }
 
 fn blockers(conn: &Connection, issue_id: i64) -> Result<Vec<i64>, StoreError> {
@@ -133,13 +201,14 @@ struct Child {
     title: String,
     state_type: StateType,
     running: bool,
+    in_cycle: bool,
 }
 
 fn tasks_of(
     conn: &Connection,
     project: &str,
     top: i64,
-    waiting: &HashSet<(String, i64)>,
+    waiting: &Waiting,
 ) -> Result<Vec<Task>, StoreError> {
     let mut stmt = conn.prepare_cached(
         "WITH RECURSIVE down (id, depth) AS (
@@ -151,7 +220,9 @@ fn tasks_of(
          )
          SELECT i.parent_id, i.id, i.number, i.title, c.state_type,
                 EXISTS (SELECT 1 FROM run r WHERE r.issue_id = i.id
-                        AND r.status IN ('starting', 'running') AND r.question_id IS NULL)
+                        AND r.status IN ('starting', 'running') AND r.question_id IS NULL),
+                EXISTS (SELECT 1 FROM cycle_card m JOIN cycle y ON y.id = m.cycle_id
+                        WHERE m.issue_id = i.id AND y.state = 'open')
          FROM down JOIN issue i ON i.id = down.id JOIN \"column\" c ON c.id = i.column_id
          WHERE down.depth > 0 ORDER BY i.number",
     )?;
@@ -165,6 +236,7 @@ fn tasks_of(
                 title: row.get(3)?,
                 state_type: row.get(4)?,
                 running: row.get(5)?,
+                in_cycle: row.get(6)?,
             },
         ))
     })?;
@@ -189,7 +261,7 @@ fn tasks_of(
             TaskState::Done
         } else if child.running {
             TaskState::Running
-        } else if waiting.contains(&(project.to_string(), child.number)) {
+        } else if waiting.contains_key(&(project.to_string(), child.number)) {
             TaskState::Waits
         } else if child.state_type == StateType::Started {
             TaskState::InProgress
@@ -208,6 +280,7 @@ fn tasks_of(
             state,
             waits_for,
             proposed: child.state_type == StateType::Proposal,
+            in_cycle: child.in_cycle,
         });
     }
     Ok(tasks)
@@ -293,15 +366,21 @@ fn cycle_of(conn: &Connection, top: i64) -> Result<Option<String>, StoreError> {
              )
              SELECT y.name FROM down JOIN cycle_card m ON m.issue_id = down.id
              JOIN cycle y ON y.id = m.cycle_id
-             WHERE y.state <> 'closed' ORDER BY down.depth, y.id LIMIT 1",
+             WHERE y.state = 'open' LIMIT 1",
             [top],
             |row| row.get(0),
         )
         .optional()?)
 }
 
-/// The ideas and the plans of every project, as `viewer` sees them.
-pub fn overview(conn: &Connection, now: i64, viewer: i64) -> Result<Overview, StoreError> {
+/// The ideas and the plans of every project or of one, as `viewer` sees them,
+/// newest first.
+pub fn overview(
+    conn: &Connection,
+    now: i64,
+    viewer: i64,
+    project: Option<&str>,
+) -> Result<Overview, StoreError> {
     let waiting = waiting(conn, now, viewer)?;
     // An idea under an idea belongs to the one above; a plan is a card with
     // subtasks and no card above it.
@@ -311,7 +390,7 @@ pub fn overview(conn: &Connection, now: i64, viewer: i64) -> Result<Overview, St
                    AND e.entity_id = i.id AND e.kind = 'issue.moved') AS moved
          FROM issue i JOIN project p ON p.id = i.project_id
          JOIN \"column\" c ON c.id = i.column_id
-         WHERE i.archived = 0 AND (
+         WHERE i.archived = 0 AND (?4 IS NULL OR p.key = ?4) AND (
              (c.state_type IN (?1, ?3) AND NOT EXISTS (
                  SELECT 1 FROM issue u JOIN \"column\" uc ON uc.id = u.column_id
                  WHERE u.id = i.parent_id AND uc.state_type IN (?1, ?3)))
@@ -322,7 +401,12 @@ pub fn overview(conn: &Connection, now: i64, viewer: i64) -> Result<Overview, St
     )?;
     let cards = stmt
         .query_map(
-            params![StateType::Idea, StateType::Canceled, StateType::Proposal],
+            params![
+                StateType::Idea,
+                StateType::Canceled,
+                StateType::Proposal,
+                project
+            ],
             |row| {
                 Ok((
                     row.get::<_, i64>(0)?,
@@ -337,6 +421,7 @@ pub fn overview(conn: &Connection, now: i64, viewer: i64) -> Result<Overview, St
                         created: row.get(8)?,
                         moved: row.get(9)?,
                         cycle: None,
+                        waits: None,
                         tasks: Vec::new(),
                         check: None,
                         cost: UsageTotals::default(),
@@ -346,27 +431,29 @@ pub fn overview(conn: &Connection, now: i64, viewer: i64) -> Result<Overview, St
         )?
         .collect::<Result<Vec<_>, _>>()?;
 
-    let mut overview = Overview::default();
+    let mut overview = Overview {
+        cycles: open_cycles(conn, project, &waiting)?,
+        ..Overview::default()
+    };
     let mut planners: HashMap<String, Option<i64>> = HashMap::new();
     for (id, mut card) in cards {
         let idea = card.state_type.is_held();
-        let full = if idea {
-            overview.ideas.len() >= CAP
-        } else {
-            overview.plans.len() >= CAP
-        };
-        let long_done = card.state_type == StateType::Completed
-            && now - card.moved.unwrap_or(card.created) > DONE_SHOWN_MS;
+        let finished = card.state_type == StateType::Completed;
         // A task added to an approved plan is part of that plan, not an idea.
         let added = card.state_type == StateType::Proposal
             && plan_approval::approved_above(conn, id)?.is_some();
-        if full || long_done || added {
+        if added || (finished && project.is_none()) {
             continue;
         }
         card.tasks = tasks_of(conn, &card.project, id, &waiting)?;
         card.check = check(conn, &card.project, card.number)?;
         card.cycle = cycle_of(conn, id)?;
         card.cost = cost(conn, id)?;
+        card.waits = waiting.get(&(card.project.clone(), card.number)).cloned();
+        if finished {
+            overview.finished.push(card);
+            continue;
+        }
         if !idea {
             overview.plans.push(card);
             continue;
@@ -385,6 +472,10 @@ pub fn overview(conn: &Connection, now: i64, viewer: i64) -> Result<Overview, St
             planner,
         });
     }
+    overview
+        .finished
+        .sort_by_key(|plan| std::cmp::Reverse(plan.moved.unwrap_or(plan.created)));
+    overview.waiting = waiting;
     Ok(overview)
 }
 

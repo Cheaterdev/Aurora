@@ -65,7 +65,7 @@ async fn overview(store: &Store) -> plans::Overview {
             let viewer = c.query_row("SELECT MIN(id) FROM user WHERE kind = 'human'", [], |r| {
                 r.get(0)
             })?;
-            plans::overview(c, 10, viewer)
+            plans::overview(c, 10, viewer, Some("TRK"))
         })
         .await
         .unwrap()
@@ -170,4 +170,82 @@ async fn an_approved_idea_is_listed_as_a_plan_with_its_tree() {
     assert_eq!(plan.check, Some(TaskState::NotStarted));
     assert_eq!(plan.cycle, None);
     assert_eq!(plan.cost.runs, 0);
+}
+
+#[tokio::test]
+async fn the_open_cycle_marks_its_ideas_and_a_finished_idea_stays_with_its_project() {
+    let (_dir, store) = world().await;
+    let top = add_idea(&store, "Checkout").await.unwrap();
+    subtask(&store, top, StateType::Backlog).await;
+    subtask(&store, top, StateType::Backlog).await;
+    let part = top + 1;
+    let cycle = store
+        .write(move |tx| {
+            let actor = test_actor(tx);
+            let new = crate::cycles::NewCycle {
+                name: "Cycle 1".into(),
+                ..Default::default()
+            };
+            let cycle = crate::cycles::create_cycle(tx, 4, &actor, "TRK", new)?;
+            tx.execute(
+                "INSERT INTO cycle_card (cycle_id, issue_id, added)
+                 SELECT ?1, id, 4 FROM issue WHERE number = ?2",
+                [cycle.id, part],
+            )?;
+            Ok(cycle.id)
+        })
+        .await
+        .unwrap();
+    // A planned cycle marks nothing.
+    let listed = overview(&store).await;
+    assert!(listed.cycles.is_empty());
+    assert_eq!(listed.ideas[0].card.cycle, None);
+
+    store
+        .write(move |tx| {
+            tx.execute("UPDATE cycle SET state = 'open' WHERE id = ?1", [cycle])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let listed = overview(&store).await;
+    let open = &listed.cycles[0];
+    assert_eq!((open.id, open.done, open.total), (cycle, 0, 1));
+    let card = &listed.ideas[0].card;
+    assert_eq!(card.cycle.as_deref(), Some("Cycle 1"));
+    let inside: Vec<bool> = card.tasks.iter().map(|t| t.in_cycle).collect();
+    assert_eq!(inside, [true, false]);
+
+    store
+        .write(move |tx| {
+            let actor = test_actor(tx);
+            let columns = projects::list_columns(tx, "TRK")?;
+            let of = |state| columns.iter().find(|c| c.state_type == state).map(|c| c.id);
+            // Approved, built, then checked as a whole.
+            for (number, state) in [
+                (top, StateType::Backlog),
+                (part, StateType::Completed),
+                (part + 1, StateType::Completed),
+                (top, StateType::Completed),
+            ] {
+                let target = MoveTarget {
+                    column_id: of(state).unwrap_or_default(),
+                    ..MoveTarget::default()
+                };
+                crate::issues::move_issue(tx, 5, &actor, "TRK", number, target)?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let listed = overview(&store).await;
+    assert!(listed.ideas.is_empty() && listed.plans.is_empty());
+    assert_eq!(listed.finished[0].number, top);
+    assert_eq!(listed.finished[0].tasks.len(), 2);
+    // Over all projects only what is open is listed.
+    let all = store
+        .read(|c| plans::overview(c, 10, 1, None))
+        .await
+        .unwrap();
+    assert!(all.finished.is_empty() && all.plans.is_empty());
 }

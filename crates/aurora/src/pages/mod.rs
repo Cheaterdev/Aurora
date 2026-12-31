@@ -34,6 +34,7 @@ mod diff_view;
 mod document_history;
 mod forms;
 mod graph;
+mod ideas_view;
 mod image_size;
 mod inbox;
 mod inbox_actions;
@@ -58,6 +59,7 @@ mod shell;
 mod stream;
 mod team_areas;
 mod team_picker;
+mod team_usage;
 mod teams;
 mod teams_view;
 mod theme;
@@ -215,6 +217,7 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
         ));
     let forms = Router::new()
         .route("/appearance", post(appearance::save))
+        .route("/board-choice", post(appearance::save_board))
         .route(
             "/settings/network/public-address",
             post(settings::save_network),
@@ -2212,10 +2215,7 @@ async fn dashboard_fragment(
     Extension(principal): Extension<Principal>,
 ) -> PageResult {
     let data = load_dashboard(&store, principal).await?;
-    Ok(no_store(ok(dashboard_view::dashboard_fragment(
-        &data.dashboard,
-        &data.plans,
-    ))))
+    Ok(no_store(ok(dashboard_view::dashboard_fragment(&data))))
 }
 
 /// The filters live in the address. An empty or unreadable value filters

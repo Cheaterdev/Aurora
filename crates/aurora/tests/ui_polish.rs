@@ -395,9 +395,8 @@ async fn every_list_page_with_no_data_says_what_is_missing_and_where_to_start() 
         ("/?list=1", "No projects yet"),
         ("/settings/teams", "No agent team yet"),
         ("/dashboards", "No dashboards yet."),
-        ("/dashboard", "No agent is running right now."),
-        ("/dashboard", "No run has ended yet."),
-        ("/dashboard", "Nothing is waiting for a slot."),
+        ("/dashboard", "There is no project yet."),
+        ("/dashboard", "no team busy"),
         ("/dashboard", "No run ended in the last 24 hours."),
         ("/settings/workers", "No workers yet"),
     ] {
@@ -901,14 +900,13 @@ async fn the_runs_entry_is_in_the_main_navigation_and_opens_the_list_of_runs() {
         .any(|t| t.attr("href") == Some("/runs") && t.attr("aria-current") == Some("page"));
     assert!(current, "marked on the list");
     let dashboard = server.page("/dashboard").await;
-    assert!(dashboard.body.contains(r#"id="dash-recent-h""#));
     let all_runs = tags(&dashboard.body)
         .into_iter()
         .filter(|t| {
             t.name == "a" && t.attr("href") == Some("/runs") && t.attr("class") == Some("btn")
         })
         .count();
-    assert_eq!(all_runs, 2, "in the head and over the runs that ended");
+    assert_eq!(all_runs, 1, "in the head");
     server.shutdown().await;
 }
 
@@ -935,7 +933,7 @@ async fn the_dashboard_starts_with_figures_that_never_show_unknown_cost_as_zero(
             })
             .count();
         assert_eq!(figures, 4, "{path}");
-        for label in ["Running now", "Waiting", "Ended today", "Cost today"] {
+        for label in ["Needs you", "Working now", "Ended today", "Cost today"] {
             assert!(page.body.contains(label), "{path}: {label}");
         }
         assert!(!page.body.contains("$0"), "{path}");

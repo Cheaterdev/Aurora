@@ -10,6 +10,8 @@ use aurora_store::cycles::{self, Cycle};
 use aurora_store::dashboard::{self, Dashboard};
 use aurora_store::documents::{self, DocumentDetail, DocumentSummary, Revision, RevisionSummary};
 use aurora_store::events::{self, Event};
+use aurora_store::inbox::Item;
+use aurora_store::inbox_triage;
 use aurora_store::initiatives::{self, Initiative};
 use aurora_store::issues::{self, Issue, IssueDetail, IssueFilter};
 use aurora_store::links::{self, Blocker};
@@ -58,6 +60,10 @@ pub struct BoardData {
     pub removals: std::collections::BTreeSet<i64>,
     /// The pinned coordinator notes, if any.
     pub notes: aurora_store::notes::NotesInfo,
+    /// The project's ideas and how far they are.
+    pub ideas: plans::Overview,
+    /// How the reader wants the ideas drawn.
+    pub choice: aurora_store::preferences::Board,
     /// The runs that are running now, newest first.
     pub running: Vec<Run>,
     /// The server's time, which the elapsed times of the running runs count from.
@@ -266,6 +272,9 @@ pub struct DashboardData {
     pub user: User,
     pub dashboard: Dashboard,
     pub plans: plans::Overview,
+    /// What waits for the reader in the inbox and is not put off, most
+    /// pressing first.
+    pub needs: Vec<Item>,
     /// Where a new idea can go.
     pub projects: Vec<Project>,
     /// Read before the rest, so a stream started after it misses nothing.
@@ -276,10 +285,16 @@ pub struct DashboardData {
 /// reaches the pages.
 pub fn load_dashboard(conn: &Connection, user_id: i64) -> Result<DashboardData, StoreError> {
     let last_event = events::latest_event_id(conn)?;
+    let needs = inbox_triage::triaged(conn, now_millis(), None, Some(user_id))?
+        .into_iter()
+        .filter(|item| item.deferred_until.is_none())
+        .map(|item| item.ranked.item)
+        .collect();
     Ok(DashboardData {
         user: auth::get_user(conn, user_id)?,
         dashboard: dashboard::dashboard(conn, now_millis(), None)?,
-        plans: plans::overview(conn, now_millis(), user_id)?,
+        plans: plans::overview(conn, now_millis(), user_id, None)?,
+        needs,
         projects: projects::list_projects(conn)?,
         last_event,
     })
@@ -290,6 +305,8 @@ pub struct RunListData {
     pub filter: run_list::Filter,
     pub page: i64,
     pub listing: run_list::Listing,
+    /// Why each queued run waits, by its id.
+    pub held: HashMap<i64, String>,
     pub now: i64,
     /// Read before the rest, so a stream started after it misses nothing.
     pub last_event: i64,
@@ -304,7 +321,13 @@ pub fn load_run_list(
 ) -> Result<RunListData, StoreError> {
     let last_event = events::latest_event_id(conn)?;
     let listing = run_list::list(conn, &filter, page, None)?;
+    let held = runs::queue_view(conn, None, None)?
+        .queued
+        .into_iter()
+        .map(|run| (run.run_id, super::runs_view::held_by(&run)))
+        .collect();
     Ok(RunListData {
+        held,
         user: auth::get_user(conn, user_id)?,
         filter,
         page,
@@ -578,6 +601,8 @@ pub fn load_board(conn: &Connection, user_id: i64, key: &str) -> Result<BoardDat
         triage: aurora_store::intake::board_statuses(conn, key)?,
         removals: aurora_store::removal::open_cards(conn, key)?,
         notes: aurora_store::notes::info(conn, key)?,
+        ideas: plans::overview(conn, now_millis(), user_id, Some(key))?,
+        choice: aurora_store::preferences::board(conn, user_id)?,
         running: runs::list_runs(
             conn,
             &RunFilter {

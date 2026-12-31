@@ -3,11 +3,12 @@
 //! ones as rows the script sorts into days.
 
 use aurora_store::run_list::{Filter, Row};
-use aurora_store::runs::{BudgetLimit, Progress, RunStatus};
+use aurora_store::runs::{self, BudgetLimit, Progress, QueueEntry, RunStatus};
 use maud::{Markup, html};
 
 use super::data::RunListData;
 use super::encode_component;
+use super::ideas_view::sentence;
 use super::listing;
 use super::shell;
 use super::time::when_tag;
@@ -233,7 +234,18 @@ fn run_href(run: &Row) -> String {
     format!("/p/{}/runs/{}", run.project, run.run_id)
 }
 
-fn now_card(now: i64, run: &Row) -> Markup {
+/// Why a queued run has not started.
+pub(super) fn held_by(run: &QueueEntry) -> String {
+    match run.waiting_on {
+        "context" => format!("Held back by its context ({})", runs::CONTEXT_BUSY),
+        "area" => format!("Held back by an overlap ({})", run.reason),
+        "blocked" | "cycle" | "coordinator" | "worker" => sentence(&run.reason),
+        "agent" => "Held back by the agent's own limit".to_string(),
+        _ => "Waits for a free slot; it starts by itself, oldest first".to_string(),
+    }
+}
+
+fn now_card(now: i64, run: &Row, held: Option<&String>) -> Markup {
     let queued = run.status == RunStatus::Queued;
     let menu_id = format!("run-{}-menu", run.run_id);
     let tokens_so_far = tokens(run);
@@ -290,7 +302,7 @@ fn now_card(now: i64, run: &Row) -> Markup {
                 @if queued {
                     div.tail.wait {
                         (shell::icon(listing::ICON_PAUSE))
-                        span { "Waits for a free slot; it starts by itself, oldest first" }
+                        span { (held.map_or("Waits to start", String::as_str)) }
                     }
                 } @else {
                     div.tail {
@@ -408,7 +420,7 @@ pub fn fragment(data: &RunListData) -> Markup {
                     h2.day-head #runs-now {
                         "Now " span.badge data-variant="secondary" { (active.len()) }
                     }
-                    div.now-grid { @for run in &active { (now_card(data.now, run)) } }
+                    div.now-grid { @for run in &active { (now_card(data.now, run, data.held.get(&run.run_id))) } }
                 }
             }
             @if !done.is_empty() {

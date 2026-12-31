@@ -8,7 +8,7 @@
 
 mod card_window;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use aurora_store::auth::{Role, User};
 use aurora_store::comments::{Comment, CommentAuthor, mention_ranges};
@@ -20,6 +20,7 @@ use aurora_store::intake::{LineChange, TriageStatus, line_changes};
 use aurora_store::issues::{Issue, Priority};
 use aurora_store::links::{Blocker, IssueLinks, LinkedIssue};
 use aurora_store::outcome::RunOutcome;
+use aurora_store::plans::Plan;
 use aurora_store::projects::{Column, IssueType, Label, Project, ProjectOverview, StateType};
 use aurora_store::questions::{CardQuestions, Pending};
 use aurora_store::runs::{INSPECTED_CLEAN, Run, RunStatus, UsageTotals, WorktreeState};
@@ -35,7 +36,9 @@ use super::data::{
     IssueData, RunPageData, RunsData, SEARCH_PAGE_SIZE, SearchData, SearchOutcome,
 };
 use super::forms::{self, FieldError, error_summary, field_error, label_text};
+use super::ideas_view::{self, Place, Shape};
 use super::listing;
+use super::plans_view;
 use super::shell;
 use super::team_picker::{self, Pick, Teams};
 use super::theme;
@@ -784,8 +787,12 @@ impl<'a> Lookup<'a> {
 
 // ---- board ----
 
-/// "6 issues · 1 in progress · claude is working", under the board's title.
-fn board_summary(data: &BoardData) -> String {
+/// Under the board's title: the ideas and their tasks, or
+/// "6 cards · 1 in progress · claude is working" without an open idea.
+fn board_summary(data: &BoardData, shape: &Shape<'_>) -> String {
+    if let Some(words) = shape.summary() {
+        return words;
+    }
     let started: Vec<i64> = data
         .columns
         .iter()
@@ -1314,7 +1321,17 @@ fn work_block(run: &Run, key: &str, now: i64) -> Markup {
     }
 }
 
-fn card(issue: &Issue, key: &str, data: &BoardData, lookup: &Lookup<'_>) -> Markup {
+/// `idea`: the idea the card belongs to, or itself when it is a finished one.
+/// `older`: not drawn until the rest of the column is asked for.
+fn card(
+    issue: &Issue,
+    key: &str,
+    data: &BoardData,
+    lookup: &Lookup<'_>,
+    idea: Option<&Plan>,
+    older: bool,
+) -> Markup {
+    let waits = data.ideas.waiting.get(&(key.to_string(), issue.number));
     let blockers = data
         .blockers
         .get(&issue.id)
@@ -1327,7 +1344,7 @@ fn card(issue: &Issue, key: &str, data: &BoardData, lookup: &Lookup<'_>) -> Mark
         .collect();
     html! {
         li.card.blocked[issue.blocked].running[!running.is_empty()] draggable="true"
-            data-number=(issue.number) data-column-id=(issue.column_id)
+            data-number=(issue.number) data-column-id=(issue.column_id) data-older[older]
             // What the board's filter matches on.
             data-text=(format!("{} {}", issue.identifier, issue.title).to_lowercase())
             data-labels=(issue.labels.iter().map(i64::to_string).collect::<Vec<_>>().join(" "))
@@ -1349,6 +1366,12 @@ fn card(issue: &Issue, key: &str, data: &BoardData, lookup: &Lookup<'_>) -> Mark
                     }
                 }
                 (waiting_chip(data.limit_stops.get(&issue.number)))
+                @if let Some(why) = waits.filter(|_| !data.limit_stops.contains_key(&issue.number)) {
+                    span.chip.chip-wait title=(why) { "Waits for you" }
+                }
+                @if idea.is_some_and(|idea| idea.state_type.is_held()) {
+                    span.chip.chip-type { "Proposed" }
+                }
                 (triage_chip(data.triage.get(&issue.number).copied()))
                 @if data.removals.contains(&issue.id) {
                     span.chip.chip-blocked { "Removal requested" }
@@ -1364,6 +1387,19 @@ fn card(issue: &Issue, key: &str, data: &BoardData, lookup: &Lookup<'_>) -> Mark
                 @if let Some(cycle) = issue.cycle_id {
                     span.chip.chip-type { "Cycle: " (lookup.cycle(cycle)) }
                 }
+            }
+            @match idea {
+                Some(own) if own.number == issue.number => {
+                    span.meta { "Idea \u{b7} " (ideas_view::finished_words(own)) }
+                }
+                Some(idea) => {
+                    a.card-idea href={ "/p/" (key) "/" (idea.number) } draggable="false"
+                        data-card=(idea.number) data-part="tree" title={ "Idea: " (idea.title) } {
+                        span.dot data-hue=(listing::hue(idea.number)) aria-hidden="true" {}
+                        span { (idea.title) }
+                    }
+                }
+                None => {}
             }
             @for run in &running {
                 (work_block(run, key, data.now))
@@ -1398,14 +1434,41 @@ pub fn board_fragment(data: &BoardData) -> Markup {
         &[],
         &data.cycles,
     );
+    let shape = Shape::of(data);
+    html! {
+        div #board data-project=(data.project.key) data-now=(data.now)
+            data-summary=(board_summary(data, &shape)) data-ideas[shape.any()] {
+            (shape.above())
+            @if shape.columns() {
+                div.board { (columns(data, &lookup, &shape)) }
+            }
+        }
+    }
+}
+
+/// The cards of a finished column that are not among the last to change.
+fn older_cards(state: StateType, cards: &[(&Issue, Place<'_>)]) -> HashSet<i64> {
+    if !matches!(state, StateType::Completed | StateType::Canceled) {
+        return HashSet::new();
+    }
+    let mut by_time: Vec<(i64, i64)> = cards.iter().map(|(i, _)| (i.updated, i.number)).collect();
+    by_time.sort_unstable_by(|a, b| b.cmp(a));
+    by_time
+        .into_iter()
+        .skip(ideas_view::RECENT)
+        .map(|(_, number)| number)
+        .collect()
+}
+
+fn columns(data: &BoardData, lookup: &Lookup<'_>, shape: &Shape<'_>) -> Markup {
     let key = data.project.key.as_str();
     html! {
-        div #board.board data-project=(key) data-now=(data.now) data-summary=(board_summary(data)) {
-            @for column in &data.columns {
-                @let cards: Vec<&Issue> =
-                    data.issues.iter().filter(|i| i.column_id == column.id).collect();
+        @for column in &data.columns {
+            @let cards = shape.cards(column.id);
+            @if !cards.is_empty() || shape.has_column(column.state_type) {
+                @let older = older_cards(column.state_type, &cards);
                 section.column.surface-canvas data-column-id=(column.id) data-state=(column.state_type.as_str())
-                    aria-labelledby={ "column-" (column.id) } {
+                    data-long[!older.is_empty()] aria-labelledby={ "column-" (column.id) } {
                     header.column-head {
                         (state_icon(column.state_type))
                         h2 id={ "column-" (column.id) } { (column.name) }
@@ -1421,9 +1484,17 @@ pub fn board_fragment(data: &BoardData) -> Markup {
                         }
                     }
                     ol.cards data-column-id=(column.id) {
-                        @for issue in &cards {
-                            (card(issue, key, data, &lookup))
+                        @for (issue, place) in &cards {
+                            @match place {
+                                Place::Idea(idea) => { (idea) }
+                                Place::Card(idea) => {
+                                    (card(issue, key, data, lookup, *idea, older.contains(&issue.number)))
+                                }
+                            }
                         }
+                    }
+                    @if !older.is_empty() {
+                        div.column-more { (ideas_view::older_button(older.len(), "older")) }
                     }
                     @if cards.is_empty() {
                         p.empty.column-empty { "No cards in " (column.name) "." }
@@ -1519,6 +1590,7 @@ pub(super) fn board_with_settings(data: &BoardData, window: Markup) -> Markup {
 
 fn board(data: &BoardData, settings: Option<Markup>) -> Markup {
     let key = &data.project.key;
+    let shape = Shape::of(data);
     let title = match settings {
         Some(_) => format!("Project settings: {}", data.project.name),
         None => data.project.name.clone(),
@@ -1539,9 +1611,10 @@ fn board(data: &BoardData, settings: Option<Markup>) -> Markup {
                             }
                             (data.project.name)
                         }
-                        p.meta #board-summary { (board_summary(data)) }
+                        p.meta #board-summary { (board_summary(data, &shape)) }
                     }
                     div.board-tools {
+                        (ideas_view::choices(key, data.choice, shape.any()))
                         label.board-status-picker hidden {
                             span { "Status" }
                             select.select #board-status aria-controls="board" {}
@@ -1549,7 +1622,7 @@ fn board(data: &BoardData, settings: Option<Markup>) -> Markup {
                         div.input-group {
                             span data-align="inline-start" { (shell::icon(ICON_SEARCH)) }
                             input #board-filter type="search" placeholder="Filter cards"
-                                aria-label="Filter cards by title or number" autocomplete="off";
+                                aria-label="Filter ideas and cards by title or number" autocomplete="off";
                         }
                         (filter_menu(data))
                         @if data.user.role == Role::Owner {
@@ -1560,6 +1633,7 @@ fn board(data: &BoardData, settings: Option<Markup>) -> Markup {
                             (shell::icon(ICON_GEAR))
                             span.sr-only { "Project settings" }
                         }
+                        (plans_view::new_idea_button())
                     }
                 }
                 (coordinator_notes_line(data))
@@ -1571,6 +1645,7 @@ fn board(data: &BoardData, settings: Option<Markup>) -> Markup {
                 }
                 (board_fragment(data))
                 (card_window::frame())
+                (plans_view::new_idea_dialog(std::slice::from_ref(&data.project)))
                 @if !data.types.is_empty() {
                     (new_issue_dialog(&NewIssue {
                         project: &data.project,
@@ -4233,8 +4308,8 @@ const ICON_MORE: &str = "M4.5 12a1 1 0 1 0 2 0a1 1 0 1 0-2 0z M11 12a1 1 0 1 0 2
 pub(super) const ICON_ARCHIVE: &str = "M3 4h18v4H3z M5 8v12h14V8 M10 12h4";
 const ICON_PLUS: &str = "M12 5v14 M5 12h14";
 const ICON_SEARCH: &str = "M11 4a7 7 0 1 0 0 14 7 7 0 1 0 0-14z M20 20l-3.5-3.5";
-const ICON_GRID: &str = "M4 4h7v7H4z M13 4h7v7h-7z M4 13h7v7H4z M13 13h7v7h-7z";
-const ICON_LIST: &str = "M9 6h11 M9 12h11 M9 18h11 M4.5 6h.01 M4.5 12h.01 M4.5 18h.01";
+pub(super) const ICON_GRID: &str = "M4 4h7v7H4z M13 4h7v7h-7z M4 13h7v7H4z M13 13h7v7h-7z";
+pub(super) const ICON_LIST: &str = "M9 6h11 M9 12h11 M9 18h11 M4.5 6h.01 M4.5 12h.01 M4.5 18h.01";
 const ICON_FOLDER: &str = "M3 6h6l2 2h10v11H3z";
 const ICON_FOLDERS: &str = "M4 7h5l2 2h9v10H4z M7 4h4l2 2h8v2";
 const ICON_BRANCH: &str = "M6 4a2 2 0 1 0 0 4 2 2 0 1 0 0-4z M6 16a2 2 0 1 0 0 4 2 2 0 1 0 0-4z M18 6a2 2 0 1 0 0 4 2 2 0 1 0 0-4z M6 8v8 M18 10c0 4-6 3-11 6.5";

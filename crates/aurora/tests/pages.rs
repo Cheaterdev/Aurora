@@ -451,11 +451,7 @@ async fn board_shows_columns_and_issues_in_order() {
     // The live-refresh fragment is the board alone.
     let resp = get(server.addr, "/p/WEB/board", Some(&cookie)).await;
     assert_eq!(resp.status, 200);
-    assert!(
-        resp.body.starts_with(r#"<div class="board" id="board""#),
-        "{}",
-        resp.body
-    );
+    assert!(resp.body.starts_with(r#"<div id="board""#), "{}", resp.body);
     assert!(!resp.body.contains("<html"));
 
     // Unknown project and issue: 404 pages.
@@ -1466,7 +1462,7 @@ async fn board_panel_and_two_column_card_page() {
     // The script behaviour a test here can see: it is only text to this setup.
     let js = get(server.addr, "/assets/app.js", None).await.body;
     for needle in [
-        "'#board .card-link'",
+        "'#board .card-link, #board a[data-card]'",
         "event.ctrlKey || event.metaKey",
         "showModal()",
         "'.window-box'",

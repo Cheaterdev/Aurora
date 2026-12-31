@@ -309,6 +309,42 @@ pub(super) struct SaveForm {
     request_id: Option<String>,
 }
 
+/// The buttons at the head of a board; each sends one of the two choices.
+#[derive(Deserialize)]
+pub(super) struct BoardForm {
+    project: String,
+    view: Option<String>,
+    tasks: Option<String>,
+    request_id: Option<String>,
+}
+
+pub(super) async fn save_board(
+    State(store): State<Store>,
+    Extension(principal): Extension<Principal>,
+    Form(form): Form<BoardForm>,
+) -> Result<Response, ApiError> {
+    let user_id = principal.user_id;
+    let back = format!("/p/{}", super::encode_component(&form.project));
+    let digest: [&[u8]; 4] = [
+        b"board-choice",
+        form.project.as_bytes(),
+        form.view.as_deref().unwrap_or_default().as_bytes(),
+        form.tasks.as_deref().unwrap_or_default().as_bytes(),
+    ];
+    let (view, tasks) = (form.view.clone(), form.tasks.as_deref().map(|on| on == "1"));
+    apply(
+        &store,
+        &principal,
+        form.request_id.as_deref(),
+        &digest,
+        move |tx| {
+            preferences::set_board(tx, now_millis(), user_id, view.as_deref(), tasks).map(|_| ())
+        },
+    )
+    .await?;
+    Ok(Redirect::to(&back).into_response())
+}
+
 pub(super) async fn save(
     State(store): State<Store>,
     Extension(principal): Extension<Principal>,

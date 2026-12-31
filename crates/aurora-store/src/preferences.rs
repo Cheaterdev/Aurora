@@ -195,6 +195,113 @@ pub fn set_appearance(
     Ok(new)
 }
 
+/// How the board draws a project's ideas.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum BoardView {
+    /// A list of ideas, each with its progress and its tasks.
+    #[default]
+    Detailed,
+    /// Each idea as a card in its column.
+    Compact,
+}
+
+impl BoardView {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BoardView::Detailed => "detailed",
+            BoardView::Compact => "compact",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<BoardView> {
+        [BoardView::Detailed, BoardView::Compact]
+            .into_iter()
+            .find(|view| view.as_str() == text)
+    }
+}
+
+/// What a user chose for the boards of all projects.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Board {
+    pub view: BoardView,
+    /// The tasks of the ideas are drawn as cards of their own too.
+    pub task_cards: bool,
+}
+
+pub fn board(conn: &Connection, user_id: i64) -> Result<Board, StoreError> {
+    let stored: Option<(String, bool)> = conn
+        .query_row(
+            "SELECT board_view, task_cards FROM user_preference WHERE user_id = ?1",
+            [user_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    Ok(
+        stored.map_or_else(Board::default, |(view, task_cards)| Board {
+            view: BoardView::parse(&view).unwrap_or_default(),
+            task_cards,
+        }),
+    )
+}
+
+/// As [`set_appearance`]: a `None` keeps what is stored, and choosing what is
+/// already in effect writes nothing.
+pub fn set_board(
+    tx: &Transaction<'_>,
+    now: i64,
+    user_id: i64,
+    view: Option<&str>,
+    task_cards: Option<bool>,
+) -> Result<Board, StoreError> {
+    let old = board(tx, user_id)?;
+    let mut new = old;
+    if let Some(view) = view {
+        new.view = BoardView::parse(view)
+            .ok_or_else(|| invalid("the board's view must be detailed or compact"))?;
+    }
+    if let Some(task_cards) = task_cards {
+        new.task_cards = task_cards;
+    }
+    let mut changed = Map::new();
+    if new.view != old.view {
+        changed.insert("board_view".into(), new.view.as_str().into());
+    }
+    if new.task_cards != old.task_cards {
+        changed.insert("task_cards".into(), new.task_cards.into());
+    }
+    if changed.is_empty() {
+        return Ok(new);
+    }
+    // The table's own default accent is not the one drawn for a user without a
+    // row, so a first row takes the look in effect.
+    let look = appearance(tx, user_id)?;
+    tx.execute(
+        "INSERT INTO user_preference (user_id, theme, accent, glass, board_view, task_cards)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT (user_id) DO UPDATE
+         SET board_view = excluded.board_view, task_cards = excluded.task_cards",
+        params![
+            user_id,
+            look.theme.as_str(),
+            look.accent.as_str(),
+            look.glass,
+            new.view.as_str(),
+            new.task_cards
+        ],
+    )?;
+    emit_as(
+        tx,
+        now,
+        Some(user_id),
+        None,
+        "user",
+        user_id,
+        "user.preference_changed",
+        &Value::Object(changed),
+    )?;
+    Ok(new)
+}
+
 /// [`set_appearance`] for the theme alone.
 pub fn set_theme(
     tx: &Transaction<'_>,

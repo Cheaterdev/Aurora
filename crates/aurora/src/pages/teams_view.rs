@@ -653,6 +653,7 @@ pub(super) fn page(data: &PageData) -> Markup {
                 (team_card("solo-teams", "One person",
                     "Every account has a team of one. They are made by themselves and can be renamed.",
                     &solo, quiet(listing::ICON_PEOPLE, html! { "No account has a team of its own." }, html! {})))
+                @if !agents.is_empty() { (super::team_usage::card(&data.usage)) }
             }
             @if let Some(report) = &data.housekeeping {
                 (housekeeping_card(report, data.housekeeping_notice.as_deref()))

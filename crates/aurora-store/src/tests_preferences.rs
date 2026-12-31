@@ -5,7 +5,8 @@ use rusqlite::Connection;
 
 use crate::migrations::MIGRATIONS;
 use crate::preferences::{
-    Accent, Appearance, AppearanceChange, Theme, appearance, set_appearance, set_theme, theme,
+    Accent, Appearance, AppearanceChange, Board, BoardView, Theme, appearance, board,
+    set_appearance, set_board, set_theme, theme,
 };
 use crate::{OpenOptions, Rejection, Store, StoreError, snapshot};
 
@@ -162,6 +163,50 @@ async fn every_theme_and_accent_is_stored_with_one_event_of_what_changed() {
         }
     );
     assert_eq!(changes(&store).await.len(), before + 1);
+    store.close().await;
+}
+
+#[tokio::test]
+async fn the_board_choices_survive_a_restart_and_leave_the_look_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.db");
+    let store = Store::open(&path).unwrap();
+    store
+        .write(|tx| {
+            tx.execute(
+                "INSERT INTO user (id, name, kind, role) VALUES (1, 'o', 'human', 'owner'),
+                     (2, 'm', 'human', 'member')",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let look = store.read(|c| appearance(c, 1)).await.unwrap();
+    for _ in 0..2 {
+        store
+            .write(|tx| set_board(tx, 1, 1, Some("compact"), Some(true)))
+            .await
+            .unwrap();
+    }
+    let got = changes(&store).await;
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].2, r#"{"board_view":"compact","task_cards":true}"#);
+    assert_eq!(store.read(|c| appearance(c, 1)).await.unwrap(), look);
+    let refused = store
+        .write(|tx| set_board(tx, 1, 1, Some("huge"), None))
+        .await;
+    assert!(matches!(
+        refused,
+        Err(StoreError::Rejected(Rejection::Invalid(_)))
+    ));
+    store.close().await;
+
+    let store = Store::open(&path).unwrap();
+    let kept = store.read(|c| board(c, 1)).await.unwrap();
+    assert_eq!((kept.view, kept.task_cards), (BoardView::Compact, true));
+    let other = store.read(|c| board(c, 2)).await.unwrap();
+    assert_eq!(other, Board::default(), "a choice is the user's own");
     store.close().await;
 }
 

@@ -7,6 +7,7 @@
 
 use aurora_store::agents::{self, Agent, NewAgent};
 use aurora_store::auth::{self as store_auth, Principal, User};
+use aurora_store::dashboard::{self, Dashboard};
 use aurora_store::runs;
 use aurora_store::rusqlite::{Connection, Transaction};
 use aurora_store::team_areas::{self, HistoryLine};
@@ -90,6 +91,8 @@ pub(super) struct PageData {
     pub request_id: String,
     /// The agent team whose window is open.
     pub agent: Option<AgentData>,
+    /// What each agent team used today and this week.
+    pub usage: Dashboard,
     /// Working copies and processes left behind; owner only.
     pub housekeeping: Option<crate::housekeeping::Report>,
     /// Why a working copy was not removed as asked.
@@ -210,6 +213,7 @@ fn load(conn: &Connection, reader: &Principal) -> Result<PageData, StoreError> {
         typed: None,
         request_id: fresh_request_id(),
         agent: None,
+        usage: dashboard::dashboard(conn, now_millis(), None)?,
         housekeeping: None,
         housekeeping_notice: None,
     })

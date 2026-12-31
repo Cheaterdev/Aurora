@@ -46,7 +46,7 @@ pub(super) async fn with<F: Future>(count: i64, page: F) -> F::Output {
 }
 
 /// The kind's name, its group heading, its icon and its tile colour.
-fn kind_parts(kind: Kind) -> (&'static str, &'static str, &'static str, usize) {
+pub(super) fn kind_parts(kind: Kind) -> (&'static str, &'static str, &'static str, usize) {
     match kind {
         Kind::Confirmation => ("Confirmation", "To confirm", listing::ICON_HAND, 2),
         Kind::NeedsPerson => (

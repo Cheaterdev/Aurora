@@ -1,19 +1,24 @@
-//! Markup of the live dashboard (`/dashboard`): four figures, what runs and
-//! waits, a chart of the runs that ended, the last ones, and each agent's day.
-//! Bars are SVG with sizes in attributes, so the page needs no inline style.
+//! Markup of the live dashboard (`/dashboard`): four figures over all
+//! projects, what each project needs from the reader, and a chart of the runs
+//! that ended. What happens inside a project is on its board. Bars are SVG with sizes in attributes, so the page needs no inline style.
 
-use aurora_store::dashboard::{Bucket, Dashboard, Outcome};
-use aurora_store::plans::Overview;
-use aurora_store::runs::{RunStatus, UsageTotals};
+use std::collections::HashSet;
+
+use aurora_store::dashboard::{Bucket, Dashboard};
+use aurora_store::inbox::{Item, Kind, SubjectKind};
+use aurora_store::plans::{OpenCycle, Plan, PlanChat};
+use aurora_store::projects::{Project, StateType};
 use maud::{Markup, html};
 
 use super::data::DashboardData;
+use super::ideas_view::{self, Act, ICON_ASK, sentence};
+use super::inbox::kind_parts;
 use super::listing;
 use super::plans_view;
-use super::runs_view::{ICON_CHECK, ICON_X, short_count};
+use super::runs_view::ICON_CHECK;
 use super::shell;
-use super::time::{utc_iso, utc_text, when_tag};
-use super::view::{Frame, cost_text, duration_text, elapsed, layout};
+use super::time::{utc_iso, when_tag};
+use super::view::{Frame, cost_text, layout, project_hue, state_icon};
 
 pub(super) const ICON_DOLLAR: &str = "M12 3v18 M16.5 7.5c0-1.7-2-3-4.5-3s-4.5 1.3-4.5 3 2 2.7 4.5 3 4.5 1.3 4.5 3-2 3-4.5 3-4.5-1.3-4.5-3";
 pub(super) const ICON_DASHBOARDS: &str = "M3 3h8v10H3z M13 3h8v6h-8z M13 11h8v10h-8z M3 15h8v6H3z";
@@ -29,7 +34,7 @@ pub fn dashboard_page(data: &DashboardData) -> Markup {
             section.page.projects-page.dash-page {
                 (listing::head("Dashboard", Some(html! {
                     span.dash-pulse aria-hidden="true" {}
-                    span #dash-summary { (summary_words(&data.plans)) }
+                    span #dash-summary { (summary_words(data)) }
                 }), html! {
                     a.btn data-variant="outline" href="/dashboards" {
                         (shell::icon(ICON_DASHBOARDS)) "Dashboards"
@@ -39,61 +44,310 @@ pub fn dashboard_page(data: &DashboardData) -> Markup {
                     }
                     (plans_view::new_idea_button())
                 }))
-                (dashboard_fragment(&data.dashboard, &data.plans))
+                (dashboard_fragment(data))
                 (plans_view::new_idea_dialog(&data.projects))
             }
         },
     )
 }
 
-fn summary_words(plans: &Overview) -> String {
-    let words = plans_view::summary(plans)
-        .unwrap_or_else(|| "what the agents are doing right now".to_string());
-    format!("Live \u{b7} {words}")
+fn summary_words(data: &DashboardData) -> String {
+    let projects = listing::count(data.projects.len(), "project", "projects");
+    format!("Live \u{b7} {projects}")
 }
 
 /// Everything that changes: the page script replaces this element when a run
-/// changes. The `elapsed` spans carry their start time for the script's clock.
-pub fn dashboard_fragment(d: &Dashboard, plans: &Overview) -> Markup {
+/// or a card changes.
+pub fn dashboard_fragment(data: &DashboardData) -> Markup {
+    let d = &data.dashboard;
+    let mut projects: Vec<OfProject<'_>> = data
+        .projects
+        .iter()
+        .map(|project| OfProject::of(data, project))
+        .collect();
+    projects.sort_by_key(|project| project.needs.is_empty());
     html! {
-        div #dashboard.dashboard data-now=(d.now) data-summary=(summary_words(plans)) {
-            (plans_view::blocks(plans))
-            (figures(d))
-            div.card.dash-now {
-                (working(d))
-                (waiting(d))
+        div #dashboard.dashboard data-now=(d.now) data-summary=(summary_words(data)) {
+            (figures(d, &projects))
+            section.ideas.surface-card aria-labelledby="needs-h" {
+                header {
+                    h2 #needs-h { "Projects" }
+                    span.badge data-variant="secondary" { (projects.len()) }
+                }
+                @if projects.is_empty() {
+                    div.need-project {
+                        (quiet(listing::ICON_FOLDERS, html! {
+                            "There is no project yet. " a href="/" { "Create one" } "."
+                        }))
+                    }
+                }
+                @for project in &projects { (project_line(project)) }
             }
             (throughput(d))
-            div.dash-row {
-                (recent(d))
-                (agents(d))
+        }
+    }
+}
+
+/// Needs shown of a project before the rest is left to a link.
+const NEEDS: usize = 3;
+
+/// One thing a project waits for the reader with.
+struct Need {
+    icon: &'static str,
+    words: String,
+    title: String,
+    label: String,
+    since: Option<i64>,
+    button: &'static str,
+    href: String,
+}
+
+struct OfProject<'a> {
+    project: &'a Project,
+    /// The plans come first; the inbox does not list them.
+    needs: Vec<Need>,
+    /// How many of them are plans.
+    plans: usize,
+    ideas: usize,
+    busy: usize,
+    cycle: Option<&'a OpenCycle>,
+}
+
+impl<'a> OfProject<'a> {
+    fn of(data: &'a DashboardData, project: &'a Project) -> Self {
+        let own = |card: &&Plan| card.project == project.key;
+        let ideas = data.plans.ideas.iter().map(|i| (&i.card, i.chat.as_ref()));
+        let open: Vec<(&Plan, Option<&PlanChat>)> = ideas
+            .chain(data.plans.plans.iter().map(|plan| (plan, None)))
+            .filter(|(card, _)| own(card))
+            .collect();
+        let mut needs: Vec<Need> = open
+            .iter()
+            .filter_map(|(card, chat)| plan_need(card, *chat))
+            .collect();
+        let plans = needs.len();
+        let items = data.needs.iter().filter(|item| item.project == project.key);
+        needs.extend(items.map(item_need));
+        let busy: HashSet<i64> = data
+            .dashboard
+            .active
+            .iter()
+            .filter(|run| run.project == project.key)
+            .map(|run| run.issue_number)
+            .collect();
+        OfProject {
+            project,
+            needs,
+            plans,
+            ideas: open.len(),
+            busy: busy.len(),
+            cycle: data.plans.cycles.iter().find(|c| c.project == project.key),
+        }
+    }
+}
+
+fn plan_need(card: &Plan, chat: Option<&PlanChat>) -> Option<Need> {
+    let (words, act) = ideas_view::plan_waits(card, chat)?;
+    let Act::Open {
+        words: button,
+        number,
+        part,
+        ..
+    } = act
+    else {
+        return None;
+    };
+    Some(Need {
+        icon: listing::ICON_DOC,
+        words,
+        title: card.title.clone(),
+        label: format!("{}-{}", card.project, card.number),
+        since: chat.and_then(|chat| chat.said),
+        button,
+        href: format!("/p/{}#card-{number}/{part}", card.project),
+    })
+}
+
+fn item_need(item: &Item) -> Need {
+    let asks = matches!(item.kind, Kind::CoordinatorQuestion | Kind::NeedsPerson);
+    let button = match item.kind {
+        Kind::CoordinatorQuestion | Kind::NeedsPerson => "Answer",
+        Kind::RunFailed | Kind::CheckFailed | Kind::ValidationFailed => "See what failed",
+        Kind::Confirmation
+        | Kind::CoordinatorProposal
+        | Kind::ReviewRequest
+        | Kind::OutsidePaths
+        | Kind::LinkConfirmation
+        | Kind::IdeaBreakdown => "Review",
+        Kind::WorkflowLimit | Kind::Held | Kind::IdeaQuestions => "Open",
+    };
+    Need {
+        icon: if asks {
+            ICON_ASK
+        } else {
+            kind_parts(item.kind).2
+        },
+        words: sentence(&item.reason),
+        title: item.title.clone(),
+        label: item.label.clone(),
+        since: Some(item.since),
+        button,
+        href: match item.subject {
+            SubjectKind::Card => format!("/p/{}#card-{}/task", item.project, item.number),
+            SubjectKind::Idea => item.link.clone(),
+        },
+    }
+}
+
+fn need_words(n: usize) -> String {
+    format!("{n} {} you", if n == 1 { "needs" } else { "need" })
+}
+
+fn project_line(of: &OfProject<'_>) -> Markup {
+    let key = &of.project.key;
+    let rest = of.needs.len().saturating_sub(NEEDS);
+    html! {
+        div.need-project data-project=(key) {
+            div.need-head {
+                span.project-tile data-hue=(project_hue(key)) aria-hidden="true" { (key) }
+                div {
+                    h3 { a href={ "/p/" (key) } { (of.project.name) } }
+                    p.meta {
+                        (listing::count(of.ideas, "open idea", "open ideas")) " \u{b7} "
+                        @if of.busy == 0 { "nothing at work" }
+                        @else { (listing::count(of.busy, "task", "tasks")) " at work" }
+                    }
+                }
+                div.idea-bar {
+                    @if let Some(cycle) = of.cycle {
+                        (ideas_view::meter(cycle.done, cycle.running, cycle.waits, cycle.total))
+                        p.meta {
+                            a href={ "/p/" (key) "/cycles/" (cycle.id) } { (cycle.name) }
+                            " \u{b7} " (cycle.done) " of "
+                            (listing::count(cycle.total, "card", "cards")) " done"
+                        }
+                    } @else {
+                        p.meta { "No cycle is open" }
+                    }
+                }
+                @if of.needs.is_empty() {
+                    span.meta.need-calm { (state_icon(StateType::Completed)) "Needs nothing" }
+                } @else {
+                    span.badge data-variant="secondary" { (need_words(of.needs.len())) }
+                }
+            }
+            @if !of.needs.is_empty() {
+                ul.need-list {
+                    @for need in of.needs.iter().take(NEEDS) {
+                        li {
+                            (shell::icon(need.icon))
+                            div {
+                                p { (need.words) }
+                                p.meta {
+                                    (need.title) " \u{b7} " (need.label)
+                                    @if let Some(at) = need.since { " \u{b7} " (when_tag(at)) }
+                                }
+                            }
+                            a.btn data-variant="outline" data-size="sm" href=(need.href) {
+                                (need.button) span.sr-only { ": " (need.title) }
+                            }
+                        }
+                    }
+                    @if rest > 0 {
+                        li {
+                            span {}
+                            @if of.plans > NEEDS {
+                                a.meta href={ "/p/" (key) } { (rest) " more on the board" }
+                            } @else {
+                                a.meta href={ "/inbox?project=" (key) } { (rest) " more in the inbox" }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
 }
 
-fn plural(n: i64, one: &str, many: &str) -> String {
-    format!("{n} {}", if n == 1 { one } else { many })
-}
-
-pub(super) fn agent_avatar(name: &str) -> Markup {
+fn figures(d: &Dashboard, projects: &[OfProject<'_>]) -> Markup {
+    let today = &d.cost_today.total;
+    let succeeded = d.throughput.daily.last().map_or(0, |b| b.succeeded);
+    let did_not = (today.runs - succeeded).max(0);
+    let teams: HashSet<i64> = d.active.iter().map(|run| run.agent_id).collect();
+    let needs: usize = projects.iter().map(|p| p.needs.len()).sum();
+    let asking = projects.iter().filter(|p| !p.needs.is_empty()).count();
+    let (week_runs, week_cost) = d.agents.iter().fold((0, 0), |(runs, cost), agent| {
+        (
+            runs + agent.week.runs_with_cost,
+            cost + agent.week.cost_micros,
+        )
+    });
     html! {
-        span.avatar.avatar-sm.avatar-agent title=(name) aria-hidden="true" {
-            (shell::icon(listing::ICON_BOT))
+        ul.dash-figures aria-label="Summary" {
+            li.card.dash-figure {
+                div.dash-figure-top { span { "Needs you" } (mark(2, ICON_ASK)) }
+                strong { (needs) }
+                p.dash-sub {
+                    @if needs == 0 { "nothing waits for you" }
+                    @else { "in " (asking) " of " (listing::count(projects.len(), "project", "projects")) }
+                }
+            }
+            li.card.dash-figure {
+                div.dash-figure-top { span { "Working now" } (mark(0, listing::ICON_PLAY)) }
+                strong { (d.active.len()) }
+                p.dash-sub {
+                    @if teams.is_empty() { "no team busy" }
+                    @else { (listing::count(teams.len(), "team busy", "teams busy")) }
+                    @if d.queued_total > 0 {
+                        " \u{b7} "
+                        a href="/runs?status=queued" {
+                            (plural(d.queued_total, "run waits", "runs wait")) " for a slot"
+                        }
+                    }
+                }
+            }
+            li.card.dash-figure {
+                div.dash-figure-top { span { "Ended today" } (mark(1, ICON_CHECK)) }
+                strong { (today.runs) }
+                @if today.runs == 0 {
+                    p.dash-sub { "No run has ended today." }
+                } @else {
+                    (meter(&[(succeeded, "dash-ok"), (did_not, "dash-other")], today.runs,
+                        &format!("{succeeded} succeeded, {did_not} did not")))
+                    p.dash-sub { (succeeded) " succeeded \u{b7} " (did_not) " did not" }
+                }
+            }
+            li.card.dash-figure {
+                div.dash-figure-top { span { "Cost today" } (mark(4, ICON_DOLLAR)) }
+                // Unknown is never shown as 0.
+                @if today.runs == 0 {
+                    strong { "\u{2013}" }
+                } @else if today.runs_with_cost == 0 {
+                    strong.not-reported { "not reported" }
+                } @else {
+                    strong { (cost_text(today.cost_micros)) }
+                }
+                p.dash-sub {
+                    @if today.runs_with_cost > 0 && today.runs_with_cost < today.runs {
+                        (today.runs_with_cost) " of " (plural(today.runs, "run", "runs"))
+                        " reported a cost \u{b7} "
+                    }
+                    @if week_runs > 0 { (cost_text(week_cost)) " in the last 7 days" }
+                    @else if today.runs > 0 { "no run reported a cost" }
+                    @else { "nothing to add up yet" }
+                }
+            }
         }
     }
+}
+
+pub(super) fn plural(n: i64, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
 }
 
 /// The coloured square of a figure or a quiet message, in a project-tile hue.
 pub(super) fn mark(hue: usize, icon: &str) -> Markup {
     html! { span.dash-mark data-hue=(hue) aria-hidden="true" { (shell::icon(icon)) } }
-}
-
-fn issue_title(project: &str, number: i64, issue: &str, title: &str) -> Markup {
-    html! {
-        a.dash-key href={ "/p/" (project) "/" (number) } { (issue) }
-        span.dash-title { (title) }
-    }
 }
 
 /// Parts laid end to end on a 100-unit track, `most` filling it.
@@ -119,81 +373,6 @@ pub(super) fn meter(parts: &[(i64, &str)], most: i64, label: &str) -> Markup {
     }
 }
 
-fn figures(d: &Dashboard) -> Markup {
-    let today = &d.cost_today.total;
-    let ended = d.throughput.daily.last();
-    let succeeded = ended.map_or(0, |b| b.succeeded);
-    let did_not = today.runs - succeeded;
-    let mut busy: Vec<(i64, &str)> = d
-        .active
-        .iter()
-        .map(|r| (r.agent_id, r.agent.as_str()))
-        .collect();
-    busy.sort_unstable();
-    busy.dedup();
-    let longest = d.queued.iter().map(|q| q.queued_at).min();
-    html! {
-        ul.dash-figures aria-label="Summary" {
-            li.card.dash-figure {
-                div.dash-figure-top { span { "Running now" } (mark(0, listing::ICON_PLAY)) }
-                strong { (d.active.len()) }
-                p.dash-sub {
-                    @if busy.is_empty() {
-                        "no team busy"
-                    } @else {
-                        span.dash-faces {
-                            @for (_, name) in busy.iter().take(4) { (agent_avatar(name)) }
-                        }
-                        (plural(i64::try_from(busy.len()).unwrap_or(0), "team busy", "teams busy"))
-                    }
-                }
-            }
-            li.card.dash-figure {
-                div.dash-figure-top { span { "Waiting" } (mark(2, listing::ICON_INBOX)) }
-                strong { (d.queued_total) }
-                p.dash-sub {
-                    @if let Some(since) = longest {
-                        "longest " (elapsed(d.now, since))
-                    } @else {
-                        "nothing queued"
-                    }
-                }
-            }
-            li.card.dash-figure {
-                div.dash-figure-top { span { "Ended today" } (mark(1, ICON_CHECK)) }
-                strong { (today.runs) }
-                @if today.runs == 0 {
-                    p.dash-sub { "No run has ended today." }
-                } @else {
-                    (meter(&[(succeeded, "dash-ok"), (did_not.max(0), "dash-other")], today.runs,
-                        &format!("{succeeded} succeeded, {} did not", did_not.max(0))))
-                    p.dash-sub { (succeeded) " succeeded \u{b7} " (did_not.max(0)) " did not" }
-                }
-            }
-            li.card.dash-figure {
-                div.dash-figure-top { span { "Cost today" } (mark(4, ICON_DOLLAR)) }
-                // Unknown is never shown as 0.
-                @if today.runs == 0 {
-                    strong { "\u{2013}" }
-                } @else if today.runs_with_cost == 0 {
-                    strong.not-reported { "not reported" }
-                } @else {
-                    strong { (cost_text(today.cost_micros)) }
-                }
-                p.dash-sub {
-                    @if today.runs > 0 && today.runs_with_cost < today.runs {
-                        (today.runs_with_cost) " of " (plural(today.runs, "run", "runs")) " reported a cost"
-                    } @else if today.runs > 0 {
-                        "from " (plural(today.runs, "run", "runs"))
-                    } @else {
-                        "nothing to add up yet"
-                    }
-                }
-            }
-        }
-    }
-}
-
 /// A calm box for a part with nothing in it.
 pub(super) fn quiet(icon: &str, words: Markup) -> Markup {
     html! {
@@ -212,90 +391,6 @@ pub(super) fn card_head(id: &str, title: &str, count: Option<i64>, tools: Markup
                 @if let Some(n) = count { " " span.badge data-variant="secondary" { (n) } }
             }
             (tools)
-        }
-    }
-}
-
-fn working(d: &Dashboard) -> Markup {
-    let count = i64::try_from(d.active.len()).unwrap_or(0);
-    html! {
-        section.dash-pane aria-labelledby="dash-active-h" {
-            (card_head("dash-active-h", "Working now", (count > 0).then_some(count), html! {}))
-            section {
-                @if d.active.is_empty() {
-                    (quiet(listing::ICON_BOT, html! {
-                        strong { "No agent is running right now." }
-                        " Start a run from a card or an "
-                        a href="/settings/teams" { "agent team" } "."
-                    }))
-                } @else {
-                    ul.dash-runs {
-                        @for run in &d.active {
-                            li.dash-run {
-                                span.dash-spin.work-spin aria-hidden="true" {}
-                                div.dash-what {
-                                    p.dash-line { (issue_title(&run.project, run.issue_number, &run.issue, &run.title)) }
-                                    p.dash-by {
-                                        (agent_avatar(&run.agent))
-                                        a href={ "/agents/" (run.agent_id) } { (run.agent) }
-                                        a href={ "/p/" (run.project) "/runs/" (run.run_id) } { "Run " (run.run_id) }
-                                        @if run.status == RunStatus::Starting {
-                                            span.badge data-variant="outline" { "starting" }
-                                        }
-                                    }
-                                }
-                                span.dash-clock title="Running for" { (elapsed(d.now, run.since)) }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-fn held_by(waiting_on: &str, reason: &str) -> String {
-    match waiting_on {
-        "context" => format!(
-            "held back by its context ({})",
-            aurora_store::runs::CONTEXT_BUSY
-        ),
-        "area" => format!("held back by an overlap ({reason})"),
-        "blocked" | "cycle" | "coordinator" => reason.to_string(),
-        "agent" => "held back by the agent's own limit".to_string(),
-        _ => "held back by the overall limit".to_string(),
-    }
-}
-
-fn waiting(d: &Dashboard) -> Markup {
-    html! {
-        section.dash-pane aria-labelledby="dash-queue-h" {
-            (card_head("dash-queue-h", "Waiting for a slot", (d.queued_total > 0).then_some(d.queued_total), html! {}))
-            section {
-                @if d.queued.is_empty() {
-                    (quiet(listing::ICON_INBOX, html! { "Nothing is waiting for a slot." }))
-                } @else {
-                    ol.dash-queue {
-                        @for run in &d.queued {
-                            li {
-                                span.dash-pos { (run.position) }
-                                div.dash-what {
-                                    p.dash-line { (issue_title(&run.project, run.issue_number, &run.issue, &run.title)) }
-                                    p.dash-by {
-                                        (agent_avatar(&run.agent))
-                                        a href={ "/agents/" (run.agent_id) } { (run.agent) }
-                                        span { (held_by(run.waiting_on, &run.reason)) }
-                                    }
-                                }
-                                span.dash-clock title="Waiting for" { (elapsed(d.now, run.queued_at)) }
-                            }
-                        }
-                    }
-                    @if d.queued_total > i64::try_from(d.queued.len()).unwrap_or(i64::MAX) {
-                        p.dash-sub { "Showing the oldest " (d.queued.len()) " of " (d.queued_total) "." }
-                    }
-                }
-            }
         }
     }
 }
@@ -409,162 +504,6 @@ fn throughput(d: &Dashboard) -> Markup {
                                 span { i.dash-dot.dash-ok {} "succeeded" }
                                 span { i.dash-dot.dash-other {} "failed, interrupted or canceled" }
                                 span.dash-total { (plural(total, "run", "runs")) " " (said) }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// The mark of how a run ended.
-fn ending(outcome: Outcome) -> (&'static str, &'static str) {
-    match outcome {
-        Outcome::Finished => ("ok", ICON_CHECK),
-        Outcome::Failed => ("failed", ICON_X),
-        Outcome::Interrupted => ("stopped", listing::ICON_PAUSE),
-        Outcome::LimitHit | Outcome::StoppedByBudget => ("stopped", listing::ICON_HAND),
-        Outcome::Canceled => ("canceled", listing::ICON_BAN),
-    }
-}
-
-fn recent(d: &Dashboard) -> Markup {
-    html! {
-        section.card.dash-card aria-labelledby="dash-recent-h" {
-            (card_head("dash-recent-h", "Recently ended", None, html! {
-                a.btn data-variant="ghost" data-size="sm" href="/runs" { "All runs" }
-            }))
-            section {
-                @if d.recent.is_empty() {
-                    (quiet(ICON_CHECK, html! {
-                        "No run has ended yet. Runs appear here when they finish or fail."
-                    }))
-                } @else {
-                    ul.dash-ended {
-                        @for run in &d.recent {
-                            @let (kind, icon) = ending(run.outcome);
-                            li {
-                                span.dash-end data-end=(kind) title=(run.outcome.label()) {
-                                    (shell::icon(icon))
-                                    span.sr-only { (run.outcome.label()) }
-                                }
-                                p.dash-line { (issue_title(&run.project, run.issue_number, &run.issue, &run.title)) }
-                                span.dash-facts {
-                                    span.dash-took {
-                                        @if let Some(ms) = run.duration_ms { (duration_text(ms)) } @else { "never started" }
-                                    }
-                                    @if let Some(cost) = run.cost_micros {
-                                        span.dash-cost { (cost_text(cost)) }
-                                    } @else {
-                                        span.dash-cost.not-reported title="cost not reported" {
-                                            "\u{2013}" span.sr-only { "cost not reported" }
-                                        }
-                                    }
-                                    (agent_avatar(&run.agent))
-                                }
-                                a.dash-when href={ "/p/" (run.project) "/runs/" (run.run_id) }
-                                    title={ "Run " (run.run_id) } {
-                                    (when_tag(run.finished))
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// Working time, runs and tokens of a week, in a line. Tokens the agents did
-/// not report are "not reported", never 0.
-fn week_words(totals: &UsageTotals) -> Markup {
-    html! {
-        @if totals.runs == 0 {
-            "no runs"
-        } @else {
-            (duration_text(totals.duration_ms)) " working, " (plural(totals.runs, "run", "runs"))
-            @if totals.runs_with_tokens == 0 {
-                ", tokens not reported"
-            } @else {
-                ", " (short_count(totals.input_tokens)) " in / " (short_count(totals.output_tokens)) " out tokens"
-            }
-        }
-    }
-}
-
-fn agents(d: &Dashboard) -> Markup {
-    let most_time = d
-        .agents
-        .iter()
-        .map(|a| a.today.duration_ms)
-        .max()
-        .unwrap_or(0);
-    let most_tokens = d
-        .agents
-        .iter()
-        .map(|a| a.today.input_tokens + a.today.output_tokens)
-        .max()
-        .unwrap_or(0);
-    html! {
-        section.card.dash-card aria-labelledby="dash-agents-h" {
-            (card_head("dash-agents-h", "Teams today", None, html! {}))
-            section {
-                @if d.agents.is_empty() {
-                    (quiet(listing::ICON_BOT, html! { "No agent has finished a run in the last 7 days." }))
-                } @else {
-                    ul.dash-agents {
-                        @for agent in &d.agents {
-                            @let today = &agent.today;
-                            @let working = d.active.iter().any(|r| r.agent_id == agent.agent_id);
-                            li {
-                                header {
-                                    span.avatar.avatar-agent aria-hidden="true" { (shell::icon(listing::ICON_BOT)) }
-                                    a href={ "/agents/" (agent.agent_id) } { (agent.agent) }
-                                    @if working { span.badge data-variant="primary" { "working" } }
-                                    @if agent.week.limit_hits > 0 {
-                                        span.badge data-variant="destructive" {
-                                            "usage limit hit " (agent.week.limit_hits) "\u{d7} this week"
-                                        }
-                                    }
-                                }
-                                @if today.runs == 0 {
-                                    p.dash-sub { "No runs today." }
-                                } @else {
-                                    div.dash-gauge {
-                                        span { (duration_text(today.duration_ms)) " working" }
-                                        (meter(&[(today.duration_ms, "dash-time")], most_time, "Working time today"))
-                                        span {
-                                            (plural(today.runs, "run", "runs")) " \u{b7} "
-                                            @if today.runs_with_cost == 0 {
-                                                "cost not reported"
-                                            } @else {
-                                                (cost_text(today.cost_micros))
-                                            }
-                                        }
-                                    }
-                                    div.dash-gauge {
-                                        span { "Tokens in / out" }
-                                        @if today.runs_with_tokens == 0 {
-                                            (meter(&[], 1, "Tokens not reported"))
-                                            span { "not reported" }
-                                        } @else {
-                                            (meter(&[(today.input_tokens, "dash-in"), (today.output_tokens, "dash-out")],
-                                                most_tokens, "Tokens in and out today"))
-                                            span { (short_count(today.input_tokens)) " / " (short_count(today.output_tokens)) }
-                                        }
-                                    }
-                                }
-                                p.dash-sub {
-                                    "Last 7 days: " (week_words(&agent.week))
-                                    @if let Some(at) = agent.last_limit_hit {
-                                        ". Usage limit last hit " (when_tag(at))
-                                        @if let Some(reset) = agent.expected_reset {
-                                            ", expected to reset "
-                                            time datetime=(utc_iso(reset)) { (utc_text(reset)) }
-                                        }
-                                    }
-                                }
                             }
                         }
                     }

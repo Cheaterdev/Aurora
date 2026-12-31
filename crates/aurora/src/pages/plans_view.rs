@@ -1,8 +1,8 @@
-//! Ideas and plans (see `aurora_store::plans`): their two blocks on the
-//! dashboard, the dialog for a new idea, and a card's tree in its window.
+//! Plans (see `aurora_store::plans`): the dialog for a new idea, and a card's
+//! tree in its window.
 
 use aurora_store::auth::Principal;
-use aurora_store::plans::{Idea, Overview, Plan, Task, TaskState};
+use aurora_store::plans::{Task, TaskState};
 use aurora_store::projects::{Project, StateType};
 use aurora_store::rusqlite::Connection;
 use aurora_store::start_blockers::{self, Blockers};
@@ -12,25 +12,18 @@ use maud::{Markup, html};
 use crate::ai_tools::{self, Choice};
 
 use super::chats_view::{self, CardChats};
-use super::dashboard_view::{card_head, mark, meter, quiet};
+use super::dashboard_view::{meter, quiet};
 use super::data::IssueData;
 use super::project_settings_view::head_text;
-use super::time::when_tag;
-use super::view::{cost_text, project_hue};
 use super::{listing, shell};
 
 const NEW_IDEA: &str = "new-idea";
-
-/// Where a card's window opens, on its project's board.
-fn window_of(project: &str, number: i64, section: &str) -> String {
-    format!("/p/{project}#card-{number}/{section}")
-}
 
 fn tasks_word(n: usize) -> String {
     listing::count(n, "task", "tasks")
 }
 
-fn waits_word(n: usize) -> String {
+pub(super) fn waits_word(n: usize) -> String {
     format!("{n} {} for you", if n == 1 { "waits" } else { "wait" })
 }
 
@@ -87,191 +80,10 @@ fn first_waiting(tasks: &[Task]) -> Option<i64> {
         .map(|task| task.number)
 }
 
-/// The line under the dashboard's title; `None` while nothing is planned.
-pub(super) fn summary(overview: &Overview) -> Option<String> {
-    if overview.ideas.is_empty() && overview.plans.is_empty() {
-        return None;
-    }
-    let waiting = overview
-        .plans
-        .iter()
-        .filter(|plan| first_waiting(&plan.tasks).is_some())
-        .count();
-    let mut words = format!(
-        "{} \u{b7} {}",
-        listing::count(overview.ideas.len(), "idea", "ideas"),
-        listing::count(overview.plans.len(), "plan", "plans"),
-    );
-    if waiting > 0 {
-        words.push_str(&format!(", {}", waits_word(waiting)));
-    }
-    Some(words)
-}
-
 pub(super) fn new_idea_button() -> Markup {
     html! {
         button.btn data-variant="primary" type="button" data-action="open-dialog" data-dialog=(NEW_IDEA) {
             (shell::icon(listing::ICON_PLUS)) "New idea"
-        }
-    }
-}
-
-/// The two blocks at the top of the dashboard.
-pub(super) fn blocks(overview: &Overview) -> Markup {
-    if overview.ideas.is_empty() && overview.plans.is_empty() {
-        return html! {
-            div.empty.plans-empty {
-                header {
-                    (mark(2, listing::ICON_IDEA))
-                    h2 { "Nothing planned yet" }
-                    p { "Describe what you want built. You plan it in a chat, then approve the plan." }
-                }
-                section { (new_idea_button()) }
-            }
-        };
-    }
-    let ideas = i64::try_from(overview.ideas.len()).unwrap_or(0);
-    let plans = i64::try_from(overview.plans.len()).unwrap_or(0);
-    html! {
-        section.card.dash-card aria-labelledby="ideas-h" {
-            (card_head("ideas-h", "Ideas", (ideas > 0).then_some(ideas), html! {}))
-            section {
-                @if overview.ideas.is_empty() {
-                    (quiet(listing::ICON_IDEA, html! { "No idea is being planned." }))
-                } @else {
-                    ul.plan-grid {
-                        @for idea in &overview.ideas { (idea_card(idea)) }
-                    }
-                }
-            }
-        }
-        section.card.dash-card aria-labelledby="plans-h" {
-            (card_head("plans-h", "Plans and builds", (plans > 0).then_some(plans), html! {}))
-            section {
-                @if overview.plans.is_empty() {
-                    (quiet(listing::ICON_TREE, html! { "No plan is approved or being built." }))
-                } @else {
-                    ul.plan-grid {
-                        @for plan in &overview.plans { (plan_card(plan)) }
-                    }
-                }
-            }
-        }
-    }
-}
-
-fn idea_card(idea: &Idea) -> Markup {
-    let card = &idea.card;
-    let chat = idea.chat.as_ref();
-    let section = chat.map_or_else(|| "task".to_string(), |chat| format!("chat-{}", chat.id));
-    let section = if card.tasks.is_empty() {
-        section
-    } else {
-        "tree".to_string()
-    };
-    let href = window_of(&card.project, card.number, &section);
-    html! {
-        li.plan-card data-kind="idea" {
-            div.plan-head {
-                (mark(2, listing::ICON_IDEA))
-                div {
-                    h3 { a href=(href) { (card.title) } }
-                    p.meta {
-                        @if card.state_type == StateType::Proposal { "Proposal" } @else { "Idea" }
-                        " \u{b7} " (card.project) "-" (card.number) " \u{b7} " (card.project_name)
-                    }
-                }
-            }
-            p {
-                @if !card.tasks.is_empty() {
-                    (tasks_word(card.tasks.len())) " proposed. The plan waits for your approval."
-                } @else if chat.is_some_and(|chat| chat.answering) {
-                    "The planner is answering."
-                } @else if chat.is_some_and(|chat| chat.from_team) {
-                    "The planner waits for your answer."
-                } @else if chat.is_some_and(|chat| chat.said.is_some()) {
-                    "The planner has not answered."
-                } @else {
-                    "Not planned yet."
-                }
-            }
-            div.plan-foot {
-                span.meta {
-                    @if let Some(said) = chat.and_then(|chat| chat.said) {
-                        "Last message " (when_tag(said))
-                    } @else {
-                        "Added " (when_tag(card.created))
-                    }
-                }
-                @if !card.tasks.is_empty() {
-                    a.btn data-variant="primary" data-size="sm" href=(href) { "Review the plan" }
-                } @else if chat.is_some() {
-                    a.btn data-variant="primary" data-size="sm" href=(href) { "Continue planning" }
-                } @else if let Some(planner) = idea.planner {
-                    button.btn data-variant="outline" data-size="sm" type="button"
-                        data-action="start-planning" data-project=(card.project)
-                        data-number=(card.number) data-agent=(planner) { "Start planning" }
-                } @else {
-                    a.btn data-variant="outline" data-size="sm" href=(href) { "Open" }
-                }
-            }
-        }
-    }
-}
-
-fn plan_card(plan: &Plan) -> Markup {
-    let [done, _, _, open] = counts(&plan.tasks);
-    let all_done = done == plan.tasks.len();
-    let finished = plan.state_type == StateType::Completed;
-    let added = plan.tasks.iter().any(|task| task.proposed);
-    let not_started = open == plan.tasks.len();
-    let approved = matches!(plan.state_type, StateType::Backlog | StateType::Unstarted);
-    let tree = window_of(&plan.project, plan.number, "tree");
-    html! {
-        li.plan-card {
-            div.plan-head {
-                span.project-tile data-hue=(project_hue(&plan.project)) aria-hidden="true" {
-                    (plan.project)
-                }
-                div {
-                    h3 { a href=(tree) { (plan.title) } }
-                    p.meta {
-                        (plan.project) "-" (plan.number) " \u{b7} "
-                        @if finished {
-                            "done " (when_tag(plan.moved.unwrap_or(plan.created)))
-                            @if plan.check == Some(TaskState::Done) { " \u{b7} checked as a whole" }
-                        } @else {
-                            (plan.cycle.as_deref().unwrap_or(&plan.column))
-                            @if all_done { " \u{b7} all tasks done" }
-                            @else if !not_started { " \u{b7} building" }
-                            @else if approved { " \u{b7} approved" }
-                        }
-                    }
-                }
-            }
-            (progress_meter(&plan.tasks))
-            p.meta { (progress_words(&plan.tasks)) }
-            div.plan-foot {
-                span.meta {
-                    @if plan.cost.runs == 0 {
-                        "Added " (when_tag(plan.created))
-                    } @else if plan.cost.runs_with_cost == 0 {
-                        "Cost not reported"
-                    } @else {
-                        (cost_text(plan.cost.cost_micros))
-                        @if !finished { " so far" }
-                        @if plan.cost.runs_with_cost < plan.cost.runs { ", not all runs reported" }
-                    }
-                }
-                @if let Some(waiting) = first_waiting(&plan.tasks) {
-                    a.btn data-variant="primary" data-size="sm"
-                        href=(window_of(&plan.project, waiting, "task")) { "Answer" }
-                } @else if added {
-                    a.btn data-variant="primary" data-size="sm" href=(tree) { "Review the new tasks" }
-                } @else {
-                    a.btn data-variant="outline" data-size="sm" href=(tree) { "Open" }
-                }
-            }
         }
     }
 }
@@ -295,11 +107,15 @@ pub(super) fn new_idea_dialog(projects: &[Project]) -> Markup {
                 } @else {
                     form data-form="new-idea" {
                         section {
-                            div.field {
-                                label.label for="new-idea-project" { "Project" }
-                                select.select #new-idea-project name="project" {
-                                    @for project in projects {
-                                        option value=(project.key) { (project.name) }
+                            @if let [only] = projects {
+                                input type="hidden" name="project" value=(only.key);
+                            } @else {
+                                div.field {
+                                    label.label for="new-idea-project" { "Project" }
+                                    select.select #new-idea-project name="project" {
+                                        @for project in projects {
+                                            option value=(project.key) { (project.name) }
+                                        }
                                     }
                                 }
                             }
@@ -719,6 +535,7 @@ mod tests {
             state,
             waits_for: Vec::new(),
             proposed: false,
+            in_cycle: false,
         }
     }
 

@@ -295,7 +295,7 @@
     }, LEAVE_MS);
     body.appendChild($('#toasts'));
     // By number: a live update may have replaced the card that was clicked.
-    var link = $('#board .card[data-number="' + number + '"] .card-link');
+    var link = $('#board .card[data-number="' + number + '"] .card-link') || $('#board a[data-card="' + number + '"]');
     if (link) { link.focus(); }
     refreshBoard(false);
   }
@@ -424,10 +424,10 @@
     document.addEventListener('click', function (event) {
       if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey ||
           event.shiftKey || event.altKey) { return; }
-      var link = event.target.closest && event.target.closest('#board .card-link');
+      var link = event.target.closest && event.target.closest('#board .card-link, #board a[data-card]');
       if (!link) { return; }
       event.preventDefault();
-      openPanel(link.closest('.card').dataset.number, link.getAttribute('href'));
+      openPanel(link.dataset.card || link.closest('.card').dataset.number, link.getAttribute('href'), link.dataset.part);
     });
     panel.addEventListener('click', function (event) {
       if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey ||
@@ -532,12 +532,19 @@
     });
   }
 
-  function layoutBoard(board) {
+  function layoutBoard(root) {
     var picker = $('#board-status');
-    if (!board || !picker) { return; }
+    if (!root || !picker) { return; }
+    var page = root.closest('.board-page');
+    var board = $('.board', root);
+    // The list of ideas alone, without columns.
+    if (!board) {
+      picker.parentElement.hidden = true;
+      page.style.removeProperty('--board-content-width');
+      return;
+    }
     var columns = $$('.column', board);
     syncBoardOptions(columns, picker);
-    var page = board.closest('.board-page');
     var host = page.parentElement;
     var hostStyle = getComputedStyle(host);
     var available = host.clientWidth - parseFloat(hostStyle.paddingLeft) - parseFloat(hostStyle.paddingRight);
@@ -549,6 +556,8 @@
     var compact = columns.length > 1 && fits <= 1;
     var shown = compact ? 1 : Math.max(1, columns.length);
     var boardWidth = padding + shown * columnWidth + (shown - 1) * gap;
+    // Never narrower than the list alone is.
+    if ($('.ideas', root)) { boardWidth = Math.max(boardWidth, 1100); }
     page.style.setProperty('--board-content-width', Math.min(available, boardWidth) + 'px');
     if (compact && !board.classList.contains('board-single-status')) {
       var focused = document.activeElement.closest('#board .column');
@@ -586,23 +595,30 @@
       var fresh = parseFragment(html);
       if (!fresh) { return; }
       var active = document.activeElement;
-      var focused = active && current.contains(active) && active.classList.contains('card-link')
-        ? active.closest('.card').dataset.number : null;
+      var held = active && current.contains(active) ? active : null;
+      var focused = held && held.classList.contains('card-link') ? held.closest('.card').dataset.number : null;
+      var again = held && held.dataset.card ? 'a[data-card="' + held.dataset.card + '"][data-part="' + held.dataset.part + '"]' :
+        held && held.hasAttribute('aria-controls') ? '[aria-controls="' + held.getAttribute('aria-controls') + '"]' : null;
       var tops = {};
       $$('.cards', current).forEach(function (list) { tops[list.dataset.columnId] = list.scrollTop; });
       var places = cardPlaces();
-      var left = current.scrollLeft;
+      var left = $('.board', current) ? $('.board', current).scrollLeft : 0;
       current.replaceWith(fresh);
       layoutBoard(fresh);
-      fresh.scrollLeft = left;
+      if ($('.board', fresh)) { $('.board', fresh).scrollLeft = left; }
+      var choice = $('.board-choice');
+      if (choice) { choice.hidden = !fresh.hasAttribute('data-ideas'); }
       var summary = $('#board-summary');
       if (summary) { summary.textContent = fresh.dataset.summary; }
       $$('.cards', fresh).forEach(function (list) { list.scrollTop = tops[list.dataset.columnId] || 0; });
       var link = focused && $('.card[data-number="' + focused + '"] .card-link', fresh);
       if (link && !link.closest('.column').hidden) { link.focus({ preventScroll: true }); }
       colorize(fresh);
+      localizeTimes(fresh);
       tickElapsed();
       applyBoardFilter();
+      // Once the folds are open again.
+      if (again && $(again, fresh)) { $(again, fresh).focus({ preventScroll: true }); }
       slideCards(places);
     });
   }
@@ -617,7 +633,8 @@
   function cardPlaces() {
     var places = {};
     $$('#board .column:not([hidden]) .card:not([hidden])').forEach(function (card) {
-      places[card.dataset.number] = card.getBoundingClientRect();
+      // An older card that is not drawn has no place.
+      if (card.offsetParent) { places[card.dataset.number] = card.getBoundingClientRect(); }
     });
     return places;
   }
@@ -637,7 +654,7 @@
     var moved = [];
     cards.forEach(function (card) {
       var was = places[card.dataset.number];
-      if (!was || !card.animate) { return; }
+      if (!was || !card.offsetParent || !card.animate) { return; }
       var is = card.getBoundingClientRect();
       var x = was.left - is.left;
       var y = was.top - is.top;
@@ -882,6 +899,54 @@
     chosen.classList.toggle('none', !names.length);
   }
 
+  // ---- board: folds ----
+
+  // What the reader opened or closed, by id: a live update draws the board anew.
+  var folds = {};
+
+  function setFold(part, open) {
+    if (part.tagName === 'DETAILS') { part.open = open; return; }
+    var button = $('[data-action="fold"][aria-controls="' + part.id + '"]');
+    part.hidden = !open;
+    if (button) { button.setAttribute('aria-expanded', String(open)); }
+  }
+
+  // While the filter is on, a part with a hit is open and the others are shut.
+  function applyFolds(board, filtering) {
+    $$('details[id]', board).concat($$('[data-action="fold"]', board).map(function (button) {
+      return document.getElementById(button.getAttribute('aria-controls'));
+    })).forEach(function (part) {
+      if (!part) { return; }
+      var hit = filtering && !!$('[data-hit]', part);
+      if (part.tagName === 'DETAILS') { part.hidden = filtering && !hit; }
+      setFold(part, filtering ? hit : !!folds[part.id]);
+    });
+    $$('[data-long]', board).forEach(function (part) {
+      part.toggleAttribute('data-all', filtering || !!folds[longName(part)]);
+    });
+  }
+
+  function longName(part) {
+    var named = part.id ? part : part.closest('[id]');
+    return 'all-' + (part.dataset.columnId || named.id);
+  }
+
+  document.addEventListener('click', function (event) {
+    var summary = event.target.closest && event.target.closest('#board details[id] > summary');
+    if (summary) { folds[summary.parentElement.id] = !summary.parentElement.open; }
+    var button = event.target.closest && event.target.closest('#board [data-action]');
+    if (!button) { return; }
+    if (button.dataset.action === 'fold') {
+      var part = document.getElementById(button.getAttribute('aria-controls'));
+      folds[part.id] = part.hidden;
+      setFold(part, part.hidden);
+    } else if (button.dataset.action === 'show-older') {
+      var long = button.closest('[data-long]');
+      folds[longName(long)] = true;
+      long.setAttribute('data-all', '');
+    }
+  });
+
   // Within a group any tick matches; every group with a tick must match.
   function applyBoardFilter() {
     var board = $('#board');
@@ -894,7 +959,8 @@
       (rules[item.dataset.rule] = rules[item.dataset.rule] || []).push(item.dataset.value);
     });
     var field = { label: 'labels', team: 'team', cycle: 'cycle' };
-    $$('.card', board).forEach(function (card) {
+    var filtering = !!(words || ticked.length);
+    function matches(card) {
       var shown = !words || (card.dataset.text || '').indexOf(words) !== -1;
       Object.keys(rules).forEach(function (rule) {
         var have = (card.dataset[field[rule]] || '').split(' ').filter(Boolean);
@@ -903,8 +969,29 @@
           return value === '' ? have.length === 0 : value.split(' ').some(function (one) { return have.indexOf(one) !== -1; });
         });
       });
-      card.hidden = !shown;
+      return shown;
+    }
+    function mark(el, hit, shown) {
+      el.toggleAttribute('data-hit', filtering && hit);
+      el.hidden = filtering && !shown;
+    }
+    // An idea is found by its own words, then with all its tasks, or by a task.
+    $$('.idea, .card', board).forEach(function (holder) {
+      var own = matches(holder);
+      var found = 0;
+      $$('.idea-task', holder).forEach(function (task) {
+        var hit = matches(task);
+        found += hit ? 1 : 0;
+        mark(task, hit, hit || own);
+      });
+      holder.hidden = filtering && !own && !found;
     });
+    $$('.idea-done, .idea-loose .idea-task', board).forEach(function (line) {
+      var hit = matches(line);
+      mark(line, hit, hit);
+    });
+    board.toggleAttribute('data-filtering', filtering);
+    applyFolds(board, filtering);
     updateCounts();
     var count = $('#board-filter-trigger .filter-count');
     if (count) { count.textContent = String(ticked.length); count.hidden = !ticked.length; }
@@ -2409,6 +2496,10 @@
       var idea = { title: form.elements.title.value, description: form.elements.description.value };
       return api('POST', path, idea).then(function () {
         form.closest('dialog').close();
+        if (page === 'board') {
+          form.reset();
+          return refreshBoard(true);
+        }
         return refreshDashboard();
       });
     },
@@ -2712,8 +2803,11 @@
       if (!yes) { return; }
       button.disabled = true;
       message($('#page-msg'), '');
-      return api('POST', cyclesApi() + '/' + button.dataset.id + '/state', { state: state }).then(showInitiative).catch(function (err) {
+      return api('POST', cyclesApi() + '/' + button.dataset.id + '/state', { state: state }).then(function () {
+        return page === 'board' ? refreshBoard(true) : showInitiative();
+      }).catch(function (err) {
         button.disabled = false;
+        if (page === 'board') { toast(err.message, 'error'); return; }
         message($('#page-msg'), err.message, 'error');
       });
     });
@@ -3659,21 +3753,22 @@
       document.addEventListener('visibilitychange', function () { if (!document.hidden) { refreshRunList(); } });
       pollRunList();
     }
-    if (page !== 'dashboard') { return; }
     // Opens the chat with the planner, which lives in the card's window.
     document.addEventListener('click', function (event) {
-      var button = event.target.closest('[data-action="start-planning"]');
+      var button = event.target.closest('#board [data-action="start-planning"]');
       if (!button) { return; }
       var data = button.dataset;
       var path = '/projects/' + encodeURIComponent(data.project) + '/issues/' + data.number + '/chats';
       button.disabled = true;
       api('POST', path, { agent: Number(data.agent) }).then(function (chat) {
-        location.href = '/p/' + encodeURIComponent(data.project) + '#card-' + data.number + '/chat-' + chat.id;
+        openPanel(data.number, '/p/' + encodeURIComponent(data.project) + '/' + data.number, 'chat-' + chat.id);
+        refreshBoard(true);
       }).catch(function (error) {
         button.disabled = false;
         toast(error.message, 'error');
       });
     });
+    if (page !== 'dashboard') { return; }
     document.addEventListener('click', function (event) {
       var button = event.target.closest('[data-dash-range]');
       if (!button) { return; }
