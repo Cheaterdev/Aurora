@@ -70,29 +70,27 @@ fn a_finished_tree_is_checked_as_a_whole_without_a_person_starting_it() {
         .as_i64()
         .or(made["agent"]["user_id"].as_i64())
         .expect("user id");
-    post(
-        "/api/v1/projects/AA/issues",
-        json!({"title": "The feature", "type_id": kind["id"]}),
-    );
-    post(
-        "/api/v1/projects/AA/issues",
-        json!({"title": "Its one part", "type_id": kind["id"], "parent": 1}),
-    );
+    let add = |title: &str, parent: Option<i64>| {
+        post(
+            "/api/v1/projects/AA/issues",
+            json!({"title": title, "type_id": kind["id"], "parent": parent}),
+        );
+    };
     let finished = |count: usize| {
         let runs = get("/api/v1/runs");
         let runs = runs.as_array().expect("runs");
         let over = |run: &Value| run["status"] == "succeeded";
         (runs.len() == count && runs.iter().all(over)).then(|| runs.clone())
     };
-    ok(
-        &addr,
-        &owner,
-        "PATCH",
-        "/api/v1/projects/AA/issues/2",
-        Some(json!({"assignee_id": user})),
-    );
-    wait("the part was not built", || finished(1));
-
+    let build = |number: i64| {
+        ok(
+            &addr,
+            &owner,
+            "PATCH",
+            &format!("/api/v1/projects/AA/issues/{number}"),
+            Some(json!({"assignee_id": user})),
+        );
+    };
     let columns = get("/api/v1/projects/AA/columns");
     let done = columns
         .as_array()
@@ -101,15 +99,36 @@ fn a_finished_tree_is_checked_as_a_whole_without_a_person_starting_it() {
         .find(|c| c["state_type"] == "completed")
         .expect("a completed column")["id"]
         .clone();
-    post(
-        "/api/v1/projects/AA/issues/2/move",
-        json!({"column_id": done}),
-    );
+    let complete = |number: i64| {
+        post(
+            &format!("/api/v1/projects/AA/issues/{number}/move"),
+            json!({"column_id": done}),
+        );
+    };
+    let is_done =
+        |number: i64| get(&format!("/api/v1/projects/AA/issues/{number}"))["column_id"] == done;
 
-    let runs = wait("the whole was not checked", || finished(2));
-    assert!(runs.iter().any(|run| run["issue_number"] == 1), "{runs:?}");
+    add("A small fix", None);
+    add("Its one part", Some(1));
+    build(2);
+    wait("the part was not built", || finished(1));
+    complete(2);
+    assert!(is_done(1), "one task needs no check of the whole");
+
+    add("The feature", None);
+    add("Its first part", Some(3));
+    add("Its second part", Some(3));
+    build(4);
+    build(5);
+    wait("the parts were not built", || finished(3));
+    complete(4);
+    complete(5);
+
+    let runs = wait("the whole was not checked", || finished(4));
+    assert!(runs.iter().any(|run| run["issue_number"] == 3), "{runs:?}");
+    assert!(!runs.iter().any(|run| run["issue_number"] == 1), "{runs:?}");
     wait("the passed check did not complete the card", || {
-        (get("/api/v1/projects/AA/issues/1")["column_id"] == done).then_some(())
+        is_done(3).then_some(())
     });
     server.kill();
     assert_checks_green(&db, "after the check of the whole");

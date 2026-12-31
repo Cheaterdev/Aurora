@@ -309,6 +309,51 @@ async fn the_whole_is_checked_once_and_a_passed_check_completes_the_top() {
 }
 
 #[tokio::test]
+async fn a_card_whose_work_is_one_task_is_completed_without_a_check() {
+    let (_dir, store, _) = world().await;
+    move_to(&store, OTHER, StateType::Canceled).await;
+    assert_eq!(check(&store).await, None, "none is to come");
+
+    move_to(&store, LEAF, StateType::Completed).await;
+    assert_eq!(state(&store, TOP).await, StateType::Completed);
+    assert!(step(&store).await.is_empty());
+    assert_eq!(check(&store).await, None);
+    assert!(waiting(&store, TOP).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_single_subtask_split_in_two_is_checked_as_a_whole() {
+    let (_dir, store, _) = world().await;
+    move_to(&store, OTHER, StateType::Canceled).await;
+    store
+        .write(|tx| {
+            let new = NewIssue {
+                title: "second leaf".into(),
+                parent: Some(MIDDLE),
+                ..NewIssue::default()
+            };
+            issues::create_issue(tx, 5, "TRK", new).map(|_| ())
+        })
+        .await
+        .unwrap();
+    assert_eq!(check(&store).await, Some(TaskState::NotStarted));
+
+    move_to(&store, LEAF, StateType::Completed).await;
+    move_to(&store, OTHER + 1, StateType::Completed).await;
+    assert_eq!(state(&store, TOP).await, StateType::Started);
+}
+
+#[tokio::test]
+async fn a_check_already_asked_for_stands_when_one_task_is_left() {
+    let (_dir, store, _) = world().await;
+    move_to(&store, LEAF, StateType::Completed).await;
+    move_to(&store, OTHER, StateType::Completed).await;
+    move_to(&store, OTHER, StateType::Canceled).await;
+    assert_eq!(state(&store, TOP).await, StateType::Started);
+    assert_eq!(check(&store).await, Some(TaskState::NotStarted));
+}
+
+#[tokio::test]
 async fn a_failed_check_keeps_the_card_open_until_the_tasks_change() {
     let (_dir, store, _) = world().await;
     store

@@ -10,7 +10,7 @@ use crate::auth::{Principal, Role, Scope};
 use crate::issues::{self, IssueDetail, NewIssue};
 use crate::projects::{self, Rejection, StateType, invalid};
 use crate::runs::{self, UsageTotals};
-use crate::{card_chats, inbox, plan_approval, workflow_engine};
+use crate::{card_chats, inbox, parents, plan_approval, workflow_engine};
 
 /// The names tried for the column made for a project's first idea.
 const IDEA_COLUMNS: [&str; 2] = ["Idea", "Ideas"];
@@ -234,30 +234,35 @@ pub fn tree(
 }
 
 /// How the check of the whole stands on a card with no card above it: done
-/// only when an agent's check passed. `None` for a card below another, and for
-/// one a person completed without the check.
+/// only when an agent's check passed. `None` for a card below another, for one
+/// completed without the check, and for one that will get none because its work
+/// is one task.
 pub fn check(
     conn: &Connection,
     project: &str,
     number: i64,
 ) -> Result<Option<TaskState>, StoreError> {
-    let found: Option<(Option<String>, StateType)> = conn
+    let found: Option<(i64, Option<String>, StateType)> = conn
         .query_row(
-            "SELECT w.state, c.state_type FROM issue i JOIN project p ON p.id = i.project_id
+            "SELECT i.id, w.state, c.state_type FROM issue i JOIN project p ON p.id = i.project_id
              JOIN \"column\" c ON c.id = i.column_id
              LEFT JOIN whole_check w ON w.issue_id = i.id
              WHERE p.key = ?1 AND i.number = ?2 AND i.parent_id IS NULL",
             params![project, number],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .optional()?;
-    Ok(found.and_then(|(check, state)| match check.as_deref() {
+    let Some((id, check, state)) = found else {
+        return Ok(None);
+    };
+    Ok(match check.as_deref() {
         Some("passed") => Some(TaskState::Done),
         _ if state == StateType::Completed => None,
         Some("running") => Some(TaskState::Running),
         Some("failed") => Some(TaskState::Waits),
+        None if parents::one_task(conn, id)? => None,
         _ => Some(TaskState::NotStarted),
-    }))
+    })
 }
 
 fn cost(conn: &Connection, top: i64) -> Result<UsageTotals, StoreError> {

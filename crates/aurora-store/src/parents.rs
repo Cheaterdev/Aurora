@@ -1,6 +1,7 @@
 //! A card with subtasks is never built: its state follows theirs. When the last
 //! subtask of a card that has no card above it is completed, an agent checks
-//! the whole result, and only a passed check completes the card.
+//! the whole result, and only a passed check completes the card. A card whose
+//! work is one task is completed with it: there is no whole beyond that task.
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::json;
@@ -37,6 +38,22 @@ pub(crate) fn has_subtasks(conn: &Connection, issue_id: i64) -> Result<bool, Sto
         params![issue_id, StateType::Canceled],
         |row| row.get(0),
     )?)
+}
+
+/// Whether all the card's work is one task, so that the review of that task
+/// covered the whole: one subtask, not split into several itself.
+pub(crate) fn one_task(conn: &Connection, issue_id: i64) -> Result<bool, StoreError> {
+    let subtasks = conn
+        .prepare(
+            "SELECT s.id FROM issue s JOIN \"column\" c ON c.id = s.column_id
+             WHERE s.parent_id = ?1 AND s.archived = 0 AND c.state_type <> ?2 LIMIT 2",
+        )?
+        .query_map(params![issue_id, StateType::Canceled], |row| row.get(0))?
+        .collect::<Result<Vec<i64>, _>>()?;
+    Ok(match subtasks[..] {
+        [only] => !has_subtasks(conn, only)? || one_task(conn, only)?,
+        _ => false,
+    })
 }
 
 /// Whether the card's whole result is being checked right now.
@@ -140,7 +157,13 @@ pub(crate) fn follow(
         if card.state == StateType::Completed {
             return Ok(());
         }
-        if card.parent.is_none() {
+        // A check already asked for stands, though only one task is left.
+        let asked: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM whole_check WHERE issue_id = ?1)",
+            [id],
+            |row| row.get(0),
+        )?;
+        if card.parent.is_none() && (asked || !one_task(tx, id)?) {
             tx.execute(
                 "INSERT OR IGNORE INTO whole_check (issue_id, state, updated)
                  VALUES (?1, 'due', ?2)",
