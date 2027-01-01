@@ -65,7 +65,7 @@ pub(super) struct Row {
     pub agent: Option<AgentFacts>,
     /// Cards not finished or canceled; a team with any cannot be deleted.
     pub open_cards: i64,
-    /// Filled for the teams whose window is in the page.
+    /// Filled for the team whose window is drawn; see `page_data`.
     pub projects: Projects,
     /// The team's changes, the newest first; filled like `projects`.
     pub history: Vec<HistoryLine>,
@@ -177,20 +177,12 @@ fn load(conn: &Connection, reader: &Principal) -> Result<PageData, StoreError> {
             None => None,
         };
         let open_cards = teams::open_cards(conn, team.user_id)?;
-        let (projects, history) = match team.sort {
-            TeamSort::Human => (
-                load_projects(conn, reader, &team, &[])?,
-                team_areas::history(conn, team.user_id)?,
-            ),
-            // Only the open one has a window; see `page_data`.
-            TeamSort::Agent => (Projects::default(), Vec::new()),
-        };
         rows.push(Row {
             team,
             agent,
             open_cards,
-            projects,
-            history,
+            projects: Projects::default(),
+            history: Vec::new(),
         });
     }
     let people = store_auth::list_users(conn)?
@@ -231,14 +223,17 @@ async fn page_data(
         .read(move |c| {
             let mut page = load(c, &principal)?;
             let shown = team.and_then(|team| page.rows.iter().position(|r| r.team.user_id == team));
-            if let Some(at) = shown
-                && let Some(facts) = &page.rows[at].agent
-            {
-                let agent = data::load_agent(c, &principal, facts.agent.id)?;
+            if let Some(at) = shown {
+                if let Some(facts) = &page.rows[at].agent {
+                    page.agent = Some(data::load_agent(c, &principal, facts.agent.id)?);
+                }
+                let allowed = page
+                    .agent
+                    .as_ref()
+                    .map_or_else(Vec::new, |agent| agent.agent.projects.clone());
                 let row = &mut page.rows[at];
-                row.projects = load_projects(c, &principal, &row.team, &agent.agent.projects)?;
+                row.projects = load_projects(c, &principal, &row.team, &allowed)?;
                 row.history = team_areas::history(c, row.team.user_id)?;
-                page.agent = Some(agent);
             }
             Ok(page)
         })
@@ -256,11 +251,13 @@ async fn page_data(
     Ok(data)
 }
 
-/// `GET /settings/teams`. Every person may look; only the owner changes.
+/// `GET /settings/teams`. Every person may look; only the owner changes. The
+/// script asks for the window of one team and gets it alone.
 pub(super) async fn page(
     State(store): State<Store>,
     Extension(principal): Extension<Principal>,
     Extension(runner): Extension<Option<crate::Runner>>,
+    headers: axum::http::HeaderMap,
     Query(query): Query<PageQuery>,
 ) -> PageResult {
     let open = query
@@ -269,6 +266,11 @@ pub(super) async fn page(
     let max_runs = runner.map(|runner| runner.max_runs());
     let mut data = page_data(&store, principal, open, max_runs).await?;
     data.notice = notice_text(query.done.as_deref());
+    if super::project_settings::scripted(&headers)
+        && let Some(window) = super::teams_view::open_window(&data)
+    {
+        return Ok(no_store(ok(window)));
+    }
     Ok(no_store(ok(super::teams_view::page(&data))))
 }
 

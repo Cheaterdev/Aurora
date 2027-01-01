@@ -508,10 +508,10 @@ fn the_diff_between_two_revisions_through_rest_mcp_and_the_changes_tab() {
     let refused = tool(&a, &other_key, "get_change_diff", json!({"issue": "AA-1"}));
     assert_eq!(refused["isError"], true, "{refused}");
 
-    // The task page links its Changes tab; the tab shows both revisions,
+    // The card's window has a Changes section; it shows both revisions,
     // the summary and the diff, with the file text escaped.
     let task = page(&a, &owner, "/p/AA/1");
-    assert!(task.contains("href=\"/p/AA/1/changes\""), "the tab link");
+    assert!(task.contains("data-src=\"/p/AA/1/changes\""), "the section");
     let tab = page(&a, &owner, &format!("/p/AA/1/changes?from={r1}&to={r2}"));
     for want in [
         "Revision 1",
@@ -552,11 +552,8 @@ fn the_diff_scrolls_inside_its_box_at_any_width() {
     let scroll = rule("\n.diff-scroll {");
     assert!(scroll.contains("overflow-x: auto") && scroll.contains("max-width: 100%"));
     assert!(rule("\n.diff {").contains("white-space: pre"));
-    assert!(rule("\n.changes-page,\n.diff-file {").contains("min-width: 0"));
-    assert!(rule("\n\n.diff-file {").contains("overflow: hidden"));
-    let tabs = rule("\n.settings-tabs {");
-    assert!(tabs.contains("overflow-x: auto") && tabs.contains("overflow-y: hidden"));
-    assert!(!rule("\n.settings-tabs a {").contains("margin-bottom"));
+    assert!(rule("\n.diff-file {").contains("min-width: 0"));
+    assert!(rule(".diff-file {\n  margin-top").contains("overflow: hidden"));
 }
 
 /// Killed after the change and its revision are written and before their

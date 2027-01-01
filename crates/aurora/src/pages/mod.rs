@@ -1,13 +1,11 @@
 //! The server-rendered pages (everything outside `/api/v1`): sign-in and
-//! first-run setup, the project list, the board, the issue page, search
+//! first-run setup, the project list, the board with the windows over it, search
 //! results (`/search`), the embedded assets and the live event stream.
 //!
 //! Pages are plain HTML from [`view`]; the little script in
 //! `assets/app.js` talks to the JSON API and re-fetches the board, activity,
 //! and comment fragments (`/p/{key}/board`, `/p/{key}/{n}/activity`,
-//! `/p/{key}/{n}/comments`,
-//! `/p/{key}/documents/list`,
-//! `/p/{key}/documents/{id}/content`, `/dashboard/live`) when
+//! `/p/{key}/{n}/comments`, `/p/{key}/documents/list`, `/dashboard/live`) when
 //! `/events/stream` reports a change. Pages need the session cookie; a request
 //! without one is redirected to `/sign-in` (or to `/setup` while there is no
 //! owner), except fragment requests from the script, which get a 401.
@@ -162,7 +160,6 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
         .route("/p/{key}/documents", get(documents_page))
         .route("/p/{key}/documents/list", get(documents_fragment))
         .route("/p/{key}/documents/{id}", get(document_page))
-        .route("/p/{key}/documents/{id}/content", get(document_fragment))
         .route("/p/{key}/documents/{id}/history", get(history_page))
         .route(
             "/p/{key}/documents/{id}/history/{number}",
@@ -208,7 +205,6 @@ pub fn router(store: Store, live: Live) -> Router<Store> {
         .route("/p/{key}/{number}/changes", get(changes_page))
         .route("/p/{key}/{number}/chats/{chat}", get(chat_fragment))
         .route("/p/{key}/{number}/artifacts", get(artifacts_page))
-        .route("/p/{key}/{number}/runs", get(runs_fragment))
         .route("/p/{key}/{number}/activity", get(activity_fragment))
         .route("/p/{key}/{number}/comments", get(comments_fragment))
         .layer(middleware::from_fn_with_state(
@@ -970,7 +966,7 @@ async fn documents_page(
     Query(query): Query<DocumentsQuery>,
 ) -> PageResult {
     let data = load_documents(&store, principal, key, query.parent).await?;
-    Ok(ok(view::documents_page(&data)))
+    Ok(ok(view::documents_page(&data, None)))
 }
 
 async fn documents_fragment(
@@ -993,33 +989,42 @@ async fn load_document(
         .await?)
 }
 
+/// The window of a document: alone for the script, else over the list.
+async fn document_answer(
+    store: &Store,
+    principal: Principal,
+    headers: &HeaderMap,
+    key: String,
+    id: i64,
+    opened: view::DocumentOpened,
+) -> PageResult {
+    let data = load_document(store, principal, key.clone(), id).await?;
+    let window = view::document_window(&data, opened);
+    if project_settings::scripted(headers) {
+        return Ok(ok(window));
+    }
+    let list = load_documents(store, principal, key, None).await?;
+    Ok(ok(view::documents_page(&list, Some(window))))
+}
+
 async fn document_page(
     State(store): State<Store>,
     Extension(principal): Extension<Principal>,
     Path((key, id)): Path<(String, i64)>,
+    headers: HeaderMap,
 ) -> PageResult {
-    let data = load_document(&store, principal, key, id).await?;
-    Ok(ok(view::document_page(&data)))
-}
-
-async fn document_fragment(
-    State(store): State<Store>,
-    Extension(principal): Extension<Principal>,
-    Path((key, id)): Path<(String, i64)>,
-) -> PageResult {
-    let data = load_document(&store, principal, key, id).await?;
-    Ok(ok(view::document_fragment(&data)))
+    let opened = view::DocumentOpened::text();
+    document_answer(&store, principal, &headers, key, id, opened).await
 }
 
 async fn history_page(
     State(store): State<Store>,
     Extension(principal): Extension<Principal>,
     Path((key, id)): Path<(String, i64)>,
+    headers: HeaderMap,
 ) -> PageResult {
-    let data = store
-        .read(move |c| data::load_history(c, principal.user_id, &key, id))
-        .await?;
-    Ok(ok(view::history_page(&data)))
+    let opened = view::DocumentOpened::history(None);
+    document_answer(&store, principal, &headers, key, id, opened).await
 }
 
 async fn revision_page(
@@ -1028,14 +1033,16 @@ async fn revision_page(
     Path((key, id, number)): Path<(String, i64, i64)>,
     headers: HeaderMap,
 ) -> PageResult {
+    let at = key.clone();
     let data = store
-        .read(move |c| data::load_revision(c, principal.user_id, &key, id, number))
+        .read(move |c| data::load_revision(c, &at, id, number))
         .await?;
-    Ok(ok(if project_settings::scripted(&headers) {
-        document_history::revision_part(&data)
-    } else {
-        document_history::revision_page(&data)
-    }))
+    let part = document_history::revision_part(&data);
+    if project_settings::scripted(&headers) {
+        return Ok(ok(part));
+    }
+    let opened = view::DocumentOpened::history(Some(part));
+    document_answer(&store, principal, &headers, key, id, opened).await
 }
 
 #[derive(Deserialize)]
@@ -1051,7 +1058,32 @@ async fn issue_page(
     headers: HeaderMap,
     Query(query): Query<IssueQuery>,
 ) -> PageResult {
-    let window = project_settings::scripted(&headers);
+    let opened = view::CardOpened::task();
+    if project_settings::scripted(&headers) {
+        let window = card_window(&store, principal, key, number, query.link, opened).await?;
+        return Ok(ok(window));
+    }
+    card_over_board(
+        &store,
+        principal,
+        key,
+        number,
+        query.link,
+        opened,
+        StatusCode::OK,
+    )
+    .await
+}
+
+/// What is in the window of a card.
+async fn card_window(
+    store: &Store,
+    principal: Principal,
+    key: String,
+    number: i64,
+    link_answer: Option<String>,
+    opened: view::CardOpened,
+) -> Result<maud::Markup, PageError> {
     let url = store.public_url();
     let (mut issue, agents, chats, plan) = store
         .read(move |c| {
@@ -1066,62 +1098,82 @@ async fn issue_page(
                     url.as_deref(),
                 )?);
             }
-            // Who a run can be started with, from the window.
-            let mut agents = Vec::new();
-            let mut chats = None;
-            let mut plan = None;
-            if window {
-                let idea = issue.columns.iter().any(|column| {
-                    column.id == issue.detail.issue.column_id && column.state_type.is_held()
+            let idea = issue.columns.iter().any(|column| {
+                column.id == issue.detail.issue.column_id && column.state_type.is_held()
+            });
+            let plan = if idea || !issue.detail.children.is_empty() {
+                Some(plans_view::CardPlan {
+                    tasks: aurora_store::plans::tree(
+                        c,
+                        aurora_store::now_millis(),
+                        principal.user_id,
+                        &key,
+                        number,
+                    )?,
+                    check: aurora_store::plans::check(c, &key, number)?,
+                    shown: aurora_store::plan_approval::pending_of(c, &key, number)?
+                        .map(|plan| plan.fingerprint),
+                    standing: plans_view::Standing::load(c, &principal, &key, number)?,
+                })
+            } else {
+                None
+            };
+            // Who a run can be started with.
+            let mut agents = aurora_store::agents::list_agents(c, &principal)?;
+            agents.retain(|agent| agent.enabled && agent.projects.contains(&key));
+            // A chat only answers, so any team can be asked.
+            let chats = if issue.user.kind == "human" {
+                Some(chats_view::CardChats {
+                    chats: aurora_store::card_chats::list(c, principal.user_id, &key, number)?,
+                    teams: agents.clone(),
+                    planner: if idea {
+                        aurora_store::card_chats::planning::planner(c, &key)?
+                    } else {
+                        None
+                    },
+                })
+            } else {
+                None
+            };
+            // On a card a human team holds, only a role team may act.
+            if people {
+                agents.retain(|agent| {
+                    issue
+                        .teams
+                        .get(agent.user_id)
+                        .is_some_and(|team| team.duty == aurora_store::teams::Duty::Role)
                 });
-                if idea || !issue.detail.children.is_empty() {
-                    plan = Some(plans_view::CardPlan {
-                        tasks: aurora_store::plans::tree(
-                            c,
-                            aurora_store::now_millis(),
-                            principal.user_id,
-                            &key,
-                            number,
-                        )?,
-                        check: aurora_store::plans::check(c, &key, number)?,
-                        shown: aurora_store::plan_approval::pending_of(c, &key, number)?
-                            .map(|plan| plan.fingerprint),
-                        standing: plans_view::Standing::load(c, &principal, &key, number)?,
-                    });
-                }
-                agents = aurora_store::agents::list_agents(c, &principal)?;
-                agents.retain(|agent| agent.enabled && agent.projects.contains(&key));
-                // A chat only answers, so any team can be asked.
-                if issue.user.kind == "human" {
-                    chats = Some(chats_view::CardChats {
-                        chats: aurora_store::card_chats::list(c, principal.user_id, &key, number)?,
-                        teams: agents.clone(),
-                        planner: if idea {
-                            aurora_store::card_chats::planning::planner(c, &key)?
-                        } else {
-                            None
-                        },
-                    });
-                }
-                // On a card a human team holds, only a role team may act.
-                if people {
-                    agents.retain(|agent| {
-                        issue
-                            .teams
-                            .get(agent.user_id)
-                            .is_some_and(|team| team.duty == aurora_store::teams::Duty::Role)
-                    });
-                }
             }
             Ok((issue, agents, chats, plan))
         })
         .await?;
-    issue.link_answer = query.link;
-    Ok(ok(if window {
-        view::issue_window(&issue, &agents, chats.as_ref(), plan.as_ref())
-    } else {
-        view::issue_page(&issue)
-    }))
+    issue.link_answer = link_answer;
+    Ok(view::issue_window(
+        &issue,
+        &agents,
+        chats.as_ref(),
+        plan.as_ref(),
+        opened,
+    ))
+}
+
+/// The board with the window of a card open over it: what a browser gets for
+/// the address of a card, of a part of it or of a run.
+async fn card_over_board(
+    store: &Store,
+    principal: Principal,
+    key: String,
+    number: i64,
+    link_answer: Option<String>,
+    opened: view::CardOpened,
+    status: StatusCode,
+) -> PageResult {
+    let window = card_window(store, principal, key.clone(), number, link_answer, opened).await?;
+    let board = load_board(store, principal, key).await?;
+    Ok(no_store(html_response(
+        status,
+        view::board_with_card(&board, view::served_card(window)),
+    )))
 }
 
 #[derive(Deserialize, Default)]
@@ -1136,23 +1188,7 @@ struct ArtifactsQuery {
     to: Option<i64>,
 }
 
-/// The card's page with `tab` selected, holding `panel`.
-async fn card_with_tab(
-    store: &Store,
-    user_id: i64,
-    key: String,
-    number: i64,
-    tab: view::CardTab,
-    panel: maud::Markup,
-    status: StatusCode,
-) -> PageResult {
-    let data = store
-        .read(move |c| data::load_issue(c, user_id, &key, number))
-        .await?;
-    Ok(html_response(status, view::card_page(&data, tab, panel)))
-}
-
-/// The script gets what the tab holds; a browser gets the card's page.
+/// The script gets what the section holds; a browser the card's window.
 async fn artifacts_page(
     State(store): State<Store>,
     Extension(principal): Extension<Principal>,
@@ -1167,7 +1203,7 @@ async fn artifacts_page(
     artifacts_response(&store, principal, key, number, query, None).await
 }
 
-/// The Artifacts tab, with `notice` (status, text) when the last press did
+/// The Artifacts section, with `notice` (status, text) when the last press did
 /// nothing.
 async fn artifacts_response(
     store: &Store,
@@ -1183,16 +1219,11 @@ async fn artifacts_response(
         data.notice = Some(text);
         status = refused;
     }
-    card_with_tab(
-        store,
-        principal.user_id,
-        key,
-        number,
-        view::CardTab::Artifacts,
-        artifacts_view::part(&data),
-        status,
-    )
-    .await
+    let opened = view::CardOpened {
+        section: "artifacts",
+        part: Some(artifacts_view::part(&data)),
+    };
+    card_over_board(store, principal, key, number, None, opened, status).await
 }
 
 async fn artifacts_data(
@@ -1534,16 +1565,11 @@ async fn changes_response(
         Some((_, Notice::Comment(text))) => data.comment_notice = Some(text),
         None => {}
     }
-    card_with_tab(
-        store,
-        principal.user_id,
-        key,
-        number,
-        view::CardTab::Changes,
-        changes_view::part(&data, diff.as_ref()),
-        status,
-    )
-    .await
+    let opened = view::CardOpened {
+        section: "changes",
+        part: Some(changes_view::part(&data, diff.as_ref())),
+    };
+    card_over_board(store, principal, key, number, None, opened, status).await
 }
 
 type CardDiff = Option<Result<crate::gitwork::diff::ChangeDiff, crate::gitwork::diff::DiffError>>;
@@ -2183,16 +2209,6 @@ async fn thread_submit(
     }
 }
 
-async fn runs_fragment(
-    State(store): State<Store>,
-    Path((key, number)): Path<(String, i64)>,
-) -> PageResult {
-    let data = store
-        .read(move |c| data::load_issue_runs(c, &key, number))
-        .await?;
-    Ok(ok(view::runs_fragment(&data)))
-}
-
 async fn load_dashboard(
     store: &Store,
     principal: Principal,
@@ -2285,12 +2301,17 @@ async fn run_page(
     Path((key, id)): Path<(String, i64)>,
     headers: HeaderMap,
 ) -> PageResult {
-    let data = load_run(&store, principal, key, id).await?;
-    Ok(no_store(ok(if project_settings::scripted(&headers) {
-        view::run_part(&data)
-    } else {
-        view::run_page(&data)
-    })))
+    let data = load_run(&store, principal, key.clone(), id).await?;
+    let part = view::run_part(&data);
+    if project_settings::scripted(&headers) {
+        return Ok(no_store(ok(part)));
+    }
+    let number = data.detail.run.issue_number;
+    let opened = view::CardOpened {
+        section: "runs",
+        part: Some(part),
+    };
+    card_over_board(&store, principal, key, number, None, opened, StatusCode::OK).await
 }
 
 async fn run_fragment(

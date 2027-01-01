@@ -143,7 +143,7 @@ async fn an_agent_team_is_made_from_the_new_team_dialog_and_opens_its_window() {
         .await;
     assert_eq!(page.status, 200, "{}", page.body);
     assert!(page.body.contains("data-form=\"edit-agent\""));
-    assert!(page.body.contains("data-open-on-load"));
+    assert!(page.body.contains("data-thing=\"/settings/teams?team="));
     assert!(page.body.contains("The team was made."));
 }
 
@@ -196,7 +196,7 @@ async fn a_team_of_people_is_made_filled_edited_switched_off_and_deleted() {
             &server.owner,
         )
         .await;
-    assert!(page.body.contains("data-open-on-load"));
+    assert!(page.body.contains("data-thing=\"/settings/teams?team="));
     assert!(page.body.contains("Remove maria"));
 
     let read = server.get("/settings/teams", &member).await;
@@ -421,7 +421,8 @@ async fn a_team_of_people_gets_a_project_and_an_area_without_a_team_is_archived(
         .await;
     assert_eq!(saved.status, 303, "{}", saved.body);
 
-    let page = server.get("/settings/teams", &server.owner).await;
+    let window = format!("/settings/teams?team={team}");
+    let page = server.get(&window, &server.owner).await;
     for part in [
         "Folders are hints for the member",
         "Members' agents",
@@ -437,7 +438,7 @@ async fn a_team_of_people_gets_a_project_and_an_area_without_a_team_is_archived(
         );
     }
 
-    let read = server.get("/settings/teams", &member).await;
+    let read = server.get(&window, &member).await;
     assert!(read.body.contains("deploy"), "{}", read.body);
     assert!(!read.body.contains("action=\"/settings/teams/"));
     let refused = send(

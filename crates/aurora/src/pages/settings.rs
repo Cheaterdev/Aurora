@@ -27,7 +27,7 @@ use serde::Deserialize;
 
 use super::artifact_settings::{self, ArtifactsTab};
 use super::contexts::{apply, fresh_request_id};
-use super::{PageResult, html_response, not_found, ok, view};
+use super::{PageResult, html_response, listing, not_found, ok, view};
 use crate::routes::ApiError;
 use crate::shield::{Limits, Peer, Shield};
 
@@ -44,17 +44,47 @@ pub struct ServerFacts {
     pub trust_proxy: bool,
 }
 
-/// The tabs, in order: the address after `/settings/` and the name.
-pub const TABS: [(&str, &str); 9] = [
-    ("network", "Network"),
-    ("access", "Access"),
-    ("users", "Users"),
-    ("keys", "API keys"),
-    ("teams", "Teams"),
-    ("workers", "Workers"),
-    ("artifacts", "Artifacts"),
-    ("mcp", "MCP"),
-    ("appearance", "Appearance"),
+/// One tab: the address after `/settings/`, the name and the icon.
+#[derive(Clone, Copy)]
+pub struct Tab {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub icon: &'static str,
+}
+
+const fn tab(id: &'static str, name: &'static str, icon: &'static str) -> Tab {
+    Tab { id, name, icon }
+}
+
+const ICON_GLOBE: &str =
+    "M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18z M3 12h18 M12 3c3 3 3 15 0 18 M12 3c-3 3-3 15 0 18";
+
+/// The tabs in the order of the list, in groups.
+const GROUPS: [(&str, [Tab; 3]); 3] = [
+    (
+        "Work",
+        [
+            tab("teams", "Teams", listing::ICON_PEOPLE),
+            tab("workers", "Workers", super::shell::ICON_WORKERS),
+            tab("artifacts", "Artifacts", super::view::ICON_ARCHIVE),
+        ],
+    ),
+    (
+        "People and access",
+        [
+            tab("users", "Users", listing::ICON_PEOPLE),
+            tab("access", "Access", super::settings_parts::ICON_LOCK),
+            tab("keys", "API keys", listing::ICON_KEY),
+        ],
+    ),
+    (
+        "This server",
+        [
+            tab("network", "Network", ICON_GLOBE),
+            tab("mcp", "MCP", listing::ICON_PLUG),
+            tab("appearance", "Appearance", listing::ICON_EYE),
+        ],
+    ),
 ];
 
 /// The tab a person who is not the owner opens first: their own API keys.
@@ -65,10 +95,24 @@ pub const PEOPLE_TAB: &str = "keys";
 /// cannot change them.
 pub const PEOPLE_TABS: [&str; 4] = [PEOPLE_TAB, "teams", "mcp", "appearance"];
 
-/// The tabs this person sees in the tab bar.
-pub fn visible_tabs(owner: bool) -> impl Iterator<Item = &'static (&'static str, &'static str)> {
-    TABS.iter()
-        .filter(move |(tab, _)| owner || PEOPLE_TABS.contains(tab))
+/// The groups of the list with the tabs this person may open.
+pub fn visible_groups(owner: bool) -> impl Iterator<Item = (&'static str, Vec<Tab>)> {
+    GROUPS.iter().filter_map(move |(group, tabs)| {
+        let seen: Vec<Tab> = tabs
+            .iter()
+            .filter(|tab| owner || PEOPLE_TABS.contains(&tab.id))
+            .copied()
+            .collect();
+        (!seen.is_empty()).then_some((*group, seen))
+    })
+}
+
+pub fn tab_named(name: &str) -> Option<Tab> {
+    GROUPS
+        .iter()
+        .flat_map(|(_, tabs)| tabs)
+        .find(|tab| tab.id == name)
+        .copied()
 }
 
 pub struct NetworkData {
@@ -175,10 +219,6 @@ pub(super) async fn denied(store: &Store, principal: Principal) -> Response {
     )
 }
 
-fn tab_of(name: &str) -> Option<&'static str> {
-    TABS.iter().map(|(tab, _)| *tab).find(|tab| *tab == name)
-}
-
 pub(super) async fn load(
     store: &Store,
     principal: Principal,
@@ -243,18 +283,19 @@ fn facts_of(facts: Option<Extension<ServerFacts>>) -> ServerFacts {
     facts.map(|Extension(facts)| facts).unwrap_or_default()
 }
 
-/// `GET /settings`: the first tab this person may open.
+/// `GET /settings`: the first tab this person may open; on a phone the list,
+/// which the address ends in.
 pub(super) async fn index(
     State(store): State<Store>,
     Extension(principal): Extension<Principal>,
 ) -> Response {
     if principal.is_owner() {
-        return Redirect::to("/settings/network").into_response();
+        return Redirect::to("/settings/teams#sections").into_response();
     }
     if principal.role == Role::Agent {
         return denied(&store, principal).await;
     }
-    Redirect::to(&format!("/settings/{PEOPLE_TAB}")).into_response()
+    Redirect::to(&format!("/settings/{PEOPLE_TAB}#sections")).into_response()
 }
 
 #[derive(Deserialize)]
@@ -279,7 +320,7 @@ pub(super) async fn page(
     if tab == "agents" {
         return Ok(Redirect::to("/settings/teams").into_response());
     }
-    let Some(tab) = tab_of(&tab) else {
+    let Some(tab) = tab_named(&tab).map(|tab| tab.id) else {
         return Ok(not_found(None));
     };
     // The keys page keeps its own rules: members see their own keys, agents

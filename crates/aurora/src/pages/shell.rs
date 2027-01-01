@@ -48,7 +48,7 @@ const GLOBAL: [Entry; 7] = [
         name: "Runs",
         path: "/runs",
         icon: "M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18z M10 8.5l6 3.5-6 3.5z",
-        pages: &["runs", "run"],
+        pages: &["runs"],
     },
     Entry {
         name: "Dashboards",
@@ -75,7 +75,7 @@ const PROJECT: [Entry; 7] = [
         name: "Board",
         path: "",
         icon: "M4 4h16v16H4z M9 8v8 M12 8v4 M15 8v6",
-        pages: &["board", "issue", "run"],
+        pages: &["board"],
     },
     Entry {
         name: "Cycles",
@@ -87,7 +87,7 @@ const PROJECT: [Entry; 7] = [
         name: "Documents",
         path: "/documents",
         icon: "M6 3h8l4 4v14H6z M14 3v4h4 M9 12h6 M9 16h6",
-        pages: &["documents", "document", "history", "revision"],
+        pages: &["documents"],
     },
     Entry {
         name: "Graph",
@@ -111,8 +111,7 @@ const PROJECT: [Entry; 7] = [
         name: "Project settings",
         path: "/settings",
         icon: super::view::ICON_GEAR,
-        // A window over the page one is on, never a page of its own.
-        pages: &[],
+        pages: &["project-settings"],
     },
 ];
 

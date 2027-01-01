@@ -1,5 +1,5 @@
-//! Markup of the project settings window (see `project_settings.rs`): the
-//! frame with the list of sections, the parts every section is made of, and
+//! Markup of the project settings (see `project_settings.rs`): the page with
+//! the list of sections, the parts every section is made of, and
 //! the sections that are only a form or a list. Teams and webhooks have
 //! files of their own.
 
@@ -14,7 +14,7 @@ use maud::{Markup, html};
 
 use super::project_settings::{Approvers, Integration, Save, Section, Shell, Shown, Switches};
 use super::time::when_tag;
-use super::view::project_hue;
+use super::view::{Frame, layout};
 use super::{listing, shell};
 
 pub(super) const ICON_CHEVRON: &str = "M9 6l6 6-6 6";
@@ -91,48 +91,61 @@ fn groups(shell: &Shell) -> Vec<(&'static str, Vec<Entry>)> {
     all
 }
 
-/// The whole window. `open` shows it even before the script makes it modal.
-pub(super) fn window(shell: &Shell, shown: &Shown) -> Markup {
+/// The line under the title of the page.
+fn about(shell: &Shell) -> String {
+    format!(
+        "{} \u{b7} {} \u{b7} {}",
+        shell.project.name,
+        listing::count(shell.teams, "team", "teams"),
+        listing::count(shell.columns, "column", "columns"),
+    )
+}
+
+/// The whole page around `settings`.
+pub(super) fn page(shell: &Shell, settings: &Markup) -> Markup {
+    let title = format!("Project settings: {}", shell.project.name);
+    let mut frame = Frame::new(&title, "project-settings");
+    frame.user = Some(&shell.user);
+    frame.project = Some(&shell.project);
+    layout(
+        &frame,
+        html! {
+            section.page.projects-page {
+                (listing::head("Project settings", Some(html! { (about(shell)) }), html! {}))
+                (settings)
+            }
+        },
+    )
+}
+
+/// The list of sections and the picked one; the script swaps it whole.
+pub(super) fn settings(shell: &Shell, shown: &Shown) -> Markup {
     let key = &shell.project.key;
     let base = format!("/p/{key}/settings");
     html! {
-        dialog.window #project-window open aria-label="Project settings" data-project=(key)
-            data-address=(shown.address) data-picked[shown.address != base] {
-            div.window-box {
-                nav.window-nav aria-label="Project settings sections" {
-                    div.window-about {
-                        span.project-tile data-hue=(project_hue(key)) aria-hidden="true" { (key) }
-                        div {
-                            strong { (shell.project.name) }
-                            span.meta { "Project settings" }
-                        }
-                    }
-                    @for (group, entries) in groups(shell) {
-                        div.window-group {
-                            p { (group) }
-                            @for entry in entries {
-                                a href={ (base) "/" (entry.name) }
-                                    aria-current=[(entry.name == shown.section).then_some("page")] {
-                                    (shell::icon(entry.icon))
-                                    span { (entry.title) }
-                                    @if let Some(count) = entry.count.filter(|count| *count > 0) {
-                                        span.meta { (count) }
-                                    }
-                                    (shell::icon(ICON_CHEVRON))
+        div.set-page #project-settings data-project=(key) data-address=(shown.address)
+            data-about=(about(shell)) data-picked[shown.address != base] {
+            nav.set-nav aria-label="Project settings sections" {
+                @for (group, entries) in groups(shell) {
+                    div.window-group {
+                        p { (group) }
+                        @for entry in entries {
+                            a href={ (base) "/" (entry.name) }
+                                aria-current=[(entry.name == shown.section).then_some("page")] {
+                                (shell::icon(entry.icon))
+                                span { (entry.title) }
+                                @if let Some(count) = entry.count.filter(|count| *count > 0) {
+                                    span.meta { (count) }
                                 }
+                                (shell::icon(ICON_CHEVRON))
                             }
                         }
                     }
                 }
-                div.window-main {
-                    div.window-body tabindex="-1" { (shown.body) }
-                    @if let Some(save) = &shown.save { (save_bar(save)) }
-                }
-                button.btn.window-close type="button" data-variant="ghost" data-size="icon-sm"
-                    data-action="close-settings" title="Close" {
-                    (shell::icon(listing::ICON_CLOSE))
-                    span.sr-only { "Close settings" }
-                }
+            }
+            div.set-body.window.surface-card {
+                div.window-body tabindex="-1" { (shown.body) }
+                @if let Some(save) = &shown.save { (save_bar(save)) }
             }
             (super::window::leave_dialog("settings-leave", "leave-settings"))
             (ask_dialog())
@@ -215,7 +228,7 @@ fn rename_dialog() -> Markup {
 /// the list of sections stands above it.
 pub(super) fn head(key: &str, title: &str, about: &str, tools: Markup) -> Markup {
     html! {
-        a.window-back.phone-only href={ "/p/" (key) "/settings" } { (shell::icon(ICON_BACK)) "Settings" }
+        a.window-back.phone-only href={ "/p/" (key) "/settings" } { (shell::icon(ICON_BACK)) "Project settings" }
         (head_text(title, html! { (about) }, tools))
     }
 }
@@ -262,7 +275,7 @@ pub(super) fn quiet(icon: &str, title: &str, text: &str, action: Markup) -> Mark
     }
 }
 
-/// The link of a row that leads into the window; it covers the row.
+/// The link of a row that leads further in; it covers the row.
 pub(super) fn row_link(href: &str, name: &str) -> Markup {
     html! { a.row-link href=(href) { (name) } }
 }

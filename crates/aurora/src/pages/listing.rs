@@ -217,13 +217,3 @@ pub(super) fn cancel() -> Markup {
         button.btn data-variant="outline" type="button" data-action="close-dialog" { "Cancel" }
     }
 }
-
-/// A small window to look at something without leaving the page, which is
-/// blurred behind it.
-pub(super) fn glance(id: &str, title: &str, about: &str, inner: Markup) -> Markup {
-    html! {
-        dialog.dialog.glance id=(id) aria-labelledby={ (id) "-title" } aria-describedby={ (id) "-about" } {
-            div { (dialog_parts(id, title, about, inner)) }
-        }
-    }
-}

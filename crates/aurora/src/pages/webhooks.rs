@@ -171,7 +171,7 @@ fn load_log(
     })
 }
 
-/// The answer: the window with the webhooks in it.
+/// The answer: the settings page with the webhooks in it.
 async fn draw(
     store: &Store,
     principal: Principal,
@@ -181,11 +181,10 @@ async fn draw(
     data: PageData,
 ) -> Result<Response, StoreError> {
     let shown = super::webhooks_view::shown(&data);
-    let at = key.clone();
-    let window = store
-        .read(move |conn| project_settings::window(conn, &principal, &at, &shown))
+    let drawn = store
+        .read(move |conn| project_settings::draw(conn, &principal, &key, &shown))
         .await?;
-    project_settings::respond(store, principal, key, headers, status, window).await
+    Ok(project_settings::respond(headers, status, drawn))
 }
 
 #[derive(Deserialize)]

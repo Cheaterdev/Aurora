@@ -117,6 +117,16 @@ pub(super) fn fetched(name: &str, title: &str, list: &str, address: &str, shown:
     }
 }
 
+/// The same section, shown with what its address holds already in it.
+pub(super) fn loaded(name: &str, title: &str, list: &str, address: &str, part: Markup) -> Markup {
+    html! {
+        section.window-section data-section=(name) aria-label=(title) data-src=(address) data-loaded {
+            (to_list(list))
+            (part)
+        }
+    }
+}
+
 pub(super) struct Window<'a> {
     pub id: &'a str,
     /// What the window is, for who cannot see it.

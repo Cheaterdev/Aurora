@@ -388,10 +388,6 @@ label:where(:not(.label)) {
   gap: var(--space-2);
 }
 
-.issue-head .head-actions {
-  margin-left: auto;
-}
-
 .field {
   margin: 0 0 var(--gap);
   border: 0;
@@ -1731,24 +1727,6 @@ main {
 
 /* ---- issue ---- */
 
-.crumbs {
-  font-size: var(--text-small);
-  color: var(--muted-foreground);
-  margin-bottom: 8px;
-}
-
-.issue-head {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-
-.issue-head h1 {
-  margin: 0;
-  flex: 1;
-}
-
 /* A badge that is a link is a touch target like any other link. */
 @media (any-pointer: coarse) {
   a.badge {
@@ -1756,30 +1734,13 @@ main {
     padding-inline: var(--space-3);
   }
 
-  .breadcrumb.crumbs a,
   .links-list li > a,
   .doc-tree li > a,
   .children li > a,
-  #touches a {
+  #touches :is(a, .btn) {
     display: inline-flex;
     align-items: center;
     min-height: var(--target);
-  }
-}
-
-.breadcrumb.crumbs > ol {
-  gap: 0;
-}
-
-.issue-grid {
-  display: grid;
-  gap: 24px;
-  grid-template-columns: minmax(0, 1fr);
-}
-
-@media (min-width: 800px) {
-  .issue-grid {
-    grid-template-columns: minmax(0, 1fr) 280px;
   }
 }
 
@@ -1800,12 +1761,6 @@ main {
   color: var(--text);
 }
 
-/* Screen reader text inside a sideways-scrolling box must not widen the page. */
-.issue-main {
-  position: relative;
-  min-width: 0;
-}
-
 /* The edit form is framed; the reading view of a card is the page's own text. */
 .card-edit {
   padding: var(--space-3) var(--space-4);
@@ -1818,15 +1773,6 @@ main {
   margin-top: 0;
   font-size: var(--text-large);
   font-weight: 600;
-}
-
-/* A section with nothing in it takes one line where there is room. */
-.issue-main .empty-section {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0 var(--space-3);
-  margin: 0 0 var(--space-2);
 }
 
 .empty-section > h2 {
@@ -1870,10 +1816,6 @@ main {
 .card-read .markdown {
   font-size: 0.95rem;
   line-height: 1.6;
-}
-
-.issue-main > section {
-  margin: 0 0 var(--space-5);
 }
 
 /* A section's heading and the line that sums it up, side by side. */
@@ -1951,12 +1893,6 @@ main {
 }
 
 .original-body p {
-  margin: 0;
-}
-
-/* Runs: one framed row each, facts on one muted line. */
-.issue-main .run-list {
-  gap: var(--space-2);
   margin: 0;
 }
 
@@ -3327,8 +3263,7 @@ ul.wf-problems {
 /* One look for the pages beside the board and the card page: quiet headings,
    and every tile, section, list, table and group of fields in the same frame.
    Only a page's own heading changes, never a heading written in Markdown. */
-.page > h1,
-.page > .issue-head h1 {
+.page > h1 {
   font-size: 1.375rem;
   font-weight: 500;
   letter-spacing: -0.3px;
@@ -3809,6 +3744,8 @@ button.danger:hover {
 }
 
 .issue-side fieldset.field > p.empty {
+  margin-block: 0;
+  padding-left: 10px;
   font-size: 0.8rem;
 }
 
@@ -3910,26 +3847,6 @@ article.issue .original-body h3 {
   margin: 1px;
 }
 
-/* The head line: state ring, number and badges on one centre line. The
-   heading holds only the small number, so it takes the number's size. */
-article.issue .issue-head {
-  align-items: center;
-}
-
-article.issue .issue-head h1 {
-  flex: 1 1 16rem;
-  min-width: 0;
-  margin: 0;
-  font-size: 1.375rem;
-  line-height: 1.3;
-  overflow-wrap: anywhere;
-}
-
-article.issue .issue-head h1 .ident {
-  margin-right: var(--space-2);
-  font-size: 0.875rem;
-}
-
 /* Short lines break evenly rather than leaving one word alone. */
 article.issue p.empty,
 article.issue .card-read .markdown {
@@ -3952,28 +3869,6 @@ article.issue .issue-side > p.meta a:hover {
   height: auto;
   flex-wrap: wrap;
   justify-content: flex-start;
-}
-
-/* Rule the top of the conversation across both panels. */
-article.issue .conversation > [role="tablist"] {
-  width: 100%;
-  border-bottom: 1px solid var(--border);
-}
-
-article.issue .conversation > [role="tablist"] > [role="tab"] {
-  flex: none;
-}
-
-.tab-count {
-  margin-left: 2px;
-  color: var(--muted-foreground);
-  font-size: 0.75rem;
-  font-weight: 400;
-  font-variant-numeric: tabular-nums;
-}
-
-.conversation > [role="tabpanel"] {
-  padding-top: var(--space-2);
 }
 
 /* The new-comment box holds its button, as one framed field. */
@@ -5458,10 +5353,6 @@ span.running {
 
 /* ---- a document: the text, an editor in its place, a side card ---- */
 
-.doc-page {
-  max-width: 1180px;
-}
-
 .doc-archived {
   margin-bottom: var(--space-4);
 }
@@ -5472,55 +5363,21 @@ span.running {
   margin-top: 6px;
 }
 
-.doc-head {
-  display: flex;
-  align-items: flex-start;
-  gap: 14px;
-  margin: var(--space-2) 0 var(--space-5);
-}
-
-.doc-head .title {
-  flex: 1;
-  min-width: 0;
-  display: grid;
-  gap: 4px;
-}
-
-.doc-head h1 {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
-  margin: 0;
-  font-size: 1.5rem;
-  font-weight: 600;
-  line-height: 1.25;
-  letter-spacing: -0.3px;
-}
-
-.doc-head .meta {
-  margin: 0;
-}
-
-.doc-head .tools {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-#doc[data-editing="true"] .doc-edit-button {
-  display: none;
-}
-
 .doc-layout {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 300px;
-  gap: 28px;
+  gap: 32px;
   align-items: start;
 }
 
 .doc-main {
+  max-width: 78ch;
   min-width: 0;
+}
+
+/* The title stands in the head of the window already. */
+.doc-main .prose > h1:first-child {
+  display: none;
 }
 
 .prose {
@@ -5555,44 +5412,20 @@ span.running {
   border-radius: 14px;
 }
 
-/* The side card: like the field panel of an issue. */
+/* The facts: like those of a card. */
 .doc-side {
   gap: 0;
   padding: 0;
-  position: sticky;
-  top: var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: none;
+  box-shadow: none;
 }
 
 .doc-side > section {
   display: grid;
   gap: 8px;
   padding: 14px 16px;
-}
-
-.doc-side > section + section {
-  border-top: 1px solid var(--border);
-}
-
-.doc-side h2 {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin: 0;
-  font-size: 0.75rem;
-  font-weight: 500;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  color: var(--muted-foreground);
-}
-
-.doc-side h2 .count {
-  font-weight: 400;
-}
-
-.doc-side .none {
-  margin: 0;
-  font-size: 0.8125rem;
-  color: var(--muted-foreground);
 }
 
 .doc-facts {
@@ -5622,6 +5455,13 @@ span.running {
   width: 100%;
 }
 
+.doc-facts .picker > .btn > span {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
 .doc-facts .picker > .btn {
   justify-content: space-between;
   height: 30px;
@@ -5635,71 +5475,12 @@ span.running {
 
 .doc-pin > span {
   display: grid;
+  gap: 2px;
+  line-height: 1.35;
 }
 
 .doc-pin .hint {
   font-size: 0.75rem;
-}
-
-.doc-lines {
-  display: grid;
-  gap: 2px;
-}
-
-.doc-line {
-  position: relative;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 4px 6px;
-  border-radius: 8px;
-  font-size: 0.8125rem;
-}
-
-.doc-line:hover {
-  background: var(--accent);
-}
-
-.doc-line .project-tile {
-  width: 24px;
-  height: 24px;
-  border-radius: 6px;
-}
-
-.doc-line .project-tile .icon {
-  width: 13px;
-  height: 13px;
-}
-
-.doc-line .name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: inherit;
-  text-decoration: none;
-}
-
-.doc-line .ident {
-  display: inline;
-  margin-right: 4px;
-  font: 600 0.6875rem var(--font-mono);
-  color: var(--muted-foreground);
-}
-
-.doc-line .btn {
-  opacity: 0;
-}
-
-.doc-line:hover .btn,
-.doc-line:focus-within .btn {
-  opacity: 1;
-}
-
-.doc-side .side-add {
-  justify-self: start;
-  color: var(--muted-foreground);
 }
 
 /* Editing */
@@ -5763,8 +5544,8 @@ span.running {
   background: var(--border);
 }
 
-.doc-editor textarea {
-  min-height: 440px;
+#doc-editor .textarea {
+  min-height: 50vh;
   padding: 14px 16px;
   border: 0;
   border-radius: 0;
@@ -5777,35 +5558,6 @@ span.running {
 .doc-editor #doc-preview {
   min-height: 440px;
   padding: 14px 16px;
-}
-
-.doc-editor footer {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 10px 14px;
-  border-top: 1px solid var(--border);
-  background: color-mix(in oklab, var(--muted) 40%, transparent);
-}
-
-.doc-editor footer .hint {
-  margin-right: auto;
-}
-
-.doc-editor footer .field-msg {
-  margin: 0;
-  min-height: 0;
-}
-
-/* The link window */
-#doc-link [role="tabpanel"] {
-  display: grid;
-  gap: 10px;
-  padding-top: 12px;
-}
-
-#doc-link [role="tabpanel"][hidden] {
-  display: none;
 }
 
 .pick-list {
@@ -5869,29 +5621,13 @@ span.running {
   color: var(--muted-foreground);
 }
 
-@media (max-width: 900px) {
+@media (max-width: 1000px) {
   .doc-layout {
-    grid-template-columns: 1fr;
-  }
-
-  .doc-side {
-    position: static;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
 @media (max-width: 640px) {
-  .doc-head {
-    flex-wrap: wrap;
-  }
-
-  .doc-head .title {
-    flex-basis: calc(100% - 60px);
-  }
-
-  .doc-head .tools {
-    width: 100%;
-  }
-
   .editor-bar .format {
     flex-wrap: wrap;
   }
@@ -6181,19 +5917,17 @@ span.running {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 300px;
   grid-template-areas:
-    "crumbs crumbs"
     "msg msg"
     "by by"
     "head head"
     "alerts side"
     "output side"
     ". side";
-  grid-template-rows: auto auto auto auto auto auto 1fr;
+  grid-template-rows: auto auto auto auto auto 1fr;
   gap: 0 var(--space-5);
   align-items: start;
 }
 
-.run-page > .crumbs { grid-area: crumbs; }
 .run-page > #page-msg { grid-area: msg; }
 .run-page > #started-by { grid-area: by; }
 .run-page .run-live { display: contents; }
@@ -6400,7 +6134,7 @@ span.running {
 @media (max-width: 960px) {
   .run-page {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-areas: "crumbs" "msg" "by" "head" "alerts" "side" "output";
+    grid-template-areas: "msg" "by" "head" "alerts" "side" "output";
     grid-template-rows: none;
   }
 
@@ -6690,91 +6424,6 @@ span.running {
 
 /* Only one chain is shown. */
 .dg.solo :is(.dg-node, .dg-edge):not(.keep) { display: none; }
-
-/* The window of one issue: it stands between its two lists. */
-#graph-issue {
-  --dialog-width: 900px;
-}
-
-dialog.glance > div > section.dg-around {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 20px minmax(0, 1fr) 20px minmax(0, 1fr);
-  align-items: center;
-  gap: 14px;
-}
-
-.dg-around > .icon {
-  width: 18px;
-  height: 18px;
-  color: var(--muted-foreground);
-}
-
-.dg-around h3 {
-  margin: 0 0 8px;
-  font-size: 0.75rem;
-  font-weight: 500;
-  color: var(--muted-foreground);
-}
-
-@media (max-width: 760px) {
-  dialog.glance > div > section.dg-around {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .dg-around > .icon {
-    justify-self: center;
-    rotate: 90deg;
-  }
-}
-
-.dg-links {
-  display: grid;
-  gap: 6px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.dg-links a {
-  display: block;
-  padding: 10px 12px;
-  border: 1px solid var(--border);
-  border-left: 3px solid var(--dg-state);
-  border-radius: 10px;
-  background: var(--card);
-  color: var(--foreground);
-  font-size: 0.8125rem;
-  text-decoration: none;
-}
-
-#graph-this a {
-  border-color: var(--ring);
-  border-left-color: var(--dg-state);
-}
-
-.dg-links a:hover {
-  background: var(--accent);
-}
-
-.dg-key {
-  display: block;
-  color: var(--muted-foreground);
-  font: 11.5px var(--font-mono);
-}
-
-.dg-link-title {
-  overflow-wrap: anywhere;
-}
-
-.dg-links li:is([data-s="done"], [data-s="canceled"]) .dg-link-title {
-  color: var(--muted-foreground);
-  text-decoration: line-through;
-}
-
-.dg-none {
-  color: var(--muted-foreground);
-  font-size: 0.8125rem;
-}
 
 /* ---- workflows: the list ---- */
 
@@ -8808,46 +8457,8 @@ dialog.glance > div > section.dg-around {
 
 /* ---- settings ---- */
 
-/* The tabs are links, one address each; at 390px they scroll sideways
-   rather than wrap into a second row. */
-.settings-tabs {
-  display: flex;
-  gap: var(--space-1);
-  overflow-x: auto;
-  overflow-y: hidden;
-  /* A shadow, not a border: a link pulled down over a border overflows the
-     box by a pixel, and a scrolling box then scrolls vertically too. */
-  box-shadow: inset 0 -1px var(--border);
-  margin-bottom: var(--space-4);
-  scrollbar-width: thin;
-}
-
-.settings-tabs a {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  min-height: var(--target);
-  padding: 0 12px;
-  border-bottom: 2px solid transparent;
-  color: var(--muted-foreground);
-  font-size: var(--text-small);
-  font-weight: 500;
-  text-decoration: none;
-  white-space: nowrap;
-}
-
-.settings-tabs a:hover {
-  color: var(--foreground);
-}
-
-.settings-tabs a[aria-current="page"] {
-  color: var(--foreground);
-  border-bottom-color: var(--primary);
-}
-
 /* ---- a task's changes ---- */
 
-.changes-page,
 .diff-file {
   min-width: 0;
 }
@@ -9281,12 +8892,6 @@ a.diff-num:focus-visible {
 /* A tab with its own head (API keys) keeps the tools beside its heading. */
 .settings-panel .page-title h2 {
   margin: 0;
-}
-
-/* A page inside a Settings tab: its name takes the old h1's place. */
-.settings-panel .issue-head h2 {
-  margin: 0;
-  flex: 1;
 }
 
 /* ---- pages of cards: validation, settings ---- */
@@ -11129,58 +10734,6 @@ a.diff-num:focus-visible {
   }
 }
 
-/* ---- a small window: one thing to look at over the blurred page ---- */
-
-dialog.glance {
-  --dialog-width: 680px;
-}
-
-dialog.glance > div {
-  display: flex;
-  flex-direction: column;
-  max-height: calc(100dvh - 64px);
-  gap: 0;
-  padding: 0;
-  overflow: hidden;
-  border-radius: 16px;
-}
-
-dialog.glance > div > header {
-  gap: 2px;
-  padding: 22px 60px 14px 26px;
-  text-align: left;
-}
-
-dialog.glance > div > header > h2 {
-  font-size: 1.125rem;
-  line-height: 1.35;
-  overflow-wrap: anywhere;
-}
-
-dialog.glance > div > section {
-  display: grid;
-  align-content: start;
-  gap: 16px;
-  min-height: 0;
-  padding: 4px 26px 24px;
-  overflow-y: auto;
-  scrollbar-width: thin;
-}
-
-dialog.glance > div > footer {
-  display: flex;
-  flex-flow: row wrap;
-  align-items: center;
-  gap: 8px;
-  padding: 14px 26px;
-  border-top: 1px solid var(--border);
-}
-
-dialog.glance > div > footer > .meta {
-  margin: 0 auto 0 0;
-  font-size: 0.78125rem;
-}
-
 /* ---- a window: many sections over the blurred page ---- */
 
 dialog.window {
@@ -11203,8 +10756,8 @@ dialog.window[data-size="small"] {
 }
 
 dialog.window[data-size="large"] {
-  width: min(1240px, calc(100vw - 48px));
-  height: min(820px, calc(100dvh - 56px));
+  width: min(1480px, calc(100vw - 96px));
+  height: min(940px, calc(100dvh - 72px));
 }
 
 dialog.window::backdrop {
@@ -11299,9 +10852,63 @@ dialog.window::backdrop {
   text-decoration: none;
 }
 
-.window-group > :is(a, button) > span:not(.meta, .badge) {
+.window-group > :is(a, button) > span:not(.meta, .badge, .project-tile) {
   flex: 1;
   min-width: 0;
+}
+
+/* The documents of a project are a tree. */
+.window-group > a[data-depth] > span:not(.project-tile) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.window-group > [data-depth="1"] { padding-left: 28px; }
+.window-group > [data-depth="2"] { padding-left: 44px; }
+.window-group > :is([data-depth="3"], [data-depth="4"]) { padding-left: 60px; }
+
+.window-group .project-tile {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+}
+
+.window-group .project-tile .icon {
+  width: 12px;
+  height: 12px;
+}
+
+/* Where the person came from, when a window was opened from a window. */
+.window-from {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: flex-start;
+  width: 100%;
+  min-height: var(--target);
+  margin: 0 0 var(--space-2);
+  padding: 0 8px;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: 0.8125rem;
+  text-align: left;
+}
+
+.window-from:hover {
+  color: var(--foreground);
+}
+
+.window-from span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .window-group .meta {
@@ -11368,7 +10975,8 @@ dialog.window::backdrop {
   gap: 22px;
   min-width: 0;
   padding: 24px 28px 28px;
-  overflow-y: auto;
+  /* A closed menu near the edge would give a bar to scroll sideways. */
+  overflow: hidden auto;
   scrollbar-color: var(--border) transparent;
   scrollbar-width: thin;
   outline: none;
@@ -11556,7 +11164,7 @@ button.window-back {
   border-top: 1px solid var(--border);
 }
 
-.window[data-dirty] .window-bar,
+.window:is([data-dirty], [data-editing]) .window-bar,
 .window-bar[data-new] {
   display: flex;
 }
@@ -11681,6 +11289,8 @@ button.window-back {
 .rows-contexts > li { grid-template-columns: 36px minmax(0, 1fr) auto auto 20px; }
 .rows-hooks > li { grid-template-columns: 36px minmax(0, 1fr) auto auto 20px; }
 .rows-people > li { grid-template-columns: 32px minmax(0, 1fr) auto; }
+.rows-revisions > li { grid-template-columns: minmax(0, 1fr) auto; }
+.rows-linked > li { grid-template-columns: auto minmax(0, 1fr) auto; }
 
 .rows-people > li > div {
   display: grid;
@@ -11801,6 +11411,11 @@ button.window-back {
   display: grid;
   flex: 1;
   min-width: 0;
+}
+
+.window-switches label > input[type="number"] {
+  flex: none;
+  width: 88px;
 }
 
 .window-switches strong {
@@ -12052,9 +11667,15 @@ button.window-back {
 
 .card-split {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 280px;
+  grid-template-columns: minmax(0, 1fr) 300px;
   align-items: start;
   gap: 32px;
+}
+
+@media (max-width: 1000px) {
+  .card-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .card-main {
@@ -12120,11 +11741,94 @@ fieldset[data-compact] .check-list {
 }
 
 .card-split .task-validation {
+  align-items: center;
   min-height: 36px;
+}
+
+.link-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 4px 8px;
+}
+
+/* A page of settings: the list of its sections stays at the left. */
+.set-page {
+  display: grid;
+  grid-template-columns: 232px minmax(0, 1fr);
+  align-items: start;
+  gap: var(--space-6);
+}
+
+.set-nav {
+  position: sticky;
+  top: calc(var(--topbar-height) + var(--space-4));
+}
+
+.set-nav .window-group:first-child > p {
+  padding-top: 0;
+}
+
+.set-page > .settings-panel {
+  min-width: 0;
+  margin: 0;
+}
+
+.set-body {
+  min-width: 0;
+  padding: var(--space-5);
+  font-size: 0.875rem;
+}
+
+.set-body > .window-body {
+  max-width: 760px;
+  padding: 0;
+  overflow: visible;
+}
+
+.set-body .window-head {
+  padding-right: 0;
+}
+
+.set-body .window-switches > label:last-child {
+  border-bottom: 0;
+}
+
+.set-body > .window-bar {
+  position: sticky;
+  bottom: 0;
+  margin: var(--space-4) calc(-1 * var(--space-5)) calc(-1 * var(--space-5));
+  padding: var(--space-3) var(--space-5);
+  border-radius: 0 0 var(--radius-xl) var(--radius-xl);
+  background: var(--card);
+}
+
+@media (max-width: 760px) {
+  .set-page {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-3);
+  }
+
+  .set-nav {
+    position: static;
+  }
+
+  /* Either the list or the section picked in it. */
+  #project-settings[data-picked] > .set-nav,
+  #project-settings:not([data-picked]) > .set-body,
+  #sections:not(:target),
+  #sections:target + .settings-panel {
+    display: none;
+  }
+
+  .settings-panel > .window-back {
+    margin-bottom: var(--space-3);
+  }
 }
 
 .card-split .task-validation > :not(.label) {
   grid-column: 2;
+  margin: 0;
   padding-left: 10px;
   font-size: 0.8125rem;
 }
@@ -12259,10 +11963,6 @@ fieldset[data-compact][data-all] .check-list {
   display: none;
 }
 
-.window .run-page {
-  grid-template-rows: auto auto auto auto auto auto 1fr;
-}
-
 .window .run-head h1 {
   font-size: 1.125rem;
 }
@@ -12275,10 +11975,6 @@ fieldset[data-compact][data-all] .check-list {
 .window .artifacts-part[data-one] > .artifact-index,
 .window .artifacts-part:not([data-one]) > .artifact-one,
 .window .change-pair > .btn {
-  display: none;
-}
-
-.artifacts-page .artifact-one > .window-back {
   display: none;
 }
 
@@ -12463,34 +12159,6 @@ fieldset[data-compact][data-all] .check-list {
   }
 }
 
-/* ---- card page tabs ---- */
-
-/* The page does not shift sideways when a short panel loses the scrollbar. */
-html:has(article.issue) {
-  scrollbar-gutter: stable;
-}
-
-.card-tabs > [role="tabpanel"] {
-  min-width: 0;
-}
-
-article.issue .card-tabs > [role="tablist"] {
-  width: 100%;
-  border-bottom: 1px solid var(--border);
-}
-
-article.issue .card-tabs > [role="tablist"] > [role="tab"] {
-  flex: none;
-  min-height: var(--target);
-  color: var(--muted-foreground);
-  text-decoration: none;
-}
-
-article.issue .card-tabs > [role="tablist"] > [role="tab"][aria-selected="true"],
-article.issue .card-tabs > [role="tablist"] > [role="tab"]:hover {
-  color: var(--foreground);
-}
-
 /* ---- menus ---- */
 
 /* The library fades a closed menu out, and its entries would take clicks until
@@ -12514,16 +12182,6 @@ article.issue .card-tabs > [role="tablist"] > [role="tab"]:hover {
 /* A long name wraps, and a pill that tall reads as a blob. */
 .issue-side .check-list .chip {
   border-radius: var(--radius-small);
-}
-
-.issue-main #documents {
-  padding: var(--space-2) var(--space-3);
-}
-
-.issue-main .links-list .btn.danger:not(:hover, :focus-visible) {
-  border-color: transparent;
-  background: none;
-  color: var(--muted-foreground);
 }
 
 .val-cmdline code#mcp-endpoint {
@@ -13116,15 +12774,6 @@ form[data-form="mcp-key"] > .btn {
 
 /* ---- a task's artifacts ---- */
 
-.artifacts-page {
-  min-width: 0;
-}
-
-.tab-count {
-  color: var(--muted-foreground);
-  font-variant-numeric: tabular-nums;
-}
-
 .artifact-history {
   display: grid;
   gap: var(--space-2);
@@ -13321,10 +12970,6 @@ form[data-form="mcp-key"] > .btn {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  /* ---- coordinator ---- */
-  .window-switches label > input[type="number"] {
-    width: 6rem;
-  }
 }
 
 /* ---- the chats of a card ---- */
@@ -13343,3 +12988,9 @@ form[data-form="mcp-key"] > .btn {
 .plan-summary > .alert { flex-basis: 100%; }
 .card-chat-foot { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .card-chat-foot .meta { flex: 1; }
+
+#touches .btn {
+  height: auto;
+  padding: 0;
+  font-size: inherit;
+}

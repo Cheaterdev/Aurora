@@ -1114,7 +1114,7 @@ async fn the_run_pages_show_the_run_escaped_and_with_a_cancel_button_while_it_is
     );
     assert!(!page.body.contains("<script>alert"), "escaped everywhere");
     assert!(!page.body.contains(" style="), "no inline style");
-    assert!(page.body.contains("data-run-id=\"") && page.body.contains("data-page=\"run\""));
+    assert!(page.body.contains("data-run-id=\"") && page.body.contains("data-served open"));
     assert!(
         page.body.contains("data-ts="),
         "times are localized by the script"
@@ -1134,16 +1134,8 @@ async fn the_run_pages_show_the_run_escaped_and_with_a_cancel_button_while_it_is
         live.body
     );
     let issue = server.page("/p/AA/2").await;
-    assert!(issue.body.contains("id=\"runs\""));
+    assert!(issue.body.contains("<section class=\"runs\" id=\"runs\""));
     assert!(issue.body.contains(&format!("href=\"/p/AA/runs/{id}\"")));
-    let fragment = server.page("/p/AA/2/runs").await;
-    assert!(
-        fragment
-            .body
-            .starts_with("<section class=\"runs\" id=\"runs\""),
-        "{}",
-        fragment.body
-    );
     let other_issue = server.page("/p/AA/1").await;
     assert!(other_issue.body.contains("No runs yet."));
 

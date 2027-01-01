@@ -396,7 +396,7 @@ fn since_review(data: &ChangesData, change: &Change, from: &str, to: &str) -> Ma
     }
 }
 
-/// What the tab holds, on the card's page and in its window on the board.
+/// What the Changes section of a card's window holds.
 /// `diff` is `None` when the task has no change or no revision yet.
 pub fn part(data: &ChangesData, diff: Option<&Result<ChangeDiff, DiffError>>) -> Markup {
     let key = data.project.key.as_str();

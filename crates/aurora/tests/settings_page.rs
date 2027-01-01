@@ -189,29 +189,36 @@ fn fact<'a>(body: &'a str, id: &str) -> &'a str {
     &body[start..start + body[start..].find("</div>").unwrap()]
 }
 
+/// Whether the list of sections links `tab`, as the shown one or another.
+fn listed(body: &str, tab: &str, name: &str, current: bool) -> bool {
+    let mark = if current {
+        " aria-current=\"page\""
+    } else {
+        ""
+    };
+    body.split(&format!("href=\"/settings/{tab}\"{mark}>"))
+        .skip(1)
+        .filter_map(|rest| rest.split("</a>").next())
+        .any(|entry| entry.contains(&format!("<span>{name}</span>")))
+}
+
 #[tokio::test]
-async fn settings_opens_on_the_network_tab_and_every_tab_has_an_address() {
+async fn settings_opens_on_the_teams_and_every_section_has_an_address() {
     let server = Server::start().await;
     let owner = server.owner.clone();
     let index = server.get("/settings", &owner).await;
     assert_eq!(index.status, 303, "{}", index.body);
-    assert!(index.head.contains("location: /settings/network"));
+    assert!(index.head.contains("location: /settings/teams#sections"));
 
     for (tab, name) in TABS {
         let page = server.get(&format!("/settings/{tab}"), &owner).await;
         assert_eq!(page.status, 200, "{tab}: {}", page.body);
         assert!(page.head.contains("cache-control: no-store"));
-        // The tab bar links every tab; this one is marked current.
-        assert!(
-            page.body.contains(&format!(
-                "href=\"/settings/{tab}\" aria-current=\"page\">{name}</a>"
-            )),
-            "{tab}"
-        );
+        // The list links every section; this one is marked current.
+        assert!(listed(&page.body, tab, name, true), "{tab}");
         for (other, other_name) in TABS.iter().filter(|(t, _)| *t != tab) {
             assert!(
-                page.body
-                    .contains(&format!("href=\"/settings/{other}\">{other_name}</a>")),
+                listed(&page.body, other, other_name, false),
                 "{tab}: {other} is not current"
             );
         }
@@ -464,15 +471,9 @@ async fn a_member_sees_only_the_keys_and_appearance_tabs() {
         keys.body
             .contains("href=\"/settings\" aria-current=\"page\"")
     );
-    assert!(
-        keys.body
-            .contains("href=\"/settings/keys\" aria-current=\"page\">API keys</a>")
-    );
-    assert!(
-        keys.body
-            .contains("href=\"/settings/appearance\">Appearance</a>")
-    );
-    assert!(keys.body.contains("href=\"/settings/mcp\">MCP</a>"));
+    assert!(listed(&keys.body, "keys", "API keys", true));
+    assert!(listed(&keys.body, "appearance", "Appearance", false));
+    assert!(listed(&keys.body, "mcp", "MCP", false));
     let appearance = server.get("/settings/appearance", &member).await;
     assert_eq!(appearance.status, 200, "{}", appearance.body);
     for (tab, _) in TABS
@@ -548,10 +549,7 @@ async fn teams_and_workers_are_tabs_and_their_old_addresses_lead_there() {
     );
     let page = server.get(&team, &owner).await;
     assert_eq!(page.status, 200, "{}", page.body);
-    assert!(
-        page.body
-            .contains("href=\"/settings/teams\" aria-current=\"page\">Teams</a>")
-    );
+    assert!(listed(&page.body, "teams", "Teams", true));
     assert!(page.body.contains("id=\"settings-tab-heading\""));
     assert!(!page.body.contains("href=\"/agents\""));
 
@@ -1026,10 +1024,7 @@ async fn the_appearance_tab_saves_a_person_s_own_theme_once_per_request_id() {
     assert_eq!(tab.status, 200, "{}", tab.body);
     assert!(tab.head.contains("cache-control: no-store"));
     assert_eq!(text_of(&tab.body, "settings-tab-heading"), "Appearance");
-    assert!(
-        tab.body
-            .contains("href=\"/settings/appearance\" aria-current=\"page\">Appearance</a>")
-    );
+    assert!(listed(&tab.body, "appearance", "Appearance", true));
     // The existing theme form, sent back to this tab; one h1, the page's.
     assert!(
         tab.body

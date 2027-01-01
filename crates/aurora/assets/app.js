@@ -7,7 +7,10 @@
 
   var body = document.body;
   var page = body.dataset.page;
-  var project = body.dataset.project || '';
+  // The project of the page, and the one the actions are about: that of the
+  // open window while there is one.
+  var pageProject = body.dataset.project || '';
+  var project = pageProject;
 
   function $(selector, root) { return (root || document).querySelector(selector); }
   function $$(selector, root) { return Array.prototype.slice.call((root || document).querySelectorAll(selector)); }
@@ -145,32 +148,390 @@
     return template.content.firstElementChild;
   }
 
-  // ---- the card window ----
+  // ---- things opened over the page ----
 
-  // A card opened from the board is shown in a window over it; the server draws
-  // what is in the window. `panelCard` names the card while the window is open.
-  var panelCard = null;
-  var panelLoad = 0;
-  // The empty window, and what waits for the answer about typed text.
-  var panelBlank = null;
-  var panelNext = null;
+  // A card, a document or a team opens in a window over whatever page the
+  // person is on, and closing it leaves them there. There is one window at a
+  // time: a link from one to another puts the other in its place, with the way
+  // back on top of its list. The address keeps what is open after the `#`.
 
-  // The card the issue actions are about: the page's own, or the panel's.
-  function cardNumber() {
-    if (page === 'issue') { return body.dataset.issueNumber; }
-    return panelCard ? panelCard.number : null;
+  // What is open: { kind: 'card', 'doc' or 'team', href, dialog }.
+  var thing = null;
+  // What the person came through, as { href, part, name }.
+  var trail = [];
+  // What had the focus before the first window, and the page's own `#`.
+  var opener = null;
+  var homeHash = '';
+  var thingTicket = 0;
+  // What waits for the answer about typed text.
+  var leaveNext = null;
+  // The page behind shows something that has changed and does not follow.
+  var behindStale = false;
+  var NOT_OPENED = 'This could not be opened. It may be gone, or the server cannot be reached.';
+
+  // What an address leads to when that is a window; null for a page.
+  function thingAt(address) {
+    var url = new URL(address, location.href);
+    if (url.origin !== location.origin) { return null; }
+    var path = url.pathname;
+    var found = /^\/p\/(\w+)\/(\d+)(?:\/(changes|artifacts))?$/.exec(path);
+    if (found) {
+      return {
+        kind: 'card', project: found[1], number: found[2], part: found[3] || 'task',
+        address: found[3] ? path + url.search + url.hash : '', anchor: found[3] ? '' : url.hash.slice(1)
+      };
+    }
+    found = /^\/p\/(\w+)\/runs\/(\d+)$/.exec(path);
+    if (found) { return { kind: 'run', project: found[1], address: path }; }
+    found = /^(\/p\/\w+\/documents\/\d+)(\/history(\/\d+)?)?$/.exec(path);
+    if (found) {
+      return { kind: 'doc', href: found[1], part: found[2] ? 'history' : 'text', address: found[3] ? path : '' };
+    }
+    found = url.hash && /^\/p\/(\w+)$/.exec(path);
+    var card = found && /^#card-(\d+)\/([\w-]+)$/.exec(url.hash);
+    if (card) { return { kind: 'card', project: found[1], number: card[1], part: card[2] }; }
+    if (/^\/agents\/\d+$/.test(path)) { return { kind: 'team', href: path }; }
+    var team = path === '/settings/teams' && url.searchParams.get('team');
+    if (team) { return { kind: 'team', href: path + '?team=' + team, part: url.searchParams.get('section') || '' }; }
+    return null;
   }
 
-  function cardShown() { return cardNumber() !== null; }
+  // The window the page's own `#` names.
+  function thingNamed(hash) {
+    var found = /^#card-(?:([A-Z0-9]+)-)?(\d+)\/([\w-]+)$/.exec(hash);
+    if (found && (found[1] || pageProject)) {
+      return { kind: 'card', project: found[1] || pageProject, number: found[2], part: found[3] };
+    }
+    found = /^#doc-([A-Z0-9]+)-(\d+)\/([\w-]*)$/.exec(hash);
+    if (found) { return { kind: 'doc', href: '/p/' + found[1] + '/documents/' + found[2], part: found[3] }; }
+    found = /^#team-window-(\d+)\/([\w-]*)$/.exec(hash);
+    return found ? { kind: 'team', href: '/settings/teams?team=' + found[1], part: found[2] } : null;
+  }
 
-  // After a change that redraws the whole card.
-  function reloadCard() {
-    if (page !== 'issue' && $('#card-panel')) {
-      if (panelCard) { loadPanel(panelCard); }
+  function cardHref(key, number) { return '/p/' + key + '/' + number; }
+
+  function thingIs(at) {
+    return !!thing && thing.href === (at.kind === 'card' ? cardHref(at.project, at.number) : at.href);
+  }
+
+  // `how.back`: the way back was taken. `how.beside`: one of the same list.
+  // Neither adds to what the person came through.
+  function openThing(at, how) {
+    if (at.kind === 'run') { openRun(at, how); return; }
+    if (thingIs(at)) { showInThing(at); return; }
+    leaveThing(function () { showThing(at, how || {}); });
+  }
+
+  // Only the run itself says which card it belongs to.
+  function openRun(at, how) {
+    var ticket = ++thingTicket;
+    fetchFragment(at.address).then(function (html) {
+      if (ticket !== thingTicket) { return; }
+      var part = html && partOf(html);
+      if (!part || !part.dataset.issueNumber) { toast(NOT_OPENED, 'error'); return; }
+      openThing({ kind: 'card', project: at.project, number: part.dataset.issueNumber, part: 'runs', address: at.address }, how);
+    });
+  }
+
+  function showThing(at, how) {
+    var ticket = ++thingTicket;
+    if (at.kind === 'card') { openPanel(at, how); return; }
+    fetchFragment(at.href).then(function (html) {
+      if (ticket !== thingTicket) { return; }
+      var holder = holderOf(html);
+      if (!holder) { toast(NOT_OPENED, 'error'); return; }
+      placeThing(holder, at, how);
+    });
+  }
+
+  // Another part of what is already open.
+  function showInThing(at) {
+    var dialog = thing.dialog;
+    if (thing.kind === 'card') {
+      if (at.anchor && showInCard(at.anchor)) { return; }
+      if (!at.address) { showPart(dialog, at.part); return; }
+      afterDraft(cardSection(at.part), function () { openCardPart(at.part, at.address); });
+    } else if (at.address) {
+      openRevision(at.address);
+    } else {
+      if (at.part === 'history') { showList($('[data-section="history"]', dialog)); }
+      showPart(dialog, at.part || '');
+    }
+  }
+
+  // The holder of a window out of what the server sent.
+  function holderOf(html) {
+    var holder = html && new DOMParser().parseFromString(html, 'text/html').querySelector('[data-thing]');
+    return holder ? document.importNode(holder, true) : null;
+  }
+
+  // Notes what is opened and where from; the window before it goes.
+  function enterThing(next, how) {
+    var before = thing;
+    if (!before) {
+      trail = [];
+      opener = document.activeElement;
+      homeHash = /^#[\w-]+\/[\w-]*$/.test(location.hash) ? '' : location.hash;
+      behindStale = false;
+    } else if (!how.back && !how.beside && before.href !== next.href) {
+      trail.push({ href: before.href, part: shownPart(before.dialog), name: $('.window-about strong', before.dialog).textContent });
+    }
+    thing = next;
+    project = next.project || pageProject;
+    connectWindow(next.project || '');
+    // A modal dialog covers the rest of the page, messages included.
+    next.dialog.appendChild($('#toasts'));
+    if (!next.dialog.open) { next.dialog.showModal(); }
+    if (!before || before.dialog === next.dialog) { return; }
+    if (before.kind === 'card') { dropCard(); } else { before.dialog.close(); before.holder.remove(); }
+  }
+
+  // Puts a document or a team on the screen.
+  function placeThing(holder, at, how) {
+    var fresh = $('dialog.window', holder);
+    var next = {
+      kind: fresh.id === 'doc-window' ? 'doc' : 'team', href: holder.dataset.thing,
+      project: holder.dataset.projectKey, holder: holder, dialog: fresh
+    };
+    if (thing && thing.dialog.id === fresh.id) {
+      // The next document takes the place of this one; the window stays.
+      next.holder = thing.holder;
+      next.dialog = thing.dialog;
+      enterThing(next, how);
+      redrawThing(holder);
+    } else {
+      $$('[data-thing]').forEach(function (old) { if (old !== holder && !(thing && thing.holder === old)) { old.remove(); } });
+      if (!holder.isConnected) { body.appendChild(holder); }
+      enterThing(next, how);
+      dressThing(holder);
+    }
+    if (at.part || !shownPart(next.dialog)) { showPart(next.dialog, at.part || ''); }
+    else { showPart(next.dialog); next.dialog.setAttribute('data-picked', ''); }
+    showTrail();
+    if (at.address && next.kind === 'doc') { openRevision(at.address); }
+    $('.window-body', next.dialog).focus({ preventScroll: true });
+  }
+
+  function dressThing(root) {
+    colorize(root);
+    localizeTimes(root);
+    startAgentForm();
+    keepRefused(thing.dialog);
+  }
+
+  // Fresh content for the open window, which itself stays.
+  function redrawThing(holder) {
+    var dialog = thing.dialog;
+    var fresh = $('dialog.window', holder);
+    var beside = dialog.parentElement;
+    ['aria-label', 'data-address'].forEach(function (name) {
+      if (fresh.hasAttribute(name)) { dialog.setAttribute(name, fresh.getAttribute(name)); }
+    });
+    dialog.removeAttribute('data-dirty');
+    dialog.removeAttribute('data-editing');
+    var others = Array.from(fresh.parentElement.children).filter(function (other) { return other !== fresh; });
+    dialog.replaceChildren.apply(dialog, Array.from(fresh.childNodes).concat($('#toasts')));
+    Array.from(beside.children).forEach(function (other) { if (other !== dialog) { other.remove(); } });
+    others.forEach(function (other) { beside.appendChild(other); });
+    dressThing(beside);
+  }
+
+  // Draws the open document or team again where the person is in it. `part`
+  // shows that section instead.
+  function refreshThing(part) {
+    var open = thing;
+    if (!open || open.kind === 'card') { return Promise.resolve(); }
+    return fetchFragment(open.href).then(function (html) {
+      if (thing !== open) { return; }
+      var holder = holderOf(html);
+      if (!holder) { toast('This could not be loaded again.', 'error'); return; }
+      redrawKept(holder, part);
+    });
+  }
+
+  function redrawKept(holder, part) {
+    var dialog = thing.dialog;
+    var name = part || shownPart(dialog);
+    var picked = dialog.hasAttribute('data-picked');
+    var top = part ? 0 : $('.window-body', dialog).scrollTop;
+    var focused = dialog.contains(document.activeElement) ? document.activeElement.id : '';
+    var one = !part && $('[data-section="history"][data-loaded] > [data-part]', dialog);
+    redrawThing(holder);
+    var section = one && $('[data-section="history"]', dialog);
+    if (section) {
+      section.setAttribute('data-loaded', '');
+      showLoaded(section, one);
+    }
+    showPart(dialog, name);
+    dialog.toggleAttribute('data-picked', picked);
+    showTrail();
+    $('.window-body', dialog).scrollTop = top;
+    var target = (focused && document.getElementById(focused)) || $('.window-body', dialog);
+    target.focus({ preventScroll: true });
+  }
+
+  // The way back, on top of the list.
+  function showTrail() {
+    var nav = $('.window-nav', thing.dialog);
+    var old = $('.window-from', nav);
+    if (old) { old.remove(); }
+    if (!trail.length) { return; }
+    var back = document.createElement('button');
+    back.type = 'button';
+    back.className = 'window-from';
+    back.dataset.action = 'window-from';
+    var name = document.createElement('span');
+    name.textContent = '← ' + trail[trail.length - 1].name;
+    back.appendChild(name);
+    nav.insertBefore(back, nav.firstChild);
+  }
+
+  function goBack() {
+    leaveThing(function () {
+      var last = trail.pop();
+      var at = thingAt(last.href);
+      at.part = last.part;
+      showThing(at, { back: true });
+    });
+  }
+
+  // Runs `then` at once, or after the person said that typed text may go.
+  function leaveThing(then) {
+    if (!thing) { then(); return; }
+    var dialog = thing.dialog;
+    // A field saves when it loses the focus.
+    if (document.activeElement && dialog.contains(document.activeElement)) { document.activeElement.blur(); }
+    if (thing.kind === 'card') {
+      afterDraft(dialog, then);
+    } else if (dialog.hasAttribute('data-dirty')) {
+      leaveNext = then;
+      document.getElementById(dialog.id + '-leave').showModal();
+    } else {
+      then();
+    }
+  }
+
+  function closeThing() {
+    leaveThing(function () {
+      if (!thing) { return; }
+      var dialog = thing.dialog;
+      dialog.close();
+      // The `close` event only comes with a later frame: do not wait for it.
+      if (thing && thing.dialog === dialog) { thingClosed(); }
+    });
+  }
+
+  // The window is gone: the page is as it was.
+  function thingClosed() {
+    var closed = thing;
+    thing = null;
+    trail = [];
+    leaveNext = null;
+    thingTicket += 1;
+    project = pageProject;
+    connectWindow('');
+    body.appendChild($('#toasts'));
+    if (closed.kind === 'card') {
+      dropCard();
+    } else {
+      // It stays while it fades, unless something else is opened.
+      setTimeout(function () { if (!thing || thing.holder !== closed.holder) { closed.holder.remove(); } }, LEAVE_MS);
+    }
+    keepAddress(homeHash);
+    if (/^#chain-/.test(homeHash)) { window.dispatchEvent(new HashChangeEvent('hashchange')); }
+    if (behindStale) { location.reload(); return; }
+    // By number: a live update may have replaced the card that was clicked.
+    var number = closed.kind === 'card' && closed.project === pageProject && closed.href.split('/').pop();
+    var link = (opener && opener !== body && opener.isConnected && opener) ||
+      (number && ($('#board .card[data-number="' + number + '"] .card-link') || $('#board a[data-card="' + number + '"]')));
+    if (link) { link.focus({ preventScroll: true }); }
+    refreshBoard(false);
+  }
+
+  // The plain address of what is shown, for somebody else.
+  function copyThingLink() {
+    var address = thing.href;
+    var part = shownPart(thing.dialog);
+    if (thing.kind === 'card') {
+      if (part === 'changes' || part === 'artifacts') { address += '/' + part; }
+      if (part === 'runs' && shownRun()) { address = '/p/' + project + '/runs/' + shownRun(); }
+    } else if (part === 'history') {
+      address += '/history';
+    }
+    if (!navigator.clipboard) { toast(location.origin + address); return; }
+    navigator.clipboard.writeText(location.origin + address)
+      .then(function () { toast('Link copied.'); }, function () { toast(location.origin + address); });
+  }
+
+  function plainClick(event) {
+    return !event.defaultPrevented && event.button === 0 && !event.ctrlKey && !event.metaKey &&
+      !event.shiftKey && !event.altKey;
+  }
+
+  // The link a plain click would follow in this tab. Links in a drawing have
+  // no usable `target` and `href` of their own, so the attributes are read.
+  function linkOf(event) {
+    var link = plainClick(event) && event.target.closest && event.target.closest('a[href]');
+    return link && !link.hasAttribute('target') && !link.hasAttribute('download') &&
+      !link.hasAttribute('data-leave') ? link : null;
+  }
+
+  function startThings() {
+    startPanel();
+    document.addEventListener('click', function (event) {
+      var link = linkOf(event);
+      var at = link && thingAt(link.getAttribute('href'));
+      if (!at) { return; }
+      event.preventDefault();
+      if (link.dataset.part) { at.part = link.dataset.part; }
+      if (commandOpen()) { closeCommand(); }
+      openThing(at, { beside: !!link.closest('.doc-window .window-nav') });
+    });
+    document.addEventListener('click', function (event) {
+      var button = event.target.closest && event.target.closest('.window [data-action]');
+      var action = button && button.dataset.action;
+      if (action === 'window-from') { goBack(); }
+      else if (action === 'copy-window-link') { copyThingLink(); }
+      else if (action === 'doc-revisions') { showList(button.closest('[data-section]')); }
+    });
+    document.addEventListener('submit', sendTeamForm);
+    // An address of a thing was opened itself: the page behind is the one drawn.
+    var served = $('[data-thing]');
+    var at = thingAt(location.href) || (served && { part: '' }) || null;
+    var panel = $('#card-panel');
+    if (panel && panel.hasAttribute('data-served')) {
+      history.replaceState(history.state, '', '/p/' + pageProject);
+      serveCard(at && at.kind === 'card' ? (at.address && at.address.split('#')[1]) || at.anchor : '');
       return;
     }
-    location.reload();
+    if (served) {
+      var named = thingNamed(location.hash);
+      if (named && named.href === served.dataset.thing && named.part) { at.part = named.part; }
+      var doc = $('#doc-window', served);
+      history.replaceState(history.state, '', doc ? documentsPath() : '/settings/teams');
+      // The server has drawn the revision the address names.
+      placeThing(served, { part: at.part }, {});
+      return;
+    }
+    at = thingNamed(location.hash);
+    if (at) { openThing(at); }
   }
+
+  // ---- the card window ----
+
+  // The card whose window is open; the server draws what is in the window.
+  var panelCard = null;
+  var panelLoad = 0;
+  // The empty window.
+  var panelBlank = null;
+
+  // The card the actions are about.
+  function cardNumber() { return panelCard ? panelCard.number : null; }
+
+  function cardShown() { return panelCard !== null; }
+
+  // After a change that redraws the whole card.
+  function reloadCard() { if (panelCard) { loadPanel(panelCard); } }
 
   function stopOutputIn(root) {
     var output = root && $('#run-output', root);
@@ -183,11 +544,12 @@
   function showCard(card, html) {
     var panel = $('#card-panel');
     var old = $('.window-box', panel);
-    var fresh = new DOMParser().parseFromString(html, 'text/html').querySelector('.window-box');
+    var fresh = new DOMParser().parseFromString(html, 'text/html').querySelector('.window-box[data-issue-number]');
     if (!fresh || fresh.dataset.issueNumber !== card.number) { return false; }
     fresh = document.importNode(fresh, true);
-    var name = card.loaded ? shownPart(panel) : card.part;
-    var scroll = card.loaded ? $('.window-body', old).scrollTop : 0;
+    var first = !card.loaded;
+    var name = first ? card.part : shownPart(panel);
+    var scroll = first ? 0 : $('.window-body', old).scrollTop;
     var focused = old.contains(document.activeElement) ? document.activeElement.id : '';
     var section = $('[data-section="' + name + '"]', fresh);
     var kept = section && $('[data-section="' + name + '"][data-loaded] > [data-part]', old);
@@ -196,21 +558,28 @@
       showLoaded(section, kept);
     }
     old.replaceWith(fresh);
-    card.id = fresh.dataset.issueId;
-    card.loaded = true;
-    panel.setAttribute('aria-label', 'Card ' + fresh.dataset.title);
-    colorize(fresh);
-    localizeTimes(fresh);
-    $$('[data-field]', fresh).forEach(remember);
+    cardDrawn(card, fresh);
     var picked = panel.hasAttribute('data-picked');
-    showPart(panel, section ? name : 'task');
+    if (first && section && card.address) { openCardPart(name, card.address); }
+    else { showPart(panel, section ? name : 'task'); }
     panel.toggleAttribute('data-picked', picked);
+    showTrail();
     $('.window-body', panel).scrollTop = scroll;
+    if (first && card.anchor) { showInCard(card.anchor); }
     // The redraw may have taken the focused control with it.
     var target = (focused && document.getElementById(focused)) ||
       (!panel.contains(document.activeElement) && $('.window-body', panel));
     if (target) { target.focus({ preventScroll: true }); }
     return true;
+  }
+
+  function cardDrawn(card, box) {
+    card.id = box.dataset.issueId;
+    card.loaded = true;
+    $('#card-panel').setAttribute('aria-label', 'Card ' + box.dataset.title);
+    colorize(box);
+    localizeTimes(box);
+    $$('[data-field]', box).forEach(remember);
   }
 
   function loadPanel(card) {
@@ -221,8 +590,9 @@
       if (ticket !== panelLoad || panelCard !== card) { return; }
       card.loading = false;
       if (!html || !showCard(card, html)) {
-        // The full page says what is wrong.
-        location.href = card.href;
+        if (card.loaded) { toast('The card could not be loaded again.', 'error'); return; }
+        if (trail.length) { goBack(); } else { closeThing(); }
+        toast(NOT_OPENED, 'error');
         return;
       }
       // Something changed while the page was on its way.
@@ -230,27 +600,52 @@
     });
   }
 
-  function openPanel(number, href, part) {
+  function newPanelCard(at) {
+    return {
+      number: String(at.number), project: at.project, href: cardHref(at.project, at.number), part: at.part || 'task',
+      address: at.address || '', anchor: at.anchor || '', id: null, loaded: false, loading: false, missed: false
+    };
+  }
+
+  // `at` as `thingAt` gives it.
+  function openPanel(at, how) {
     var panel = $('#card-panel');
+    var card = newPanelCard(at);
     stopOutputIn(panel);
-    panelCard = { number: number, href: href, part: part || 'task', id: null, loaded: false, loading: false, missed: false };
+    enterThing({ kind: 'card', href: card.href, project: card.project, dialog: panel }, how || {});
+    panelCard = card;
     commentsWanted = false;
     $('.window-box', panel).replaceWith(panelBlank.cloneNode(true));
-    panel.dataset.address = 'card-' + number;
+    panel.dataset.address = 'card-' + card.project + '-' + card.number;
     // On a phone a card opens on what it says, not on the list.
     panel.setAttribute('data-picked', '');
-    // A modal dialog covers the rest of the page, messages included.
-    panel.appendChild($('#toasts'));
-    if (!panel.open) { panel.showModal(); }
     $('.window-body', panel).focus();
-    loadPanel(panelCard);
+    loadPanel(card);
+  }
+
+  // The card the server has drawn into the window already.
+  function serveCard(anchor) {
+    var panel = $('#card-panel');
+    var box = $('.window-box', panel);
+    var card = newPanelCard({ project: box.dataset.projectKey, number: box.dataset.issueNumber });
+    panel.removeAttribute('data-served');
+    panel.removeAttribute('open');
+    enterThing({ kind: 'card', href: card.href, project: card.project, dialog: panel }, {});
+    panelCard = card;
+    panel.dataset.address = 'card-' + card.project + '-' + card.number;
+    cardDrawn(card, box);
+    var part = $('[data-section]:not([hidden]) > [data-part]', box);
+    if (part) { dressPart(part); }
+    showPart(panel);
+    panel.setAttribute('data-picked', '');
+    $('.window-body', panel).focus({ preventScroll: true });
+    if (anchor) { showInCard(anchor); }
   }
 
   function openNewCard(number) {
-    var panel = $('#card-panel');
-    // The person may have opened a card or the search while the board loaded.
-    if (!panel || typeof panel.showModal !== 'function' || panelCard || commandOpen()) { return; }
-    openPanel(String(number), '/p/' + encodeURIComponent(project) + '/' + number);
+    // The person may have opened something while the board loaded.
+    if (thing || commandOpen()) { return; }
+    openPanel({ project: project, number: number });
   }
 
   // Typed text that closing would throw away. A field with `data-field` saves
@@ -265,39 +660,20 @@
   // Does it at once, or after the person said that typed text may go.
   function afterDraft(root, then) {
     if (!panelDraft(root)) { then(); return; }
-    panelNext = then;
+    leaveNext = then;
     $('#card-panel-leave').showModal();
   }
 
-  function closePanel() {
-    var panel = $('#card-panel');
-    if (!panel || !panel.open) { return; }
-    // A field saves when it loses the focus.
-    if (document.activeElement && panel.contains(document.activeElement)) { document.activeElement.blur(); }
-    afterDraft(panel, function () {
-      panel.close();
-      // The `close` event only comes with a later frame: do not wait for it.
-      panelClosed();
-    });
-  }
-
-  function panelClosed() {
-    if (!panelCard) { return; }
-    var number = panelCard.number;
+  function dropCard() {
     var panel = $('#card-panel');
     stopOutputIn(panel);
     panelCard = null;
-    panelNext = null;
     commentsWanted = false;
-    // The card stays while the window fades, unless it is opened again.
+    if (panel.open) { panel.close(); }
+    // The card stays while the window fades, unless one is opened again.
     setTimeout(function () {
       if (!panelCard) { $('.window-box', panel).replaceWith(panelBlank.cloneNode(true)); }
     }, LEAVE_MS);
-    body.appendChild($('#toasts'));
-    // By number: a live update may have replaced the card that was clicked.
-    var link = $('#board .card[data-number="' + number + '"] .card-link') || $('#board a[data-card="' + number + '"]');
-    if (link) { link.focus(); }
-    refreshBoard(false);
   }
 
   function cardSection(name) { return $('[data-section="' + name + '"]', $('#card-panel')); }
@@ -311,10 +687,8 @@
     showPart($('#card-panel'), name);
     return loadPart(section, href).then(function (fresh) {
       if (!fresh || panelCard !== card) { return; }
-      // A run of another card is no part of this one.
-      if (fresh.dataset.issueNumber && fresh.dataset.issueNumber !== card.number) { location.href = href; return; }
       var target = hash && document.getElementById(hash);
-      if (target && fresh.contains(target)) { showLow(target); }
+      if (target && fresh.contains(target)) { showInCard(hash); }
     });
   }
 
@@ -323,34 +697,14 @@
     if (target.getBoundingClientRect().top > window.innerHeight * 0.6) { target.scrollIntoView({ block: 'center' }); }
   }
 
-  // Back from one run to the runs of the card.
-  function showRuns() {
-    var section = cardSection('runs');
+  // Back from one of a list, a run or a revision, to the list.
+  function showList(section) {
+    var list = $(':scope > [data-list]', section);
+    if (!list) { return; }
     stopOutputIn(section);
-    $(':scope > [data-list]', section).hidden = false;
+    list.hidden = false;
     $(':scope > [data-part]', section).hidden = true;
     section.removeAttribute('data-loaded');
-  }
-
-  // Shows what a link leads to inside the window; false for a link that leaves.
-  function followInCard(link) {
-    var url = new URL(link.href);
-    var base = '/p/' + encodeURIComponent(project) + '/';
-    if (url.origin !== location.origin) { return false; }
-    if (link.getAttribute('href').charAt(0) === '#') { return showInCard(url.hash.slice(1)); }
-    if (url.pathname.indexOf(base) !== 0) { return false; }
-    var rest = url.pathname.slice(base.length).split('/');
-    var name = null;
-    if (rest.length === 1 && /^\d+$/.test(rest[0])) {
-      if (rest[0] === panelCard.number) { showPart($('#card-panel'), 'task'); }
-      else { afterDraft($('#card-panel'), function () { openPanel(rest[0], url.pathname); }); }
-      return true;
-    }
-    if (rest.length === 2 && rest[0] === panelCard.number && (rest[1] === 'changes' || rest[1] === 'artifacts')) { name = rest[1]; }
-    if (rest.length === 2 && rest[0] === 'runs') { name = 'runs'; }
-    if (!name) { return false; }
-    afterDraft(cardSection(name), function () { openCardPart(name, url.pathname + url.search + url.hash); });
-    return true;
   }
 
   function showInCard(id) {
@@ -366,7 +720,7 @@
   // What a form of the card answers: a part of the card or all of it.
   function showAnswer(card, section, html) {
     if (panelCard !== card) { return true; }
-    var part = section && partOf(html);
+    var part = section && partOf(html, section.dataset.section);
     if (!part) { return showCard(card, html); }
     var holder = $('#card-panel .window-body');
     var top = holder.scrollTop;
@@ -420,32 +774,26 @@
   function startPanel() {
     var panel = $('#card-panel');
     if (!panel || typeof panel.showModal !== 'function') { return; }
-    panelBlank = $('.window-box', panel).cloneNode(true);
-    document.addEventListener('click', function (event) {
-      if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey ||
-          event.shiftKey || event.altKey) { return; }
-      var link = event.target.closest && event.target.closest('#board .card-link, #board a[data-card]');
-      if (!link) { return; }
-      event.preventDefault();
-      openPanel(link.dataset.card || link.closest('.card').dataset.number, link.getAttribute('href'), link.dataset.part);
-    });
+    panelBlank = $('#card-panel-blank').content.firstElementChild;
     panel.addEventListener('click', function (event) {
       if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey ||
           event.shiftKey || event.altKey) { return; }
       var link = event.target.closest('a[href]');
-      if (link && !link.target && !link.hasAttribute('download') && !link.hasAttribute('data-leave') &&
-          followInCard(link)) { event.preventDefault(); return; }
+      if (link && link.getAttribute('href').charAt(0) === '#' && showInCard(link.getAttribute('href').slice(1))) {
+        event.preventDefault();
+        return;
+      }
       // The section already shown, pressed again: back to its beginning.
       var line = event.target.closest('.window-nav [data-show]');
       var section = line && line.hasAttribute('aria-current') && cardSection(line.dataset.show);
       if (section && section.hasAttribute('data-loaded')) {
         if (section.dataset.src) { afterDraft(section, function () { loadPart(section, section.dataset.src); }); }
-        else { showRuns(); }
+        else { showList(section); }
       }
       var button = event.target.closest('[data-action]');
       var action = button && button.dataset.action;
       if (action === 'card-runs') {
-        showRuns();
+        showList(cardSection('runs'));
       } else if (action === 'approve-plan') {
         approvePlan(button);
       } else if (action === 'allow-integration') {
@@ -458,8 +806,8 @@
         recheckStart(panelCard);
       } else if (action === 'card-leave') {
         $('#card-panel-leave').close();
-        var next = panelNext;
-        panelNext = null;
+        var next = leaveNext;
+        leaveNext = null;
         if (next) { next(); }
       } else if (action === 'pick-labels') {
         button.setAttribute('aria-expanded', String(button.closest('fieldset').toggleAttribute('data-all')));
@@ -469,10 +817,7 @@
       var pair = event.target.closest('.change-pair');
       if (pair) { pair.requestSubmit(); }
     });
-    // For a closing the script did not ask for. A late event of an earlier one
-    // finds the panel open again and must leave it alone.
-    panel.addEventListener('close', function () { if (!panel.open) { panelClosed(); } });
-    // Forms that go to the server would leave the board: send them from here
+    // Forms that go to the server would leave the page: send them from here
     // and show what the answer holds, a refusal included.
     document.addEventListener('submit', function (event) {
       var form = event.target;
@@ -496,8 +841,6 @@
         if (panelCard === card) { loadPanel(card); }
       });
     });
-    var named = /^#card-(\d+)\/([\w-]+)$/.exec(location.hash);
-    if (named) { openPanel(named[1], '/p/' + encodeURIComponent(project) + '/' + named[1], named[2]); }
   }
 
   // ---- board: refresh ----
@@ -589,7 +932,7 @@
     if (!board) { return Promise.resolve(); }
     if (!force && (dragging || typingInBoard())) { refreshWanted = true; return Promise.resolve(); }
     refreshWanted = false;
-    return fetchFragment('/p/' + encodeURIComponent(project) + '/board').then(function (html) {
+    return fetchFragment('/p/' + encodeURIComponent(pageProject) + '/board').then(function (html) {
       var current = $('#board');
       if (!html || !current) { return; }
       var fresh = parseFragment(html);
@@ -1062,7 +1405,7 @@
       documentRowAction(button, 'DELETE', '/notes', undefined, 'Unpinned.');
     } else if (action === 'archive-document-row') {
       documentRowAction(button, 'POST', '/documents/' + button.dataset.documentId + '/archive', undefined,
-        'Archived ' + button.dataset.title + '. Restore it from its page.');
+        'Archived ' + button.dataset.title + '. Restore it from its window.');
     } else if (action === 'project-view') {
       setProjectView(button.dataset.view, true);
     } else if (action === 'clear-project-filter') {
@@ -1116,7 +1459,7 @@
       ask('Delete this team? Its user and keys stay; the registry entry goes.', 'Delete').then(function (ok) {
         if (!ok) { return; }
         agentAction(button, function () { return api('DELETE', agentPath()); },
-          function () { location.href = '/settings/teams?done=deleted'; });
+          function () { teamGone(); });
       });
     } else if (action === 'new-key') {
       agentAction(button, function () {
@@ -1127,16 +1470,14 @@
       });
     } else if (action === 'revoke-key') {
       agentAction(button, function () { return api('DELETE', '/keys/' + button.dataset.keyId); },
-        function () { location.reload(); });
+        function () { teamChanged(); });
     } else if (action === 'edit-document') {
       editDocument(true);
     } else if (action === 'cancel-edit') {
-      editDocument(false);
-    } else if (action === 'copy-page-link') {
-      if (navigator.clipboard) {
-        navigator.clipboard.writeText(location.origin + location.pathname)
-          .then(function () { toast('Link copied.'); }, function () { toast('Copy the address from the address bar.', 'error'); });
-      }
+      showDocumentEditor(false);
+    } else if (action === 'reload-document') {
+      // The alert beside the button says that the text typed here goes.
+      refreshThing();
     } else if (action === 'archive-document' || action === 'unarchive-document') {
       archiveDocument(button, action === 'archive-document' ? 'archive' : 'unarchive');
     } else if (action === 'remove-doc-link') {
@@ -1154,7 +1495,7 @@
         if (!ok) { return; }
         agentAction(button, function () {
           return api('DELETE', agentPath() + '/templates/' + button.dataset.templateId);
-        }, function () { location.reload(); });
+        }, function () { teamChanged(); });
       });
     } else if (action === 'clear-template-form') {
       clearTemplateForm(button.closest('form'));
@@ -1162,8 +1503,6 @@
       insertVariable(button.dataset.text, button.closest('dialog'));
     } else if (action === 'preview-prompt') {
       previewPrompt(button);
-    } else if (action === 'reload-page') {
-      location.reload();
     } else if (action === 'preview-run') {
       previewRun(button);
     } else if (action === 'cancel-run') {
@@ -1570,9 +1909,9 @@
     document.addEventListener('keydown', function (event) {
       if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey ||
           String(event.key).toLowerCase() !== 'k') { return; }
-      // The card panel and the project settings are left to themselves:
-      // leaving them could lose typed text.
-      if (panelCard || settingsWindow()) { return; }
+      // An open card, document or team is left to itself: leaving it could
+      // lose typed text.
+      if (thing) { return; }
       event.preventDefault();
       if (commandOpen()) { closeCommand(); } else { openCommand(); }
     });
@@ -1581,7 +1920,7 @@
       if (event.key !== '/' || event.ctrlKey || event.metaKey || event.altKey) { return; }
       var target = event.target;
       if (target && (/^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName) || target.isContentEditable)) { return; }
-      if (!button || panelCard || settingsWindow() || commandOpen()) { return; }
+      if (!button || thing || commandOpen()) { return; }
       event.preventDefault();
       openCommand();
     });
@@ -2052,7 +2391,65 @@
     button.disabled = true;
     run().then(done, function (err) {
       button.disabled = false;
-      message($('#page-msg'), err.message, 'error');
+      message(pageMessage(), err.message, 'error');
+    });
+  }
+
+  // Where the page or the open window says what went wrong.
+  function pageMessage() { return (thing && $('#page-msg', thing.dialog)) || $('#page-msg'); }
+
+  // After a change in the window of a team. The list of the teams behind it is
+  // drawn again once the window closes.
+  function teamChanged(text) {
+    noteTeamsStale();
+    if (text) { toast(text); }
+    return refreshThing();
+  }
+
+  function noteTeamsStale() {
+    if ($('.settings-panel[data-tab="teams"]')) { behindStale = true; }
+  }
+
+  function teamGone() {
+    noteTeamsStale();
+    thing.dialog.removeAttribute('data-dirty');
+    toast('The team was deleted.');
+    closeThing();
+  }
+
+  // Forms of a team's window that go to the server would leave the page: the
+  // answer holds the window again, a refusal included.
+  function sendTeamForm(event) {
+    var form = event.target;
+    if (event.defaultPrevented || !thing || thing.kind !== 'team' || !thing.holder.contains(form) ||
+        form.dataset.form || form.getAttribute('method') !== 'post') { return; }
+    event.preventDefault();
+    var open = thing;
+    fetch(form.getAttribute('action'), {
+      method: 'POST', credentials: 'same-origin', headers: { 'X-Requested-With': 'aurora' },
+      body: new URLSearchParams(new FormData(form, event.submitter))
+    }).then(function (res) {
+      if (res.status === 401) { goSignIn(); }
+      return res.text().then(function (html) {
+        if (thing !== open) { return; }
+        var holder = holderOf(html);
+        if (!holder && new URL(res.url).searchParams.get('done') === 'deleted') { teamGone(); return; }
+        if (!holder) { throw new Error('no answer to show'); }
+        noteTeamsStale();
+        redrawKept(holder, shownPart(holder));
+      });
+    }).catch(function () {
+      toast('That could not be saved.', 'error');
+      freeForm(form);
+    });
+  }
+
+  // A form that did not go through can be sent again.
+  function freeForm(form) {
+    delete form.dataset.sending;
+    $$('button[type="submit"]', form).forEach(function (button) {
+      button.disabled = false;
+      button.removeAttribute('aria-disabled');
     });
   }
 
@@ -2179,9 +2576,8 @@
     });
   }
 
-  // The run of the page, or the one open in the card's window.
+  // The run open in the card's window.
   function shownRun() {
-    if (page === 'run') { return body.dataset.runId; }
     var output = $('#card-panel [data-part]:not([hidden]) #run-output');
     return output ? output.dataset.runId : null;
   }
@@ -2211,21 +2607,14 @@
   }
 
   function refreshRuns() {
-    if (panelCard) {
-      refreshRun();
-      return refreshCardParts(['card-now', 'runs']);
-    }
-    var number = cardNumber();
-    if (number === null) { return Promise.resolve(); }
-    return fetchFragment('/p/' + encodeURIComponent(project) + '/' + number + '/runs').then(function (html) {
-      var current = $('#runs');
-      if (!html || !current || cardNumber() !== number) { return; }
-      var fresh = parseFragment(html);
-      if (!fresh) { return; }
-      current.replaceWith(fresh);
-      localizeTimes(fresh);
-      syncIssueOutput();
-    });
+    if (!panelCard) { return Promise.resolve(); }
+    refreshRun();
+    return refreshCardParts(['card-now', 'runs']);
+  }
+
+  // After something was done to a run, wherever its button was.
+  function runChanged() {
+    if (panelCard) { refreshRuns(); } else if (thing && thing.kind === 'team') { refreshThing(); } else if (page === 'runs') { refreshRunList(); } else { location.reload(); }
   }
 
   // No confirmation: the button is disabled at once and says what is going on.
@@ -2236,14 +2625,12 @@
     button.disabled = true;
     button.textContent = 'Canceling…';
     api('POST', '/runs/' + button.dataset.runId + '/cancel').then(function () {
-      if (page === 'run') { refreshRun(); } else if (page === 'runs') { refreshRunList(); } else if (cardShown()) { refreshRuns(); } else if (page === 'agent') { location.reload(); }
+      runChanged();
     }, function (err) {
       button.disabled = false;
       button.textContent = label;
       // The run may have ended on its own meanwhile: show what is true now.
-      if (err.status === 409) {
-        if (page === 'run') { refreshRun(); } else if (page === 'runs') { refreshRunList(); } else if (cardShown()) { refreshRuns(); } else if (page === 'agent') { location.reload(); }
-      }
+      if (err.status === 409) { runChanged(); }
       toast(err.message, 'error');
     });
   }
@@ -2469,17 +2856,7 @@
     startOutput(panel, Number(panel.dataset.runId), panel.dataset.active === 'true');
   }
 
-  // The issue page follows the newest active run of the issue.
-  function syncIssueOutput() {
-    var panel = $('#issue-output');
-    var runs = $('#runs');
-    if (!panel || !runs || !runs.dataset.liveRun) { return; }
-    var wanted = Number(runs.dataset.liveRun);
-    if (panel.outputState && panel.outputState.runId === wanted) { return; }
-    startOutput(panel, wanted, true);
-  }
-
-  // The forms of the project settings are with their window, below.
+  // The forms of the project settings are with their page, below.
   var formHandlers = {
     'mcp-key': createMcpKey,
     'chat-new': function (form) {
@@ -2548,13 +2925,13 @@
       if (area.value.trim() !== '' && area.value !== area.dataset.rendered) { payload.message = area.value; }
       if (form.elements.fresh && form.elements.fresh.checked) { payload.fresh = true; }
       return api('POST', agentPath() + '/runs', payload).then(function (made) {
-        location.href = '/p/' + encodeURIComponent(made.project) + '/runs/' + made.id;
+        openThing(thingAt('/p/' + encodeURIComponent(made.project) + '/runs/' + made.id));
       });
     },
     'save-template': function (form) {
       var payload = { project: form.elements.project.value, body: form.elements.body.value };
       if (form.elements.issue_type_id.value) { payload.issue_type_id = Number(form.elements.issue_type_id.value); }
-      return api('PUT', agentPath() + '/templates', payload).then(function () { location.reload(); });
+      return api('PUT', agentPath() + '/templates', payload).then(function () { return teamChanged('Saved'); });
     },
     'edit-agent': function (form) {
       var payload = agentPayload(form);
@@ -2579,9 +2956,7 @@
           return saveSession(agentPath(), session.checked);
         }
       }).then(function () {
-        var shown = shownPart(dialog);
-        location.href = '/settings/teams?done=saved&team=' + team + '&section=' + shown +
-          '#' + dialog.id + '/' + shown;
+        return teamChanged('Saved');
       }, function (err) {
         // The bar holds the reason, so it stays.
         dialog.setAttribute('data-dirty', '');
@@ -2679,7 +3054,8 @@
       var payload = { title: form.elements.title.value.trim() };
       if (form.elements.parent.value) { payload.parent = Number(form.elements.parent.value); }
       return api('POST', '/projects/' + encodeURIComponent(project) + '/documents', payload).then(function (made) {
-        location.href = documentsPath() + '/' + made.id;
+        form.closest('dialog').close();
+        openThing(thingAt(documentsPath() + '/' + made.id), { beside: true });
       });
     },
     'save-document': function (form) {
@@ -2689,8 +3065,9 @@
         body: form.elements.body.value,
         base_revision: Number(doc.dataset.revision)
       };
-      return api('PATCH', documentApi(body.dataset.documentId), payload).then(function () {
-        location.reload();
+      return api('PATCH', documentApi(doc.dataset.documentId), payload).then(function () {
+        toast('Saved');
+        return refreshThing();
       }, function (err) {
         if (err.status === 409) {
           // The text stays; the alert says what happened and offers the reload.
@@ -2712,9 +3089,7 @@
       } else {
         return Promise.reject(new Error('Choose a card or type its number.'));
       }
-      return api('POST', documentApi(body.dataset.documentId) + '/links', payload).then(function () {
-        location.reload();
-      });
+      return api('POST', documentApi(documentId()) + '/links', payload).then(function () { return refreshThing(); });
     }
   };
 
@@ -2729,7 +3104,7 @@
     if (event.target.id === 'project-key') { event.target.value = event.target.value.toUpperCase(); }
   });
 
-  // ---- issue page ----
+  // ---- card ----
 
   function issuePath() {
     return '/projects/' + encodeURIComponent(project) + '/issues/' + cardNumber();
@@ -2874,8 +3249,6 @@
         var fresh = doc.getElementById(id);
         if (!current || !fresh) { return; }
         fresh = document.importNode(fresh, true);
-        // Only the inside: the copy comes from the card's window, whose
-        // elements differ from the page's.
         current.replaceChildren.apply(current, Array.prototype.slice.call(fresh.childNodes));
         localizeTimes(current);
       });
@@ -2910,7 +3283,7 @@
     button.disabled = true;
     api('POST', issuePath() + '/' + action).then(reloadCard, function (err) {
       button.disabled = false;
-      message($('#page-msg'), err.message, 'error');
+      message(pageMessage(), err.message, 'error');
     });
   }
 
@@ -2944,7 +3317,7 @@
     button.disabled = true;
     api('POST', '/runs/' + button.dataset.runId + '/start-now')
       .then(function () {
-        if (page === 'run') { refreshRun(); } else if (page === 'runs') { refreshRunList(); } else if (cardShown()) { refreshRuns(); } else { location.reload(); }
+        runChanged();
       }, function (err) {
         button.disabled = false;
         toast(err.message, 'error');
@@ -2974,17 +3347,17 @@
     });
   }
 
-  // The tab above a refreshed section shows how many it holds.
+  // The list at the left shows how many a refreshed section holds.
   function syncTabCount(section) {
     if (section.dataset.count !== undefined) { showCount(section.id, section.dataset.count); }
   }
 
-  // A window's list leaves a zero out.
+  // The list leaves a zero out.
   function showCount(name, value) {
-    var count = $((panelCard ? '#card-panel ' : '') + '[data-count-of="' + name + '"]');
+    var count = $('#card-panel [data-count-of="' + name + '"]');
     if (!count) { return; }
     count.textContent = value;
-    if (panelCard) { count.hidden = value === '0'; }
+    count.hidden = value === '0';
   }
 
   // ---- the projects page ----
@@ -3324,7 +3697,7 @@
       api('DELETE', '/projects/' + encodeURIComponent(project) + '/comments/' + item.dataset.commentId)
         .then(function () { return refreshComments(true); }, function (err) {
           button.disabled = false;
-          message($('#page-msg'), err.message, 'error');
+          message(pageMessage(), err.message, 'error');
         });
     });
   }
@@ -3392,6 +3765,10 @@
   // ---- documents ----
 
   var documentTimer = null;
+  var documentListTimer = null;
+
+  // The document in the open window.
+  function documentId() { return $('#doc') ? $('#doc').dataset.documentId : null; }
 
   function documentsPath() { return '/p/' + encodeURIComponent(project) + '/documents'; }
 
@@ -3429,6 +3806,14 @@
     });
   }
 
+  // One revision of the document takes the place of the list of them.
+  function openRevision(address) {
+    var section = $('[data-section="history"]', thing.dialog);
+    section.setAttribute('data-loaded', '');
+    showPart(thing.dialog, 'history');
+    loadPart(section, address);
+  }
+
   function showDocumentEditor(on) {
     var editor = $('#doc-editor');
     var view = $('#doc-body');
@@ -3436,15 +3821,18 @@
     if (!editor || !view) { return; }
     editor.hidden = !on;
     view.hidden = on;
-    doc.dataset.editing = String(on);
+    $('.doc-edit-button', doc).hidden = on;
+    // The bar at the foot is there from the start, not only once something is typed.
+    thing.dialog.toggleAttribute('data-editing', on);
     showWriteTab(true);
     $('#doc-preview').textContent = '';
     if (on) {
       $('#doc-edit-body').focus();
     } else {
       editor.reset();
+      thing.dialog.removeAttribute('data-dirty');
       $('#doc-conflict').hidden = true;
-      message($('.field-msg', editor), '');
+      message($('[data-message-for="doc-editor"]'), '');
       if (documentWanted) { refreshDocument(); }
     }
   }
@@ -3452,7 +3840,7 @@
   function previewDocument() {
     var preview = $('#doc-preview');
     var area = $('#doc-edit-body');
-    var out = $('.field-msg', $('#doc-editor'));
+    var out = $('[data-message-for="doc-editor"]');
     if (!preview || !area) { return; }
     message(out, '');
     preview.textContent = 'Loading the preview…';
@@ -3550,7 +3938,7 @@
   });
 
   function moveDocument(parent) {
-    api('PATCH', documentApi(body.dataset.documentId), { parent: parent === '' ? null : Number(parent) })
+    api('PATCH', documentApi(documentId()), { parent: parent === '' ? null : Number(parent) })
       .then(function () { toast('Moved.'); return refreshDocument(); }, function (err) {
         toast(err.message, 'error');
         return refreshDocument();
@@ -3567,80 +3955,80 @@
     if (event.target.id !== 'doc-pin') { return; }
     var pin = event.target.checked;
     documentRowAction(event.target, pin ? 'PUT' : 'DELETE', '/notes',
-      pin ? { document_id: Number(body.dataset.documentId) } : undefined,
+      pin ? { document_id: Number(documentId()) } : undefined,
       pin ? 'Pinned for the agents.' : 'Unpinned.');
   });
 
   function archiveDocument(button, action) {
     button.disabled = true;
     var dialog = button.closest('dialog');
-    api('POST', documentApi(body.dataset.documentId) + '/' + action).then(function () { location.reload(); },
+    api('POST', documentApi(documentId()) + '/' + action).then(function () { return refreshThing(); },
       function (err) {
         button.disabled = false;
-        message((dialog && $('.field-msg', dialog)) || $('#page-msg'), err.message, 'error');
+        if (dialog.id === 'doc-archive') { message($('.field-msg', dialog), err.message, 'error'); }
+        else { toast(err.message, 'error'); }
       });
   }
 
   function removeDocumentLink(button) {
-    var id = button.dataset.documentId || body.dataset.documentId;
+    var id = button.dataset.documentId || documentId();
     button.disabled = true;
     api('DELETE', documentApi(id) + '/links/' + button.dataset.linkId).then(
-      function () { if (cardShown()) { reloadCard(); } else { location.reload(); } },
+      function () { if (cardShown()) { reloadCard(); } else { refreshThing(); } },
       function (err) {
         button.disabled = false;
-        message($('#page-msg') || $('#links-msg'), err.message, 'error');
+        message($('[data-message]', button.closest('[data-section]')) || pageMessage(), err.message, 'error');
       });
   }
 
   function restoreRevision(button) {
-    ask('Restore revision ' + button.dataset.revision + '? It becomes a new revision; nothing is lost.', 'Restore')
+    ask('Bring back revision ' + button.dataset.revision + '? It becomes a new revision; nothing is lost.', 'Bring back')
       .then(function (ok) {
         if (!ok) { return; }
         button.disabled = true;
-        api('POST', documentApi(body.dataset.documentId) + '/restore',
+        api('POST', documentApi(documentId()) + '/restore',
           { revision: Number(button.dataset.revision), base_revision: Number(button.dataset.baseRevision) })
-          .then(function () { location.href = documentsPath() + '/' + body.dataset.documentId; }, function (err) {
+          .then(function () { return refreshThing('text'); }, function (err) {
             button.disabled = false;
-            var part = button.closest('[data-part]');
-            message(part ? $('[data-message]', part) : $('#page-msg'), err.status === 409
-              ? 'The document changed since this page was opened. Reload and try again.' : err.message, 'error');
+            message($('[data-message]', button.closest('[data-part], [data-list]')), err.status === 409
+              ? 'The document changed meanwhile. Close it, open it again and try once more.' : err.message, 'error');
           });
       });
   }
 
   var documentWanted = false;
 
-  // The tree or the document is swapped; a document being edited is left alone.
+  function documentBusy() { return editing() || !!$('#doc dialog[open], #doc [aria-expanded="true"]'); }
+
+  // The open document is drawn again, but left alone while it is edited.
   function refreshDocument() {
-    var onList = page === 'documents';
-    if (!onList && (editing() || $('#doc dialog[open]'))) { documentWanted = true; return Promise.resolve(); }
+    if (!thing || thing.kind !== 'doc') { return refreshDocumentList(); }
+    if (documentBusy()) { documentWanted = true; return Promise.resolve(); }
     documentWanted = false;
-    var url = onList ? documentsPath() + '/list' : documentsPath() + '/' + body.dataset.documentId + '/content';
-    return fetchFragment(url).then(function (html) {
-      var current = $(onList ? '#doc-tree' : '#doc');
+    return refreshThing();
+  }
+
+  function refreshDocumentList() {
+    if (page !== 'documents') { return Promise.resolve(); }
+    return fetchFragment('/p/' + encodeURIComponent(pageProject) + '/documents/list').then(function (html) {
+      var current = $('#doc-tree');
       if (!html || !current) { return; }
-      if (!onList && (editing() || $('#doc dialog[open]'))) { documentWanted = true; return; }
       var fresh = parseFragment(html);
       if (!fresh) { return; }
       current.replaceWith(fresh);
       localizeTimes(fresh);
-      if (onList) { applyListFilter(); }
+      applyListFilter();
     });
   }
 
-  // A refresh held back while a window was open runs once it closes.
+  // A refresh held back while a dialog was open runs once it closes.
   document.addEventListener('close', function (event) {
     if (documentWanted && event.target.closest && event.target.closest('#doc')) { refreshDocument(); }
   }, true);
 
-  function startDocumentPage() {
-    if (page !== 'document') { return; }
-    if (location.hash === '#history' && $('#doc-history')) { openWindow($('#doc-history')); }
-  }
-
   function scheduleDocumentRefresh() {
-    clearTimeout(documentTimer);
-    documentTimer = setTimeout(refreshDocument, 150);
+    clearTimeout(documentListTimer);
+    documentListTimer = setTimeout(refreshDocumentList, 150);
   }
 
   // ---- dashboard ----
@@ -3761,7 +4149,7 @@
       var path = '/projects/' + encodeURIComponent(data.project) + '/issues/' + data.number + '/chats';
       button.disabled = true;
       api('POST', path, { agent: Number(data.agent) }).then(function (chat) {
-        openPanel(data.number, '/p/' + encodeURIComponent(data.project) + '/' + data.number, 'chat-' + chat.id);
+        openPanel({ project: data.project, number: data.number, part: 'chat-' + chat.id });
         refreshBoard(true);
       }).catch(function (error) {
         button.disabled = false;
@@ -3843,9 +4231,9 @@
   function onCardEvent(data) {
     // A panel still loading may get a page older than this event: look again.
     if (panelCard && panelCard.loading) { panelCard.missed = true; return; }
-    var id = page === 'issue' ? body.dataset.issueId : panelCard.id;
+    var id = panelCard.id;
     // Any card may be one of the tree's.
-    if (panelCard && (data.entity_kind === 'run' || data.entity_kind === 'issue')) { schedulePlanRefresh(); }
+    if (data.entity_kind === 'run' || data.entity_kind === 'issue') { schedulePlanRefresh(); }
     // A plan shown with its approve button stays as the plan is.
     if (data.entity_kind === 'run' || (typeof data.kind === 'string' && data.kind.indexOf('chat.') === 0) ||
         (data.entity_kind === 'issue' && $('#card-panel [data-plan-ask]'))) {
@@ -3861,38 +4249,54 @@
     }
   }
 
-  function onEvent(event) {
-    var data;
-    try { data = JSON.parse(event.data); } catch (err) { return; }
-    if (typeof data.id === 'number') { lastEvent = Math.max(lastEvent, data.id); }
+  // What the open window makes of an event.
+  function onThingEvent(data) {
+    if (!thing || data.project !== thing.project) { return; }
+    if (panelCard) {
+      onCardEvent(data);
+    } else if (data.entity_kind === 'document' && String(data.entity_id) === documentId()) {
+      clearTimeout(documentTimer);
+      documentTimer = setTimeout(refreshDocument, 150);
+    }
+  }
+
+  function onPageEvent(data) {
     if (page === 'dashboard') {
       if (data.entity_kind === 'run' || data.entity_kind === 'issue') { scheduleDashboardRefresh(); }
     } else if (page === 'runs') {
       if (data.entity_kind === 'run') { scheduleRunListRefresh(); }
     } else if (page === 'board') {
       scheduleBoardRefresh();
-      if (panelCard) { onCardEvent(data); }
-    } else if (page === 'run') {
-      if (data.entity_kind === 'run' && String(data.entity_id) === body.dataset.runId) { refreshRun(); }
-    } else if (page === 'issue') {
-      onCardEvent(data);
     } else if (page === 'cycles' || page === 'cycle') {
       if (data.entity_kind === 'cycle' || data.entity_kind === 'issue' || data.entity_kind === 'coordinator') { scheduleInitiativeRefresh(); }
     } else if (page === 'documents') {
       if (data.entity_kind === 'document') { scheduleDocumentRefresh(); }
-    } else if (page === 'document') {
-      if (data.entity_kind === 'document' && String(data.entity_id) === body.dataset.documentId) {
-        scheduleDocumentRefresh();
-      }
     }
   }
 
+  function eventOf(event) {
+    try { return JSON.parse(event.data); } catch (err) { return null; }
+  }
+
+  function onEvent(event) {
+    var data = eventOf(event);
+    if (!data) { return; }
+    if (typeof data.id === 'number') { lastEvent = Math.max(lastEvent, data.id); }
+    onPageEvent(data);
+    onThingEvent(data);
+  }
+
+  // These pages follow what happens: those of a project that project, the
+  // dashboard and the runs all of them.
+  function pageFollows() {
+    return page === 'dashboard' || page === 'runs' ||
+      (!!pageProject && ['board', 'cycles', 'cycle', 'documents'].indexOf(page) >= 0);
+  }
+
   function connect() {
-    var live = page === 'board' || page === 'issue' || page === 'run' ||
-      page === 'cycles' || page === 'cycle' || page === 'documents' || page === 'document' || page === 'dashboard' || page === 'runs';
-    if (!window.EventSource || !live || (!project && page !== 'dashboard' && page !== 'runs')) { return; }
+    if (!window.EventSource || !pageFollows()) { return; }
     var url = '/events/stream?after=' + lastEvent;
-    if (project) { url += '&project=' + encodeURIComponent(project); }
+    if (pageProject) { url += '&project=' + encodeURIComponent(pageProject); }
     source = new EventSource(url);
     source.onmessage = onEvent;
     source.onerror = function () {
@@ -3905,7 +4309,25 @@
     };
   }
 
-  window.addEventListener('pagehide', function () { if (source) { source.close(); source = null; } });
+  // The stream of the open window where the page's own does not cover it.
+  var thingSource = null;
+
+  function connectWindow(key) {
+    if (thingSource) { thingSource.close(); thingSource = null; }
+    if (!window.EventSource || !key || (pageFollows() && (!pageProject || pageProject === key))) { return; }
+    thingSource = new EventSource('/events/stream?project=' + encodeURIComponent(key));
+    thingSource.onmessage = function (event) {
+      var data = eventOf(event);
+      if (!data) { return; }
+      // These pages do not follow by themselves: they are loaded again once
+      // the window closes.
+      if ((page === 'graph' && data.entity_kind === 'issue') ||
+          ((page === 'inbox' || page === 'validation') && /^(issue|run)$/.test(data.entity_kind))) { behindStale = true; }
+      onThingEvent(data);
+    };
+  }
+
+  window.addEventListener('pagehide', function () { if (source) { source.close(); source = null; } connectWindow(''); });
 
   // ---- server-rendered forms ----
 
@@ -3993,7 +4415,7 @@
     section.setAttribute('data-loaded', '');
     return fetchFragment(address).then(function (html) {
       if (section.dataset.ticket !== ticket || !section.isConnected) { return null; }
-      var fresh = html ? partOf(html) : null;
+      var fresh = html ? partOf(html, section.dataset.section) : null;
       if (!fresh) {
         section.removeAttribute('data-loaded');
         toast('This could not be loaded. Pick it again to retry.', 'error');
@@ -4004,15 +4426,23 @@
     });
   }
 
-  // What a section shows, out of a fragment or a whole page that holds it.
-  function partOf(html) {
-    var part = new DOMParser().parseFromString(html, 'text/html').querySelector('[data-part]');
+  // What the section `name` shows, out of what the server sent: the part alone,
+  // or a page with the whole card, where the section has to hold its own.
+  function partOf(html, name) {
+    var sent = new DOMParser().parseFromString(html, 'text/html');
+    var part = sent.querySelector('.window-box[data-issue-number]')
+      ? name && sent.querySelector('[data-section="' + name + '"][data-loaded] > [data-part]')
+      : sent.querySelector('[data-part]');
     return part ? document.importNode(part, true) : null;
   }
 
   function placePart(section, fresh) {
     stopOutputIn(section);
     showLoaded(section, fresh);
+    dressPart(fresh);
+  }
+
+  function dressPart(fresh) {
     colorize(fresh);
     localizeTimes(fresh);
     showDiffTools(fresh);
@@ -4069,8 +4499,8 @@
   }
 
   function closeWindow(dialog) {
-    if (dialog.id === 'card-panel') {
-      closePanel();
+    if (thing && thing.dialog === dialog) {
+      closeThing();
     } else if (dialog.hasAttribute('data-dirty')) {
       document.getElementById(dialog.id + '-leave').showModal();
     } else {
@@ -4083,7 +4513,12 @@
     if (!dialog) { return; }
     var line = event.target.closest('[data-show]');
     if (line) {
-      if (!heldBack(dialog, line.dataset.show)) { showPart(dialog, line.dataset.show); }
+      if (heldBack(dialog, line.dataset.show)) { return; }
+      // The list of revisions, pressed again while one of them is shown.
+      if (line.dataset.show === 'history' && line.hasAttribute('aria-current')) {
+        showList($('[data-section="history"]', dialog));
+      }
+      showPart(dialog, line.dataset.show);
       return;
     }
     var button = event.target.closest('[data-action]');
@@ -4097,7 +4532,11 @@
       closeWindow(dialog);
     } else if (action === 'window-leave') {
       button.closest('dialog').close();
-      leaveWindow(dialog);
+      var next = leaveNext;
+      leaveNext = null;
+      if (!next) { leaveWindow(dialog); return; }
+      dialog.removeAttribute('data-dirty');
+      next();
     } else if (action === 'window-discard') {
       resetKept(dialog);
       dialog.removeAttribute('data-dirty');
@@ -4158,8 +4597,18 @@
     var dialog = event.target;
     if (!dialog.matches('.window[data-sections]') || dialog.open) { return; }
     dialog.removeAttribute('data-picked');
+    // For a closing the script did not ask for.
+    if (thing && thing.dialog === dialog) { thingClosed(); return; }
     if (location.hash.indexOf(windowHash(dialog, '')) === 0) { keepAddress(''); }
   }, true);
+
+  // Text the server refused is still to be saved.
+  function keepRefused(dialog) {
+    var refused = $('form[data-unsaved]', dialog);
+    if (!refused) { return; }
+    aimBar(dialog, refused);
+    dialog.setAttribute('data-dirty', '');
+  }
 
   // The window the address names, opened as the page loads.
   function startWindows() {
@@ -4167,12 +4616,7 @@
     $$('.window[data-sections][data-open-on-load]').forEach(function (dialog) {
       // After a reload the address may name a later section than the server drew.
       openWindow(dialog, named && named[1] === dialog.id && named[2] || shownPart(dialog));
-      // Text the server refused is still to be saved.
-      var refused = $('form[data-unsaved]', dialog);
-      if (refused) {
-        aimBar(dialog, refused);
-        dialog.setAttribute('data-dirty', '');
-      }
+      keepRefused(dialog);
     });
     var dialog = named && document.getElementById(named[1]);
     if (dialog && !dialog.open && dialog.matches('.window[data-sections]')) { openWindow(dialog, named[2]); }
@@ -4180,45 +4624,28 @@
 
   // ---- project settings ----
 
-  // One window over whatever page the person is on. Its content is drawn by the
-  // server at `/p/KEY/settings/...`; a link there opens the window, and inside
-  // it a link shows another section. The address follows, so back and forward
-  // work: `history.state.settings` counts the steps since the page behind.
+  // A page with the list of its sections at the left. A link to another
+  // section fetches the list and that section alone and puts them in place;
+  // the address follows, so back and forward work.
 
-  // The page behind, as path and query, while the window is or was open.
-  var settingsHome = null;
-  // The browser opened the page at an address of the settings, so no step back
-  // leads to the page behind.
-  var settingsDirect = false;
-  // Something was saved that the page behind may show.
-  var settingsChanged = false;
-  var settingsReload = false;
   var settingsTicket = 0;
   var settingsLeave = null;
-  // Where the messages are while no window covers them.
-  var toastsPlace = null;
-  // The browser's title of the page behind.
-  var settingsTitle = '';
 
-  function settingsWindow() {
-    var dialog = $('#project-window');
-    return dialog && dialog.open ? dialog : null;
-  }
+  function settingsPage() { return $('#project-settings'); }
 
+  // Whether the address is a section of the project whose settings are shown.
   function settingsAddress(url) {
-    return url.origin === location.origin && /^\/p\/[^/]+\/settings(\/|$)/.test(url.pathname);
+    var shown = settingsPage();
+    var base = shown && '/p/' + shown.dataset.project + '/settings';
+    return !!shown && url.origin === location.origin && (url.pathname === base || url.pathname.indexOf(base + '/') === 0);
   }
 
-  function settingsPath(rest) {
-    return '/projects/' + encodeURIComponent($('#project-window').dataset.project) + rest;
-  }
-
-  function settingsDepth() { return (history.state && history.state.settings) || 0; }
+  function settingsPath(rest) { return '/projects/' + encodeURIComponent(settingsPage().dataset.project) + rest; }
 
   function settingsDirty(on) {
-    var dialog = $('#project-window');
-    if (on === undefined) { return Boolean(settingsWindow() && dialog.hasAttribute('data-dirty')); }
-    if (dialog) { dialog.toggleAttribute('data-dirty', on); }
+    var box = $('#project-settings .set-body');
+    if (on === undefined) { return !!box && box.hasAttribute('data-dirty'); }
+    if (box) { box.toggleAttribute('data-dirty', on); }
   }
 
   function fieldChanged(field) {
@@ -4233,56 +4660,33 @@
     return form ? Array.from(form.elements).filter(function (field) { return field.tagName !== 'BUTTON'; }) : [];
   }
 
-  function settingsName(dialog) {
-    return $('.window-about strong', dialog).textContent + ' \u2013 Aurora';
-  }
-
-  // Puts the window the server drew on the screen. An open one keeps its place
-  // and only gets the new content; text typed there stays when the same view
-  // is drawn again.
+  // Puts the list and the section the server drew in place. Text typed there
+  // stays when the same section is drawn again.
   function showSettings(fresh) {
-    var current = settingsWindow();
-    var toasts = $('#toasts');
-    var same = current && current.dataset.address === fresh.dataset.address;
+    var current = settingsPage();
+    var same = current.dataset.address === fresh.dataset.address;
     var typed = same && settingsDirty()
       ? typedFields($('form[data-keep]', current)).map(function (field) {
         return fieldChanged(field) ? { value: field.value, checked: field.checked } : null;
       }) : [];
-    var top = same ? $('.window-body', current).scrollTop : 0;
-    var navTop = current ? $('.window-nav', current).scrollTop : 0;
-    var active = current && current.contains(document.activeElement) ? document.activeElement : null;
+    var active = current.contains(document.activeElement) ? document.activeElement : null;
     var focused = active ? active.id : '';
-    var fromNav = Boolean(active && active.closest('.window-nav'));
-    if (current) {
-      ['data-address', 'data-project', 'data-picked'].forEach(function (name) {
-        if (fresh.hasAttribute(name)) { current.setAttribute(name, fresh.getAttribute(name)); }
-        else { current.removeAttribute(name); }
-      });
-      current.replaceChildren.apply(current, Array.from(fresh.childNodes).concat(toasts));
-    } else {
-      settingsTitle = settingsDirect ? settingsName(fresh) : document.title;
-      $$('#project-window').forEach(function (old) { if (old !== fresh) { old.remove(); } });
-      fresh.removeAttribute('open');
-      if (!fresh.isConnected) { body.appendChild(fresh); }
-      toastsPlace = toasts.parentElement;
-      fresh.appendChild(toasts);
-      fresh.showModal();
-      current = fresh;
-    }
-    document.title = 'Project settings: ' + settingsName(current);
-    colorize(current);
-    localizeTimes(current);
-    typedFields($('form[data-keep]', current)).forEach(function (field, n) {
+    var fromNav = Boolean(active && active.closest('.set-nav'));
+    current.replaceWith(fresh);
+    var about = $('.page-title .meta');
+    if (about) { about.textContent = fresh.dataset.about; }
+    colorize(fresh);
+    localizeTimes(fresh);
+    typedFields($('form[data-keep]', fresh)).forEach(function (field, n) {
       if (typed[n]) { field.value = typed[n].value; field.checked = typed[n].checked; }
     });
-    settingsDirty(typed.some(Boolean) || Boolean($('[data-unsaved]', current)));
-    $('.window-body', current).scrollTop = top;
-    $('.window-nav', current).scrollTop = navTop;
-    var target = (focused && document.getElementById(focused)) ||
-      (fromNav && $('.window-nav [aria-current]', current)) || $('.window-body', current);
+    settingsDirty(typed.some(Boolean) || Boolean($('[data-unsaved]', fresh)));
+    var section = $('.window-body', fresh);
+    var target = (focused && document.getElementById(focused)) || (fromNav && $('.set-nav [aria-current]', fresh)) || section;
     // On a phone the list of sections is hidden while a section is shown.
-    if (!target.offsetParent) { target = $('.window-body', current); }
+    if (!target.offsetParent) { target = section; }
     target.focus({ preventScroll: true });
+    if (!same) { window.scrollTo(window.scrollX, 0); }
     watchDeliveries();
   }
 
@@ -4292,21 +4696,19 @@
 
   function watchDeliveries() {
     clearTimeout(deliveryTimer);
-    var dialog = settingsWindow();
-    var log = dialog && $('[data-delivery-log][data-refresh]', dialog);
+    var log = $('#project-settings [data-delivery-log][data-refresh]');
     if (log) { deliveryTimer = setTimeout(refreshDeliveries, Number(log.dataset.refresh)); }
   }
 
   function refreshDeliveries() {
-    var dialog = settingsWindow();
-    var log = dialog && $('[data-delivery-log]', dialog);
+    var log = $('#project-settings [data-delivery-log]');
     if (!log) { return; }
     var picked = window.getSelection();
     var busy = document.hidden || $('form[data-sending]', log) ||
       (!picked.isCollapsed && log.contains(picked.anchorNode));
     if (busy) { watchDeliveries(); return; }
     var ticket = settingsTicket;
-    fetchFragment(dialog.dataset.address).then(function (html) {
+    fetchFragment(settingsPage().dataset.address).then(function (html) {
       var fresh = parseSettings(html);
       var next = fresh && $('[data-delivery-log]', fresh);
       if (next && ticket === settingsTicket && log.isConnected) { replaceDeliveries(log, next); }
@@ -4323,13 +4725,13 @@
     log.replaceWith(next);
     localizeTimes(next);
     if (!focused) { return; }
-    var target = document.getElementById(focused) || $('.window-body', settingsWindow());
+    var target = document.getElementById(focused) || $('#project-settings .window-body');
     target.focus({ preventScroll: true });
   }
 
   function parseSettings(html) {
     var fresh = html ? parseFragment(html) : null;
-    return fresh && fresh.id === 'project-window' ? fresh : null;
+    return fresh && fresh.id === 'project-settings' ? fresh : null;
   }
 
   // `how` is what happens to the address: 'push', 'replace' or 'keep'.
@@ -4348,26 +4750,18 @@
   }
 
   function placeSettings(fresh, how) {
-    if (!settingsWindow()) {
-      settingsChanged = false;
-      if (how !== 'keep') { settingsHome = location.pathname + location.search; }
-    }
     if (how === 'push') {
-      history.pushState({ settings: settingsDepth() + 1 }, '', fresh.dataset.address);
+      history.pushState(null, '', fresh.dataset.address);
     } else if (how === 'replace') {
       history.replaceState(history.state, '', fresh.dataset.address);
     }
     showSettings(fresh);
   }
 
-  function refreshSettings() {
-    var dialog = settingsWindow();
-    return dialog ? loadSettings(dialog.dataset.address, 'replace') : Promise.resolve();
-  }
+  function refreshSettings() { return loadSettings(settingsPage().dataset.address, 'replace'); }
 
   // After a change that went through the API.
   function settingsSaved(text) {
-    settingsChanged = true;
     toast(text || 'Saved');
     return refreshSettings();
   }
@@ -4377,42 +4771,6 @@
     if (!settingsDirty()) { go(); return; }
     settingsLeave = go;
     $('#settings-leave').showModal();
-  }
-
-  function closeSettings() {
-    leaveSettings(function () {
-      var dialog = settingsWindow();
-      var depth = settingsDepth();
-      settingsClosed();
-      dialog.close();
-      if (settingsDirect || !depth) {
-        settingsDirect = false;
-        history.replaceState(null, '', settingsHome);
-        reloadBehind();
-      } else {
-        settingsReload = true;
-        history.go(-depth);
-      }
-    });
-  }
-
-  function settingsClosed() {
-    var toasts = $('#toasts');
-    document.title = settingsTitle;
-    settingsTicket += 1;
-    if (toasts && toastsPlace) { toastsPlace.appendChild(toasts); }
-    var dialog = $('#project-window');
-    // It stays while it fades, unless it is opened again.
-    setTimeout(function () { if (dialog && !dialog.open) { dialog.remove(); } }, LEAVE_MS);
-  }
-
-  // The page behind is drawn anew when it may show what was saved, but never
-  // over something being typed there.
-  function reloadBehind() {
-    settingsReload = false;
-    if (!settingsChanged || panelCard || composing() || editing() || page === 'workflows') { return; }
-    settingsChanged = false;
-    location.reload();
   }
 
   function moveColumn(row, step) {
@@ -4428,7 +4786,6 @@
     // The person may be in another section by the time the order is saved.
     function redraw() { if (list.isConnected) { refreshSettings(); } }
     api('PUT', settingsPath('/columns/order'), { ids: ids }).then(function () {
-      settingsChanged = true;
       toast('Saved');
       redraw();
     }, function (err) {
@@ -4462,10 +4819,16 @@
 
   Object.assign(formHandlers, {
     'project-general': function (form) {
+      var renamed = fieldChanged(form.elements.name);
       return api('PATCH', settingsPath(''), {
         name: form.elements.name.value.trim(),
         rules: form.elements.rules.value
-      }).then(formSaved);
+      }).then(function () {
+        if (!renamed) { return formSaved(); }
+        // The name stands in the list of projects and at the top too.
+        settingsDirty(false);
+        location.reload();
+      });
     },
     'new-column': function (form) {
       return api('POST', settingsPath('/columns'),
@@ -4491,7 +4854,6 @@
       return api('DELETE', settingsPath(form.dataset.path)).then(function () {
         if (!form.dataset.next) { return settingsSaved('Deleted'); }
         settingsDirty(false);
-        settingsChanged = true;
         toast('Deleted');
         return loadSettings(form.dataset.next, 'replace');
       });
@@ -4515,11 +4877,11 @@
   });
 
   // The forms that post to the server: sent from here, the answer is the
-  // window again. Runs after the `data-busy` listener, which stops a second one.
+  // section again. Runs after the `data-busy` listener, which stops a second one.
   document.addEventListener('submit', function (event) {
     var form = event.target;
-    var dialog = settingsWindow();
-    if (event.defaultPrevented || !dialog || !dialog.contains(form) || form.method !== 'post') { return; }
+    var shown = settingsPage();
+    if (event.defaultPrevented || !shown || !shown.contains(form) || form.method !== 'post') { return; }
     event.preventDefault();
     var ticket = settingsTicket += 1;
     fetch(form.action, {
@@ -4535,43 +4897,32 @@
       var fresh = parseSettings(html);
       if (!fresh) {
         toast('That could not be saved.', 'error');
-        delete form.dataset.sending;
-        $$('button[type="submit"]', form).forEach(function (button) {
-          button.disabled = false;
-          button.removeAttribute('aria-disabled');
-        });
+        freeForm(form);
         return;
       }
       if (form.hasAttribute('data-keep')) { settingsDirty(false); }
       placeSettings(fresh, 'replace');
       // What was done or refused is told at the top.
-      if ($('.flash, .secret-box, .error-summary', fresh.isConnected ? fresh : dialog)) {
-        $('.window-body', dialog).scrollTop = 0;
-      }
+      if ($('.flash, .secret-box, .error-summary', fresh)) { window.scrollTo(window.scrollX, 0); }
     });
   });
 
   document.addEventListener('click', function (event) {
-    if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey ||
-        event.shiftKey || event.altKey) { return; }
-    var link = event.target.closest && event.target.closest('a[href]');
-    if (!link || link.target || !settingsAddress(new URL(link.href, location.href))) { return; }
+    var link = linkOf(event);
+    if (!link || !settingsAddress(new URL(link.getAttribute('href'), location.href))) { return; }
     event.preventDefault();
     leaveSettings(function () {
       settingsDirty(false);
       var address = link.getAttribute('href');
-      var dialog = settingsWindow();
-      loadSettings(address, dialog && dialog.dataset.address === address ? 'replace' : 'push');
+      loadSettings(address, settingsPage().dataset.address === address ? 'replace' : 'push');
     });
   });
 
   document.addEventListener('click', function (event) {
-    var button = event.target.closest && event.target.closest('#project-window [data-action]');
+    var button = event.target.closest && event.target.closest('#project-settings [data-action]');
     if (!button) { return; }
     var action = button.dataset.action;
-    if (action === 'close-settings') {
-      closeSettings();
-    } else if (action === 'discard-settings') {
+    if (action === 'discard-settings') {
       settingsDirty(false);
       refreshSettings();
     } else if (action === 'leave-settings') {
@@ -4593,7 +4944,7 @@
   });
 
   function noteSettingsTyping(event) {
-    var form = event.target.closest && event.target.closest('#project-window form[data-keep]');
+    var form = event.target.closest && event.target.closest('#project-settings form[data-keep]');
     if (form) { settingsDirty(form.hasAttribute('data-unsaved') || typedFields(form).some(fieldChanged)); }
   }
 
@@ -4603,7 +4954,7 @@
   // The switches of a section without a form save at once.
   document.addEventListener('change', function (event) {
     var input = event.target;
-    if (!input.matches || !input.matches('#project-window [data-setting]')) { return; }
+    if (!input.matches || !input.matches('#project-settings [data-setting]')) { return; }
     var number = input.type === 'number';
     var payload = {};
     payload[input.name] = number ? Number(input.value) : input.checked;
@@ -4612,7 +4963,6 @@
       return;
     }
     api('PUT', settingsPath(input.dataset.setting), payload).then(function () {
-      settingsChanged = true;
       if (number) { input.defaultValue = input.value; }
       toast('Saved');
     }, function (err) {
@@ -4630,7 +4980,7 @@
   }
 
   document.addEventListener('dragstart', function (event) {
-    var row = event.target.closest && event.target.closest('#project-window [data-reorder] > li');
+    var row = event.target.closest && event.target.closest('#project-settings [data-reorder] > li');
     if (!row) { return; }
     draggedRow = row;
     draggedFrom = rowOrder(row.parentElement);
@@ -4664,81 +5014,28 @@
     if (list && rowOrder(list) !== draggedFrom) { saveColumnOrder(list); }
   });
 
-  // Escape and a press on the page behind close the window. Dialogs inside it
-  // and open menus take their own first.
-  var pressedBehind = false;
-
-  document.addEventListener('pointerdown', function (event) {
-    pressedBehind = event.target.id === 'project-window';
-  });
-
-  document.addEventListener('click', function (event) {
-    if (event.target.id === 'project-window' && pressedBehind) { closeSettings(); }
-  });
-
-  document.addEventListener('keydown', function (event) {
-    var dialog = settingsWindow();
-    if (event.key === 'Escape' && dialog && $('[aria-haspopup][aria-expanded="true"]', dialog)) {
-      event.preventDefault();
-    }
-  }, true);
-
-  // `cancel` and `close` do not bubble.
-  document.addEventListener('cancel', function (event) {
-    if (event.target.id !== 'project-window') { return; }
-    event.preventDefault();
-    closeSettings();
-  }, true);
-
-  // A browser may close the window against `cancel`; the messages are still in
-  // it then.
-  document.addEventListener('close', function (event) {
-    if (event.target.id !== 'project-window' || !event.target.contains($('#toasts'))) { return; }
-    settingsDirty(false);
-    settingsClosed();
-    settingsDirect = false;
-    history.replaceState(null, '', settingsHome);
-    reloadBehind();
-  }, true);
-
   window.addEventListener('popstate', function () {
-    var dialog = settingsWindow();
-    var there = settingsAddress(new URL(location.href));
-    if (!dialog && !there) {
-      if (settingsReload) { reloadBehind(); }
-      return;
-    }
+    if (!settingsAddress(new URL(location.href))) { return; }
     if (settingsDirty()) {
       // Back is undone until the person agrees to lose the text.
-      history.pushState({ settings: settingsDepth() + 1 }, '', dialog.dataset.address);
+      history.pushState(null, '', settingsPage().dataset.address);
       leaveSettings(function () { history.back(); });
       return;
     }
-    if (there) {
-      loadSettings(location.pathname + location.search, 'keep');
-    } else if (location.pathname + location.search !== settingsHome) {
-      location.reload();
-    } else {
-      settingsClosed();
-      dialog.close();
-      reloadBehind();
-    }
+    loadSettings(location.pathname + location.search, 'keep');
   });
 
   window.addEventListener('beforeunload', function (event) {
     if (settingsDirty()) { event.preventDefault(); }
   });
 
-  // An address of the settings that the browser opened itself.
   function startProjectSettings() {
-    var served = $('#project-window');
-    if (!served) { return; }
-    settingsDirect = true;
-    settingsHome = '/p/' + encodeURIComponent(served.dataset.project);
+    var shown = settingsPage();
+    if (!shown) { return; }
     // Without what is only said once, such as `done=saved`.
-    if (settingsAddress(new URL(location.href))) { history.replaceState(null, '', served.dataset.address); }
-    served.removeAttribute('open');
-    showSettings(served);
+    history.replaceState(null, '', shown.dataset.address + location.hash);
+    settingsDirty(Boolean($('[data-unsaved]', shown)));
+    watchDeliveries();
   }
 
   // ---- appearance: after a save ----
@@ -5256,75 +5553,29 @@
     });
     svg.addEventListener('focusout', function () { unlight(); });
 
-    function linkItem(id) {
-      var node = byId[id];
-      var li = document.createElement('li');
-      li.dataset.s = node.dataset.s;
-      var a = document.createElement('a');
-      a.href = node.getAttribute('href');
-      a.dataset.id = id;
-      var key = document.createElement('span');
-      key.className = 'dg-key';
-      key.textContent = id + ' · ' + node.dataset.word;
-      var title = document.createElement('span');
-      title.className = 'dg-link-title';
-      title.textContent = node.dataset.title;
-      a.appendChild(key);
-      a.appendChild(title);
-      li.appendChild(a);
-      return li;
-    }
-
-    function fill(list, ids, none) {
-      list.textContent = '';
-      ids.forEach(function (id) { list.appendChild(linkItem(id)); });
-      if (!ids.length) {
-        var li = document.createElement('li');
-        li.className = 'dg-none';
-        li.textContent = none;
-        list.appendChild(li);
-      }
-    }
-
-    var issueWindow = $('#graph-issue');
-
-    function openIssue(node) {
-      var id = node.dataset.id;
-      $('#graph-issue-title').textContent = node.dataset.title;
-      $('#graph-issue-about').textContent = [id, node.dataset.word, 'in ' + node.dataset.column,
-        node.dataset.who || 'nobody on it'].join(' · ');
-      $('#graph-issue-open').href = node.getAttribute('href');
-      var waits = [];
-      var blocks = [];
-      edges.forEach(function (edge) {
-        if (edge.dataset.to === id) { waits.push(edge.dataset.from); }
-        if (edge.dataset.from === id) { blocks.push(edge.dataset.to); }
-      });
-      fill($('#graph-wait'), waits, 'Nothing');
-      fill($('#graph-this'), [id], '');
-      fill($('#graph-block'), blocks, 'Nothing waits for it');
-      $('#graph-issue-focus').onclick = function () { issueWindow.close(); setFocus(id); };
-      if (!issueWindow.open) { issueWindow.showModal(); }
-      $('#graph-issue-open').focus();
-    }
-
-    // An issue beside the one shown takes its place; the one shown opens.
-    issueWindow.addEventListener('click', function (event) {
-      var link = event.target.closest('.dg-links a');
-      if (!link || link.closest('#graph-this') || event.ctrlKey || event.metaKey || event.shiftKey || event.button) { return; }
-      event.preventDefault();
-      openIssue(byId[link.dataset.id]);
-    });
-
+    // The click that ends a drag opens nothing; any other opens the card's window.
     svg.addEventListener('click', function (event) {
-      var node = nodeOf(event.target);
-      // A new tab or window still opens the issue itself.
-      if (!node || event.ctrlKey || event.metaKey || event.shiftKey || event.button) { return; }
-      event.preventDefault();
-      if (!moved) { openIssue(node); }
+      if (nodeOf(event.target) && moved) { event.preventDefault(); }
     });
 
-    $('#graph-focus-clear').addEventListener('click', function () { setFocus(null); });
+    // `#chain-ID` shows only the chain of that card. A card's window links here.
+    function showNamedChain() {
+      var named = /^#chain-([\w-]+)$/.exec(location.hash);
+      if (!named) { return; }
+      if (byId[named[1]]) { setFocus(named[1]); } else { toast(named[1] + ' is not in the drawing. Clear the filter to see it.', 'error'); }
+    }
+
+    window.addEventListener('hashchange', showNamedChain);
+    document.addEventListener('click', function (event) {
+      var link = linkOf(event);
+      var url = link && new URL(link.getAttribute('href'), location.href);
+      if (!url || url.pathname !== location.pathname || !/^#chain-/.test(url.hash)) { return; }
+      event.preventDefault();
+      homeHash = url.hash;
+      if (thing) { closeThing(); } else { keepAddress(url.hash); showNamedChain(); }
+    });
+
+    $('#graph-focus-clear').addEventListener('click', function () { setFocus(null); keepAddress(''); });
 
     // Dragging the background or a box moves the view; a drag is not a click.
     var drag = null;
@@ -5359,6 +5610,7 @@
     });
 
     canvas.fit(true);
+    showNamedChain();
     if (window.ResizeObserver) { new ResizeObserver(canvas.refit).observe(svg.parentNode); }
   }
 
@@ -6321,203 +6573,6 @@
     $$('.diff-file').forEach(function (file) { file.open = open; });
   });
 
-  function startCardDiffs() {
-    if (page !== 'issue') { return; }
-    showDiffTools(document);
-    function openTarget() {
-      if (location.hash.length < 2) { return; }
-      // The diff's anchors are plain ASCII, so the hash needs no decoding.
-      var target = document.getElementById(location.hash.slice(1));
-      var file = target && target.closest('.diff-file');
-      if (!file || file.open) { return; }
-      file.open = true;
-      // Folded, the target had no place to scroll to; now it has.
-      target.scrollIntoView({ block: 'start' });
-    }
-    window.addEventListener('hashchange', openTarget);
-    openTarget();
-  }
-
-  // ---- the card page's tabs ----
-
-  // Task, Changes and Artifacts are one page. The task is always in it; what
-  // the other two hold is fetched into their panels, which remember the
-  // address they show in `data-src`.
-  function startCardTabs() {
-    var tabs = $('[data-card-tabs]');
-    if (!tabs) { return; }
-    var list = $(':scope > [role="tablist"]', tabs);
-    var links = $$(':scope > [role="tab"]', list);
-    var task = links[0];
-
-    function panelOf(link) { return document.getElementById(link.getAttribute('aria-controls')); }
-
-    // The tab an address of this card belongs to; null for another page. A
-    // refused form leaves its own address under its tab's.
-    function tabFor(pathname) {
-      return links.filter(function (link) {
-        var own = link.getAttribute('href');
-        return pathname === own || (link !== task && pathname.indexOf(own + '/') === 0);
-      })[0] || null;
-    }
-
-    function select(link) {
-      links.forEach(function (other) {
-        var on = other === link;
-        other.setAttribute('aria-selected', String(on));
-        other.tabIndex = on ? 0 : -1;
-        panelOf(other).hidden = !on;
-      });
-      document.title = link.dataset.title + ' – Aurora';
-    }
-
-    function scrollToAnchor(hash) {
-      var target = hash && document.getElementById(hash.slice(1));
-      if (!target) { return; }
-      for (var at = target.closest('details'); at; at = at.parentElement.closest('details')) { at.open = true; }
-      target.scrollIntoView({ block: 'start' });
-    }
-
-    function place(panel, part) {
-      panel.replaceChildren(part);
-      colorize(part);
-      localizeTimes(part);
-      showDiffTools(part);
-      // A script that came with a part does not run until it is added anew.
-      $$('script[src]', part).forEach(function (old) {
-        var script = document.createElement('script');
-        script.src = old.getAttribute('src');
-        old.replaceWith(script);
-      });
-    }
-
-    function load(panel, address, hash) {
-      var ticket = String(Number(panel.dataset.ticket || 0) + 1);
-      panel.dataset.ticket = ticket;
-      panel.dataset.src = address;
-      if (!panel.firstElementChild) {
-        var waiting = document.createElement('p');
-        waiting.className = 'meta';
-        waiting.textContent = 'Loading…';
-        panel.appendChild(waiting);
-      }
-      fetchFragment(address).then(function (html) {
-        if (panel.dataset.ticket !== ticket) { return; }
-        var part = html && partOf(html);
-        // The full page says what is wrong.
-        if (!part) { location.href = address + hash; return; }
-        place(panel, part);
-        scrollToAnchor(hash);
-      });
-    }
-
-    // Shows what an address of this card holds; `push` adds it to the history.
-    function go(url, push) {
-      var link = tabFor(url.pathname);
-      var there = url.pathname + url.search + url.hash;
-      if (push && there !== location.pathname + location.search + location.hash) {
-        history.pushState(null, '', there);
-      }
-      select(link);
-      if (link === task) { scrollToAnchor(url.hash); return; }
-      load(panelOf(link), url.pathname + url.search, url.hash);
-    }
-
-    // A tab keeps what was typed in it; otherwise it is fetched again.
-    function open(link) {
-      var panel = panelOf(link);
-      if (link !== task && panel.dataset.src && panelDraft(panel)) {
-        history.pushState(null, '', panel.dataset.src);
-        select(link);
-        return;
-      }
-      go(new URL(link.href), true);
-    }
-
-    tabs.closest('article').addEventListener('click', function (event) {
-      if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey ||
-          event.shiftKey || event.altKey) { return; }
-      var link = event.target.closest('a[href]');
-      if (!link || link.target || link.hasAttribute('download') ||
-          link.getAttribute('href').charAt(0) === '#') { return; }
-      var url = new URL(link.href);
-      if (url.origin !== location.origin || !tabFor(url.pathname)) { return; }
-      event.preventDefault();
-      if (link.getAttribute('role') === 'tab') { open(link); } else { go(url, true); }
-    });
-
-    list.addEventListener('keydown', function (event) {
-      var at = links.indexOf(event.target);
-      if (at < 0) { return; }
-      var next = null;
-      if (event.key === 'ArrowRight') { next = links[(at + 1) % links.length]; }
-      else if (event.key === 'ArrowLeft') { next = links[(at + links.length - 1) % links.length]; }
-      else if (event.key === 'Home') { next = links[0]; }
-      else if (event.key === 'End') { next = links[links.length - 1]; }
-      else if (event.key === ' ') { next = links[at]; }
-      if (!next) { return; }
-      event.preventDefault();
-      next.focus();
-      open(next);
-    });
-
-    // The forms of the fetched panels are sent from here, so that the answer
-    // lands in the panel and the page stays.
-    tabs.addEventListener('submit', function (event) {
-      var form = event.target;
-      var link = links.filter(function (other) { return other !== task && panelOf(other).contains(form); })[0];
-      if (event.defaultPrevented || !link) { return; }
-      event.preventDefault();
-      var panel = panelOf(link);
-      var address = form.getAttribute('action') || panel.dataset.src;
-      var values = new URLSearchParams(new FormData(form, event.submitter));
-      if (form.getAttribute('method') !== 'post') {
-        var url = new URL(address, location.href);
-        url.search = values.toString();
-        go(url, true);
-        return;
-      }
-      var ticket = String(Number(panel.dataset.ticket || 0) + 1);
-      panel.dataset.ticket = ticket;
-      fetch(address, {
-        method: 'POST', credentials: 'same-origin', headers: { 'X-Requested-With': 'aurora' }, body: values
-      }).then(function (res) {
-        if (res.status === 401) { goSignIn(); return; }
-        return res.text().then(function (html) {
-          if (panel.dataset.ticket !== ticket) { return; }
-          var part = partOf(html);
-          if (!part) { throw new Error('no answer to show'); }
-          var top = window.scrollY;
-          place(panel, part);
-          window.scrollTo(window.scrollX, top);
-          if (res.redirected) {
-            var there = new URL(res.url);
-            panel.dataset.src = there.pathname + there.search;
-            if (!panel.hidden) { history.replaceState(null, '', panel.dataset.src); }
-          }
-          var problem = $('[role="alert"]:not(:empty), .alert[data-variant="destructive"]', part);
-          if (problem) { problem.scrollIntoView({ block: 'nearest' }); }
-        });
-      }).catch(function () {
-        toast('That could not be saved.', 'error');
-        load(panel, panel.dataset.src, '');
-      });
-    });
-
-    window.addEventListener('popstate', function () {
-      var link = tabFor(location.pathname);
-      if (!link) { return; }
-      select(link);
-      var panel = panelOf(link);
-      var address = link.getAttribute('href') + location.search;
-      if (link !== task && panel.dataset.src !== address) { load(panel, address, location.hash); }
-    });
-
-    var current = links.filter(function (link) { return link.getAttribute('aria-selected') === 'true'; })[0];
-    if (current !== task) { panelOf(current).dataset.src = current.getAttribute('href') + location.search; }
-    links.forEach(function (link) { link.tabIndex = link === current ? 0 : -1; });
-  }
-
   // ---- start ----
 
   // The stylesheet puts away what only the script can bring back.
@@ -6544,20 +6599,17 @@
   startListPage();
   // A form the server refused comes back open, with its message.
   $$('dialog[data-open-on-load]:not([data-sections])').forEach(function (dialog) { dialog.showModal(); });
-  startWindows();
   startProjectSettings();
-  startDocumentPage();
-  startCardDiffs();
-  startCardTabs();
-  initOutput($('#run-output'));
-  syncIssueOutput();
-  if (page === 'run' || $('#card-panel')) { pollRun(); }
+  // That of a card is started with its window.
+  if (!$('#card-panel #run-output')) { initOutput($('#run-output')); }
+  if ($('#card-panel')) { pollRun(); }
   startDashboard();
   startBoardLayout();
-  startPanel();
   startMentions();
   startProjectNavigation();
   startCommandSearch();
   startAgentForm();
   connect();
+  startThings();
+  startWindows();
 }());

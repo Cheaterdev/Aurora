@@ -478,7 +478,7 @@ async fn a_commit_and_uncommitted_changes_are_both_reported() {
     ] {
         assert!(page.body.contains(text), "{text}: {}", page.body);
     }
-    let issue = server.page("/p/AA/1/runs", &server.owner).await;
+    let issue = server.page("/p/AA/1", &server.owner).await;
     assert!(issue.body.contains("data-outcome=\"uncommitted\""));
     let notified = server.owner("GET", "/notifications", None).await;
     assert_eq!(notified["unread"], 0, "success tells nobody");

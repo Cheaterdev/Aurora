@@ -1,7 +1,6 @@
-//! Markup of the Settings page (see `settings.rs`). The tab bar is a row of
-//! links, one address per tab; the current one is marked `aria-current`. The
-//! head is the same on every tab; a tab is a stack of cards built from
-//! `settings_parts.rs`.
+//! Markup of the Settings page (see `settings.rs`). The list at the left has one
+//! address per tab; the current one is marked `aria-current`. The head is the
+//! same on every tab; a tab is a stack of cards built from `settings_parts.rs`.
 
 use aurora_store::settings::AddressSource;
 use maud::{Markup, html};
@@ -9,19 +8,33 @@ use maud::{Markup, html};
 use super::forms::{field_error, flash};
 use aurora_store::auth::{Role, User};
 
-use super::settings::{AccessData, McpData, NetworkData, PageData, TABS, UsersData, visible_tabs};
+use super::project_settings_view::{ICON_BACK, ICON_CHEVRON};
+use super::settings::{
+    AccessData, McpData, NetworkData, PageData, UsersData, tab_named, visible_groups,
+};
 use super::settings_parts::{
     at_start, avatar, card, fact, how_button, how_dialog, on_off, open_button, state,
 };
 use super::view::{Frame, layout};
 use super::{listing, shell};
 
-fn tab_bar(current: &str, owner: bool) -> Markup {
+/// The id of the list. On a phone the list is shown alone while the address
+/// ends in it.
+const SECTIONS: &str = "sections";
+
+fn section_list(current: &str, owner: bool) -> Markup {
     html! {
-        nav.settings-tabs aria-label="Settings sections" {
-            @for (tab, name) in visible_tabs(owner) {
-                a href={ "/settings/" (tab) } aria-current=[(*tab == current).then_some("page")] {
-                    (name)
+        nav.set-nav id=(SECTIONS) aria-label="Settings sections" {
+            @for (group, tabs) in visible_groups(owner) {
+                div.window-group {
+                    p { (group) }
+                    @for tab in tabs {
+                        a href={ "/settings/" (tab.id) } aria-current=[(tab.id == current).then_some("page")] {
+                            (shell::icon(tab.icon))
+                            span { (tab.name) }
+                            (shell::icon(ICON_CHEVRON))
+                        }
+                    }
                 }
             }
         }
@@ -337,17 +350,14 @@ fn access(data: &AccessData) -> Markup {
 /// One tab of Settings, with the shared head and its "How it works". `page`
 /// is what the script picks its behaviour from.
 pub(super) fn tab(page: &'static str, user: &User, tab: &str, panel: Markup) -> Markup {
-    let name = TABS
-        .iter()
-        .find(|(known, _)| *known == tab)
-        .map_or("", |(_, name)| *name);
+    let name = tab_named(tab).map_or("", |tab| tab.name);
     let title = format!("{name} \u{b7} Settings");
     framed(
         Frame::new(&title, page),
         user,
         tab,
         html! {
-            // The tab bar names the section for the eye.
+            // The list names the section for the eye.
             h2.sr-only #settings-tab-heading { (name) }
             div.val-stack { (panel) }
         },
@@ -393,9 +403,12 @@ fn framed<'a>(mut frame: Frame<'a>, user: &'a User, tab: &str, panel: Markup) ->
         html! {
             section.page.projects-page.list-page.cards-page.settings-page {
                 (listing::head("Settings", Some(html! { (about) }), how_button()))
-                (tab_bar(tab, owner))
-                section.settings-panel data-tab=(tab) aria-labelledby="settings-tab-heading" {
-                    (panel)
+                div.set-page {
+                    (section_list(tab, owner))
+                    section.settings-panel data-tab=(tab) aria-labelledby="settings-tab-heading" {
+                        a.window-back.phone-only href={ "#" (SECTIONS) } { (shell::icon(ICON_BACK)) "Settings" }
+                        (panel)
+                    }
                 }
                 (how_dialog(tab))
             }

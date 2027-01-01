@@ -222,43 +222,34 @@ async fn empty_state_and_count() {
     assert!(task.contains("/p/AA/1/artifacts"), "{task}");
 }
 
-/// The three addresses are one page with one tab selected; the script's
-/// request gets only what that tab holds.
+/// The three addresses are the board with the card's window open at one
+/// section; the script's request gets only what that section holds.
 #[tokio::test]
-async fn one_card_page_and_the_fragments_of_its_tabs() {
+async fn one_card_window_and_the_parts_of_its_sections() {
     let s = world().await;
-    let tabs = [
+    let sections = [
         ("/p/AA/1", "task"),
         ("/p/AA/1/changes", "changes"),
         ("/p/AA/1/artifacts", "artifacts"),
     ];
-    for (path, selected) in tabs {
+    for (path, selected) in sections {
         let page = s.page(path).await;
         assert!(
-            page.contains(
-                r#"<h1><span class="ident">AA-1</span> <span id="card-title">One</span></h1>"#
-            ),
+            page.contains(r#"<h2 id="card-title">One</h2>"#) && page.contains("data-served open"),
             "{page}"
         );
-        assert!(!page.contains("Breadcrumb"), "{path}");
-        assert!(page.contains(r#"data-variant="line" aria-label="Card sections""#));
-        for (_, tab) in tabs {
-            let on = tab == selected;
-            let link = page
-                .split(&format!(r#"id="card-tab-{tab}""#))
-                .nth(1)
-                .and_then(|rest| rest.split('>').next())
-                .unwrap_or_else(|| panic!("no {tab} tab on {path}"));
-            assert!(
-                link.contains(&format!(r#"aria-selected="{on}""#)),
-                "{path}: {link}"
-            );
-            let panel = page
-                .split(&format!(r#"id="card-view-{tab}""#))
-                .nth(1)
-                .and_then(|rest| rest.split('>').next())
-                .unwrap_or_else(|| panic!("no {tab} panel on {path}"));
-            assert_eq!(!panel.contains("hidden"), on, "{path}: {panel}");
+        for (_, name) in sections {
+            let on = name == selected;
+            let tag = |marker: String| {
+                page.split(&marker)
+                    .nth(1)
+                    .and_then(|rest| rest.split('>').next())
+                    .unwrap_or_else(|| panic!("no {marker} on {path}"))
+            };
+            let entry = tag(format!(r#"data-show="{name}""#));
+            assert_eq!(entry.contains("aria-current"), on, "{path}: {entry}");
+            let section = tag(format!(r#"data-section="{name}""#));
+            assert_eq!(!section.contains("hidden"), on, "{path}: {section}");
         }
     }
 
@@ -281,7 +272,7 @@ async fn one_card_page_and_the_fragments_of_its_tabs() {
             resp.body
         );
         assert!(resp.body.contains("data-part") && resp.body.contains(heading));
-        assert!(!resp.body.contains("<html") && !resp.body.contains("card-tab-"));
+        assert!(!resp.body.contains("<html") && !resp.body.contains("window-box"));
     }
 }
 
@@ -322,7 +313,7 @@ line two",
 
     let list = s.page("/p/AA/1/artifacts").await;
     assert!(
-        list.contains(r#"data-variant="secondary">4</span>"#),
+        list.contains(r#"data-count-of="artifacts">4</span>"#),
         "{list}"
     );
     for name in ["notes.txt", "shot.png", "build.zip", "plan.md"] {

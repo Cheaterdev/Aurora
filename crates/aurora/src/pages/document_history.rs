@@ -1,75 +1,20 @@
-//! The history of a document: the window with its revisions, and one revision
-//! with its text and what it changed. The window fetches a revision when it is
-//! first picked; the same address is also a page of its own.
+//! One revision of a document, with its text and what it changed, as the
+//! History section of the document's window shows it.
 
 use aurora_store::documents::Revision;
 use aurora_store::intake::{LineChange, line_changes, word_changes};
 use maud::{Markup, html};
 
-use super::data::{DocumentData, RevisionData};
-use super::project_settings_view::head_text;
+use super::data::RevisionData;
+use super::project_settings_view::{ICON_BACK, head_text};
 use super::time::when_tag;
-use super::view::{Frame, document_crumbs, layout};
-use super::window::{self, Window};
 use super::{listing, shell};
 use crate::markdown;
 
+pub(super) const ICON_RESTORE: &str = listing::ICON_ROTATE;
+
 /// Unchanged lines kept around a change; the rest of a stretch is one line.
 const AROUND: usize = 2;
-
-pub(super) fn history_window(data: &DocumentData) -> Markup {
-    let doc = &data.detail.document;
-    // The text now is on the page behind, so the one before it is shown first.
-    let shown = data
-        .revisions
-        .iter()
-        .find(|r| r.number != doc.revision)
-        .or(data.revisions.first())
-        .map(|r| format!("r{}", r.number))
-        .unwrap_or_default();
-    let base = format!("/p/{}/documents/{}/history", data.project.key, doc.id);
-    let list = html! {
-        div.window-group.doc-revisions {
-            p { "Revisions" }
-            @for revision in &data.revisions {
-                (window::line(&format!("r{}", revision.number), &shown, html! {
-                    b { (revision.number) }
-                    span {
-                        (revision.author.as_deref().unwrap_or("unknown"))
-                        small { (when_tag(revision.created)) }
-                    }
-                    @if revision.number == doc.revision {
-                        span.badge data-variant="secondary" { "Current" }
-                    }
-                }))
-            }
-        }
-    };
-    window::window(&Window {
-        id: "doc-history",
-        label: &format!("History of {}", doc.title),
-        size: None,
-        open: false,
-        about: window::about(
-            listing::tile(listing::hue(doc.id), listing::ICON_DOC),
-            &doc.title,
-            html! { "History" },
-        ),
-        list,
-        sections: html! {
-            @for revision in &data.revisions {
-                (window::fetched(
-                    &format!("r{}", revision.number),
-                    &format!("Revision {}", revision.number),
-                    "Revisions",
-                    &format!("{base}/{}", revision.number),
-                    &shown,
-                ))
-            }
-        },
-        form: None,
-    })
-}
 
 fn about(revision: &Revision) -> Markup {
     let chars = revision.body.chars().count();
@@ -88,17 +33,20 @@ fn restore(data: &RevisionData) -> Markup {
         } @else if !doc.archived {
             button.btn data-variant="outline" data-size="sm" type="button" data-action="restore-revision"
                 data-revision=(data.revision.number) data-base-revision=(doc.revision) {
-                (shell::icon(listing::ICON_ROTATE)) "Restore"
+                (shell::icon(ICON_RESTORE)) "Bring back"
             }
         }
     }
 }
 
-/// The revision as the window shows it.
+/// The revision, in place of the list of them.
 pub(super) fn revision_part(data: &RevisionData) -> Markup {
     let revision = &data.revision;
     html! {
         div.window-section data-part {
+            button.window-back type="button" data-action="doc-revisions" {
+                (shell::icon(ICON_BACK)) "History"
+            }
             (head_text(&format!("Revision {}", revision.number), about(revision), html! {
                 div.window-tools { (restore(data)) }
             }))
@@ -106,36 +54,6 @@ pub(super) fn revision_part(data: &RevisionData) -> Markup {
             (content(data))
         }
     }
-}
-
-pub fn revision_page(data: &RevisionData) -> Markup {
-    let key = data.project.key.as_str();
-    let doc = &data.detail.document;
-    let revision = &data.revision;
-    let title = format!("{} revision {}", doc.title, revision.number);
-    let mut frame = Frame::new(&title, "revision");
-    frame.user = Some(&data.user);
-    frame.project = Some(&data.project);
-    frame.document_id = Some(doc.id);
-    layout(
-        &frame,
-        html! {
-            section.page {
-                (document_crumbs(&data.project, &data.detail))
-                nav.breadcrumb.crumbs aria-label="History" {
-                    ol {
-                        li { a href={ "/p/" (key) "/documents/" (doc.id) "#history" } { "History" } }
-                        li aria-hidden="true" { "\u{a0}/\u{a0}" }
-                        li { span aria-current="page" { "Revision " (revision.number) } }
-                    }
-                }
-                div.issue-head { h1 { (revision.title) } (restore(data)) }
-                p.meta { "Revision " (revision.number) " by " (about(revision)) }
-                p.field-msg #page-msg role="alert" {}
-                (content(data))
-            }
-        },
-    )
 }
 
 /// The text of the revision and what it changed, one at a time.

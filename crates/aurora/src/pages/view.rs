@@ -7,13 +7,14 @@
 //! forbids inline script and style.
 
 mod card_window;
+mod document_window;
 
 use std::collections::{HashMap, HashSet};
 
 use aurora_store::auth::{Role, User};
 use aurora_store::comments::{Comment, CommentAuthor, mention_ranges};
 use aurora_store::cycles::{Cycle, CycleState};
-use aurora_store::documents::{Document, DocumentDetail, DocumentSummary, LinkedDocument};
+use aurora_store::documents::{DocumentSummary, LinkedDocument};
 use aurora_store::events::Event;
 use aurora_store::initiatives::{Initiative, InitiativeStatus};
 use aurora_store::intake::{LineChange, TriageStatus, line_changes};
@@ -32,8 +33,8 @@ use serde_json::Value;
 use super::assets;
 use super::contexts::fresh_request_id;
 use super::data::{
-    ActivityData, BoardData, CommentsData, DocumentData, DocumentsData, HistoryData, HomeData,
-    IssueData, RunPageData, RunsData, SEARCH_PAGE_SIZE, SearchData, SearchOutcome,
+    ActivityData, BoardData, CommentsData, DocumentsData, HomeData, IssueData, RunPageData,
+    SEARCH_PAGE_SIZE, SearchData, SearchOutcome,
 };
 use super::forms::{self, FieldError, error_summary, field_error, label_text};
 use super::ideas_view::{self, Place, Shape};
@@ -45,7 +46,8 @@ use super::theme;
 use super::time::{utc_text, when_tag};
 use crate::markdown;
 
-pub use card_window::{issue_window, run_part};
+pub use card_window::{Opened as CardOpened, issue_window, run_part, served_card};
+pub use document_window::{Opened as DocumentOpened, document_window};
 
 const PRIORITIES: [Priority; 4] = [
     Priority::Urgent,
@@ -56,16 +58,15 @@ const PRIORITIES: [Priority; 4] = [
 
 pub struct Frame<'a> {
     pub title: &'a str,
-    /// `board`, `issue`, `changes`, `run`, `runs`, `dashboard`,`cycles`, `cycle`, `documents`, `document`, `history`,
-    /// `revision`, `home`, `settings`, `sign-in` or `setup`; the script picks its behaviour from it.
+    /// `board`, `runs`, `dashboard`, `cycles`, `cycle`, `documents`, `home`, `settings`,
+    /// `project-settings`, `sign-in` or `setup`; the script picks its behaviour from it.
     pub page: &'static str,
     pub user: Option<&'a User>,
     pub project: Option<&'a Project>,
     pub last_event: Option<i64>,
-    pub issue_id: Option<i64>,
-    pub issue_number: Option<i64>,
-    pub document_id: Option<i64>,
-    pub run_id: Option<i64>,
+    /// The card's window the address names; without it an empty one is there
+    /// for the script to fill.
+    pub card: Option<Markup>,
     /// Links about the page as a whole, shown in the top bar.
     pub actions: Option<Markup>,
     /// Draw the full-page northern lights and sparkles whatever the saved
@@ -82,10 +83,7 @@ impl<'a> Frame<'a> {
             user: None,
             project: None,
             last_event: None,
-            issue_id: None,
-            issue_number: None,
-            document_id: None,
-            run_id: None,
+            card: None,
             actions: None,
             sky: false,
         }
@@ -115,11 +113,7 @@ pub(super) fn layout(frame: &Frame<'_>, content: Markup) -> Markup {
             }
             body data-page=(frame.page)
                 data-project=[frame.project.map(|p| p.key.as_str())]
-                data-last-event=[frame.last_event]
-                data-issue-id=[frame.issue_id]
-                data-issue-number=[frame.issue_number]
-                data-document-id=[frame.document_id]
-                data-run-id=[frame.run_id] {
+                data-last-event=[frame.last_event] {
                 a.skip href="#main" { "Skip to content" }
                 div.app {
                     @if chosen.theme == aurora_store::preferences::Theme::Aurora || frame.sky {
@@ -133,6 +127,7 @@ pub(super) fn layout(frame: &Frame<'_>, content: Markup) -> Markup {
                 }
                 @if frame.user.is_some() {
                     (shell::command_search())
+                    @if let Some(card) = &frame.card { (card) } @else { (card_window::frame()) }
                 }
                 div #toasts.toasts role="status" aria-live="polite" {}
             }
@@ -1583,19 +1578,16 @@ pub fn board_page(data: &BoardData) -> Markup {
     board(data, None)
 }
 
-/// The board with the project's settings open over it.
-pub(super) fn board_with_settings(data: &BoardData, window: Markup) -> Markup {
-    board(data, Some(window))
+/// The board with the window of a card open over it.
+pub(super) fn board_with_card(data: &BoardData, card: Markup) -> Markup {
+    board(data, Some(card))
 }
 
-fn board(data: &BoardData, settings: Option<Markup>) -> Markup {
+fn board(data: &BoardData, card: Option<Markup>) -> Markup {
     let key = &data.project.key;
     let shape = Shape::of(data);
-    let title = match settings {
-        Some(_) => format!("Project settings: {}", data.project.name),
-        None => data.project.name.clone(),
-    };
-    let mut frame = Frame::new(&title, "board");
+    let mut frame = Frame::new(&data.project.name, "board");
+    frame.card = card;
     frame.user = Some(&data.user);
     frame.project = Some(&data.project);
     frame.last_event = Some(data.last_event);
@@ -1644,7 +1636,6 @@ fn board(data: &BoardData, settings: Option<Markup>) -> Markup {
                     }
                 }
                 (board_fragment(data))
-                (card_window::frame())
                 (plans_view::new_idea_dialog(std::slice::from_ref(&data.project)))
                 @if !data.types.is_empty() {
                     (new_issue_dialog(&NewIssue {
@@ -1656,7 +1647,6 @@ fn board(data: &BoardData, settings: Option<Markup>) -> Markup {
                     }))
                 }
             }
-            @if let Some(window) = settings { (window) }
         },
     )
 }
@@ -1696,7 +1686,7 @@ fn documents_section(documents: &[LinkedDocument], key: &str) -> Markup {
         section #documents.related.empty-section[documents.is_empty()] aria-labelledby="documents-heading" {
             h2 #documents-heading { "Documents" }
             @if documents.is_empty() {
-                p.empty { "No linked documents. Link one from the document's page." }
+                p.empty { "No linked documents. Link one from the document's window." }
             } @else {
                 ul.links-list {
                     @for doc in documents {
@@ -1834,22 +1824,24 @@ fn document_places(
     places
 }
 
-pub(super) fn new_document_dialog(documents: &[(usize, DocumentSummary)]) -> Markup {
+/// The dialog `id`; the list and a document's window each have their own.
+pub(super) fn new_document_dialog(id: &str, documents: &[(usize, DocumentSummary)]) -> Markup {
     let places = document_places(documents, None);
+    let title = format!("{id}-name");
     listing::dialog(
-        "new-document",
+        id,
         false,
         html! {
             form data-form="new-document" {
-                (listing::dialog_parts("new-document", "New document", "It opens once it is created.", html! {
+                (listing::dialog_parts(id, "New document", "It opens once it is created.", html! {
                     section {
                         div.field {
-                            label for="document-title" { "Title" }
-                            input.input #document-title name="title" required maxlength="200"
+                            label for=(title) { "Title" }
+                            input.input id=(title) name="title" required maxlength="200"
                                 placeholder="Design notes" autocomplete="off";
                         }
                         div.issue-props.one {
-                            (picker_field("document-parent", "parent", "Inside", &places))
+                            (picker_field(&format!("{id}-parent"), "parent", "Inside", &places))
                         }
                         p.field-msg role="alert" {}
                     }
@@ -1863,7 +1855,8 @@ pub(super) fn new_document_dialog(documents: &[(usize, DocumentSummary)]) -> Mar
     )
 }
 
-pub fn documents_page(data: &DocumentsData) -> Markup {
+/// The list, with the window of a document open over it when an address names one.
+pub fn documents_page(data: &DocumentsData, window: Option<Markup>) -> Markup {
     let mut frame = Frame::new("Documents", "documents");
     frame.user = Some(&data.user);
     frame.project = Some(&data.project);
@@ -1888,456 +1881,9 @@ pub fn documents_page(data: &DocumentsData) -> Markup {
                 }))
                 (document_tree(data))
                 (listing::none_found("document", "Filter by a document's title."))
-                (new_document_dialog(&data.documents))
+                (new_document_dialog("new-document", &data.documents))
             }
-        },
-    )
-}
-
-/// One line of the side card's lists: a small tile, a name, and an unlink button.
-fn doc_side_line(
-    hue: usize,
-    icon: &str,
-    href: &str,
-    name: Markup,
-    unlink: Option<(i64, &str)>,
-) -> Markup {
-    html! {
-        div.doc-line {
-            (listing::tile(hue, icon))
-            a.name href=(href) { (name) }
-            @if let Some((link_id, label)) = unlink {
-                button.btn data-variant="ghost" data-size="icon-sm" type="button" data-action="remove-doc-link"
-                    data-link-id=(link_id) title={ "Unlink " (label) } {
-                    (shell::icon(ICON_CLOSE))
-                    span.sr-only { "Unlink " (label) }
-                }
-            }
-        }
-    }
-}
-
-fn doc_side(data: &DocumentData) -> Markup {
-    let key = data.project.key.as_str();
-    let detail = &data.detail;
-    let doc = &detail.document;
-    let owner = data.user.role == Role::Owner;
-    let pinned = data.pinned == Some(doc.id);
-    let links = &detail.links;
-    let link_count = links.issues.len();
-    let created_by = data.revisions.last().and_then(|r| r.author.as_deref());
-    let places = document_places(&data.documents, Some(doc.id));
-    let parent = doc.parent.map(|p| p.to_string()).unwrap_or_default();
-    html! {
-        aside.card.doc-side aria-label="About this document" {
-            section {
-                dl.doc-facts {
-                    dt #doc-parent-label { "Inside" }
-                    dd {
-                        @if doc.archived {
-                            @if let Some(up) = detail.ancestors.last() {
-                                a href={ "/p/" (key) "/documents/" (up.id) } { (up.title) }
-                            } @else { "Top level" }
-                        } @else {
-                            (picker_at("doc-parent", "parent", &places, &parent))
-                        }
-                    }
-                    dt { "Created" }
-                    dd {
-                        (when_tag(doc.created))
-                        @if let Some(name) = created_by { " by " (name) }
-                    }
-                    dt { "Revisions" }
-                    dd { (doc.revision) }
-                }
-                @if owner && !doc.archived {
-                    label.label.switch-line.doc-pin {
-                        span {
-                            "Pinned for the agents"
-                            span.hint { "Coordinators start with it" }
-                        }
-                        input.input #doc-pin type="checkbox" role="switch" checked[pinned];
-                    }
-                } @else if pinned {
-                    p.hint { (shell::icon(ICON_PIN)) " Pinned for the agents" }
-                }
-            }
-            section {
-                h2 { "Pages inside" @if !detail.children.is_empty() { span.count { (detail.children.len()) } } }
-                @if detail.children.is_empty() {
-                    p.none { "No pages inside." }
-                } @else {
-                    div.doc-lines {
-                        @for child in &detail.children {
-                            (doc_side_line(6, listing::ICON_DOC, &format!("/p/{key}/documents/{}", child.id),
-                                html! { (child.title) }, None))
-                        }
-                    }
-                }
-                @if !doc.archived {
-                    button.btn.side-add data-variant="ghost" data-size="sm" type="button" data-action="open-dialog"
-                        data-dialog="new-document" data-fill-parent=(doc.id) {
-                        (shell::icon(ICON_PLUS)) "New page inside"
-                    }
-                }
-            }
-            section {
-                h2 { "Linked to" @if link_count > 0 { span.count { (link_count) } } }
-                @if link_count == 0 {
-                    p.none { "Not linked. The agent on a linked card gets this document." }
-                } @else {
-                    div.doc-lines {
-                        @for issue in &links.issues {
-                            (doc_side_line(0, ICON_ISSUE, &format!("/p/{key}/{}", issue.number),
-                                html! { span.ident { (issue.identifier) } " " (issue.title) },
-                                (!doc.archived).then_some((issue.link_id, issue.identifier.as_str()))))
-                        }
-                    }
-                }
-                @if !doc.archived {
-                    button.btn.side-add data-variant="ghost" data-size="sm" type="button" data-action="open-dialog"
-                        data-dialog="doc-link" {
-                        (shell::icon(ICON_LINK)) "Link a card"
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// The link window: the project's issues, already linked ones
-/// shown but not choosable.
-fn doc_link_dialog(data: &DocumentData) -> Markup {
-    let links = &data.detail.links;
-    listing::dialog(
-        "doc-link",
-        false,
-        html! {
-            form data-form="add-doc-link" {
-                (listing::dialog_parts("doc-link", "Link this document",
-                    "The agent working on a linked card gets this document.", html! {
-                    section {
-                        label.input-group {
-                            (shell::icon(ICON_SEARCH))
-                            input.input #doc-link-filter type="search" autocomplete="off" data-pick-filter
-                                placeholder="Filter by number or title" aria-label="Filter cards";
-                        }
-                        div.pick-list role="radiogroup" aria-label="Cards" {
-                            @for issue in &data.issues {
-                                @let linked = links.issues.iter().any(|l| l.number == issue.number);
-                                label data-filter=(format!("{} {}", issue.identifier, issue.title).to_lowercase()) {
-                                    input type="radio" name="target" value={ "issue:" (issue.number) } disabled[linked];
-                                    span.ident { (issue.identifier) }
-                                    span.name { (issue.title) }
-                                    @if linked { span.linked { "linked" } }
-                                }
-                            }
-                        }
-                        p.hint { "Not in the list? Type the card's number and press Link." }
-                        p.field-msg role="alert" {}
-                    }
-                    footer {
-                        (listing::cancel())
-                        button.btn data-variant="primary" type="submit" { "Link" }
-                    }
-                }))
-            }
-        },
-    )
-}
-
-/// A document with pages inside cannot be archived; the window says so instead.
-fn doc_archive_dialog(doc: &Document, children: usize) -> Markup {
-    let about = if children == 0 {
-        "It leaves the list and is no longer pinned for the agents. You can restore it later."
-            .to_string()
-    } else {
-        format!(
-            "It has {} inside. Move or archive them first.",
-            listing::count(children, "page", "pages")
-        )
-    };
-    html! {
-        dialog.dialog.confirm-dialog #doc-archive aria-labelledby="doc-archive-title" aria-describedby="doc-archive-about" {
-            div {
-                (listing::dialog_parts("doc-archive", &format!("Archive \u{201c}{}\u{201d}?", doc.title), &about, html! {
-                    p.field-msg role="alert" {}
-                    footer {
-                        (listing::cancel())
-                        button.btn data-variant="destructive" type="button" data-action="archive-document"
-                            disabled[children > 0] { "Archive" }
-                    }
-                }))
-            }
-        }
-    }
-}
-
-fn doc_menu(doc: &Document) -> Markup {
-    html! {
-        div.dropdown-menu {
-            button.btn data-variant="outline" data-size="icon" type="button" #doc-menu-trigger
-                aria-haspopup="menu" aria-controls="doc-menu" aria-expanded="false" {
-                (shell::icon(ICON_MORE))
-                span.sr-only { "More for this document" }
-            }
-            div #doc-menu-popover data-popover aria-hidden="true" data-align="end" {
-                div #doc-menu role="menu" aria-labelledby="doc-menu-trigger" {
-                    @if !doc.archived {
-                        button role="menuitem" type="button" data-action="open-dialog" data-dialog="new-document"
-                            data-fill-parent=(doc.id) {
-                            (shell::icon(ICON_PLUS)) "New page inside"
-                        }
-                    }
-                    button role="menuitem" type="button" data-action="copy-page-link" {
-                        (shell::icon(ICON_LINK)) "Copy link"
-                    }
-                    @if !doc.archived {
-                        hr role="separator";
-                        button.danger-item role="menuitem" type="button" data-action="open-dialog" data-dialog="doc-archive" {
-                            (shell::icon(ICON_ARCHIVE)) "Archive"
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// The editor in place of the text: title, Write and Preview tabs, a toolbar
-/// that puts Markdown around the selection.
-fn doc_editor(doc: &Document) -> Markup {
-    let tools: [(&str, &str, &str); 8] = [
-        ("heading", "Heading", ICON_HEADING),
-        ("bold", "Bold (Ctrl B)", ICON_BOLD),
-        ("italic", "Italic (Ctrl I)", ICON_ITALIC),
-        ("bullets", "Bulleted list", ICON_LIST),
-        ("numbers", "Numbered list", ICON_NUMBERED),
-        ("quote", "Quote", ICON_QUOTE),
-        ("code", "Code", ICON_CODE),
-        ("link", "Link", ICON_LINK),
-    ];
-    html! {
-        form #doc-editor data-form="save-document" hidden {
-            div.alert #doc-conflict data-variant="destructive" role="alert" hidden {
-                (shell::icon(listing::ICON_WARN))
-                h2 { "Someone saved a newer revision while you were editing" }
-                section {
-                    p { "Your text is still here and nothing was saved. Copy what you need, then load the latest revision." }
-                    button.btn data-variant="outline" data-size="sm" type="button" data-action="reload-page" {
-                        (shell::icon(listing::ICON_ROTATE)) "Load the latest revision"
-                    }
-                }
-            }
-            div.card.doc-editor {
-                input.input.title-input #doc-edit-title name="title" value=(doc.title) required maxlength="200"
-                    aria-label="Title" autocomplete="off";
-                div.editor-bar {
-                    div.tabs #doc-write-tabs {
-                        nav role="tablist" aria-label="Document editor" aria-orientation="horizontal" data-variant="line" {
-                            button type="button" role="tab" #doc-tab-write aria-controls="doc-write-panel"
-                                aria-selected="true" tabindex="0" { "Write" }
-                            button type="button" role="tab" #doc-tab-preview aria-controls="doc-preview-panel"
-                                aria-selected="false" tabindex="-1" { "Preview" }
-                        }
-                    }
-                    div.format role="toolbar" aria-label="Formatting" aria-controls="doc-edit-body" {
-                        @for (n, (mark, label, icon)) in tools.iter().enumerate() {
-                            @if n == 3 || n == 6 { span.sep aria-hidden="true" {} }
-                            button.btn data-variant="ghost" data-size="icon-sm" type="button" data-md=(mark)
-                                title=(label) aria-label=(label) {
-                                (shell::icon(icon))
-                            }
-                        }
-                    }
-                }
-                div role="tabpanel" #doc-write-panel aria-labelledby="doc-tab-write" {
-                    textarea.textarea #doc-edit-body name="body" maxlength="200000" aria-label="Text, in Markdown" {
-                        "\n" (doc.body)
-                    }
-                }
-                div role="tabpanel" #doc-preview-panel aria-labelledby="doc-tab-preview" hidden {
-                    div.markdown.prose #doc-preview aria-label="Preview" {}
-                }
-                footer {
-                    span.hint {
-                        "Markdown " span aria-hidden="true" { "\u{b7}" } " "
-                        kbd.kbd { "Ctrl S" } " saves " span aria-hidden="true" { "\u{b7}" } " "
-                        kbd.kbd { "Esc" } " cancels"
-                    }
-                    p.field-msg role="alert" {}
-                    button.btn data-variant="outline" type="button" data-action="cancel-edit" { "Cancel" }
-                    button.btn data-variant="primary" type="submit" { "Save" }
-                }
-            }
-        }
-    }
-}
-
-/// The whole document, editor included; also what `GET /p/{key}/documents/{id}/content`
-/// returns for live refreshes. `data-revision` is the revision a save is based on.
-pub fn document_fragment(data: &DocumentData) -> Markup {
-    let doc = &data.detail.document;
-    let empty = doc.body.trim().is_empty();
-    let edited_by = data.revisions.first().and_then(|r| r.author.as_deref());
-    let words = doc.body.split_whitespace().count();
-    let icon = if doc.parent.is_none() {
-        listing::ICON_DOCS
-    } else {
-        listing::ICON_DOC
-    };
-    html! {
-        div #doc data-revision=(doc.revision) data-archived=(doc.archived) {
-            // Inside the refreshed part: a move changes the crumbs.
-            (document_crumbs(&data.project, &data.detail))
-            @if doc.archived {
-                div.alert.doc-archived role="note" {
-                    (shell::icon(ICON_ARCHIVE))
-                    h2 { "This document is archived" }
-                    section {
-                        p { "It is hidden from the list and from the agents. Restore it to edit it again." }
-                        button.btn data-variant="outline" data-size="sm" type="button" data-action="unarchive-document" {
-                            "Restore"
-                        }
-                    }
-                }
-            }
-            div.doc-head {
-                (listing::tile(if doc.parent.is_none() { listing::hue(doc.id) } else { 6 }, icon))
-                div.title {
-                    h1 {
-                        span #doc-title { (doc.title) }
-                        @if data.pinned == Some(doc.id) {
-                            span.badge data-variant="secondary" { (shell::icon(ICON_PIN)) "Pinned for the agents" }
-                        }
-                        @if doc.archived { span.badge data-variant="destructive" { "Archived" } }
-                    }
-                    p.meta {
-                        "Revision " (doc.revision) " \u{b7} edited " (when_tag(doc.updated))
-                        @if let Some(name) = edited_by { " by " (name) }
-                        @if !empty { " \u{b7} " (listing::count(words, "word", "words")) }
-                    }
-                }
-                div.tools {
-                    @if !doc.archived {
-                        button.btn.doc-edit-button data-variant="primary" type="button" data-action="edit-document" {
-                            (shell::icon(ICON_PENCIL)) "Edit"
-                        }
-                    }
-                    button.btn data-variant="outline" type="button" data-action="open-dialog" data-dialog="doc-history" {
-                        (shell::icon(listing::ICON_CLOCK)) "History"
-                    }
-                    (doc_menu(doc))
-                }
-            }
-            p.field-msg #page-msg role="alert" {}
-            div.doc-layout {
-                div.doc-main {
-                    @if empty {
-                        div.empty.doc-empty #doc-body {
-                            header {
-                                figure { (shell::icon(listing::ICON_DOC)) }
-                                h2 { "Nothing written yet" }
-                                p { "Notes, plans and specs, in Markdown. The agent on a linked card gets it." }
-                            }
-                            @if !doc.archived {
-                                section {
-                                    button.btn data-variant="primary" type="button" data-action="edit-document" {
-                                        (shell::icon(ICON_PENCIL)) "Start writing"
-                                    }
-                                }
-                            }
-                        }
-                    } @else {
-                        article.markdown.prose #doc-body aria-label="Document" {
-                            (markdown::render(&doc.body))
-                        }
-                    }
-                    @if !doc.archived { (doc_editor(doc)) }
-                }
-                (doc_side(data))
-            }
-            (super::document_history::history_window(data))
-            @if !doc.archived {
-                (doc_link_dialog(data))
-                (new_document_dialog(&data.documents))
-                (doc_archive_dialog(doc, data.detail.children.len()))
-            }
-        }
-    }
-}
-
-pub(super) fn document_crumbs(project: &Project, detail: &DocumentDetail) -> Markup {
-    let key = project.key.as_str();
-    html! {
-        nav.breadcrumb.crumbs aria-label="Breadcrumb" {
-            ol {
-                li { a href={ "/p/" (key) } { (project.name) } }
-                li aria-hidden="true" { "\u{a0}/\u{a0}" }
-                li { a href={ "/p/" (key) "/documents" } { "Documents" } }
-                @for ancestor in &detail.ancestors {
-                    li aria-hidden="true" { "\u{a0}/\u{a0}" }
-                    li { a href={ "/p/" (key) "/documents/" (ancestor.id) } { (ancestor.title) } }
-                }
-                li aria-hidden="true" { "\u{a0}/\u{a0}" }
-                li { a href={ "/p/" (key) "/documents/" (detail.document.id) } aria-current="page" { (detail.document.title) } }
-            }
-        }
-    }
-}
-
-pub fn document_page(data: &DocumentData) -> Markup {
-    let doc = &data.detail.document;
-    let mut frame = Frame::new(&doc.title, "document");
-    frame.user = Some(&data.user);
-    frame.project = Some(&data.project);
-    frame.last_event = Some(data.last_event);
-    frame.document_id = Some(doc.id);
-    layout(
-        &frame,
-        html! {
-            section.page.doc-page #doc-page {
-                (document_fragment(data))
-            }
-        },
-    )
-}
-
-pub fn history_page(data: &HistoryData) -> Markup {
-    let key = data.project.key.as_str();
-    let doc = &data.detail.document;
-    let title = format!("History of {}", doc.title);
-    let mut frame = Frame::new(&title, "history");
-    frame.user = Some(&data.user);
-    frame.project = Some(&data.project);
-    frame.document_id = Some(doc.id);
-    layout(
-        &frame,
-        html! {
-            section.page {
-                (document_crumbs(&data.project, &data.detail))
-                h1 { "History" }
-                ol.revisions reversed {
-                    @for revision in &data.revisions {
-                        li {
-                            a href={ "/p/" (key) "/documents/" (doc.id) "/history/" (revision.number) } {
-                                "Revision " (revision.number)
-                            }
-                            " "
-                            @if revision.number == doc.revision {
-                                span.badge data-variant="secondary" { "current" }
-                                " "
-                            }
-                            span.meta {
-                                (revision.title) ", " (revision.chars) " characters, by "
-                                (revision.author.as_deref().unwrap_or("unknown")) " "
-                                (when_tag(revision.created))
-                                @if let Some(note) = &revision.note { " \u{2013} " (note) }
-                            }
-                        }
-                    }
-                }
-            }
+            @if let Some(window) = window { (window) }
         },
     )
 }
@@ -2766,7 +2312,9 @@ fn holds_up(blocker: &LinkedIssue) -> bool {
         )
 }
 
-fn links_section(links: &IssueLinks, blocked: bool, key: &str, lookup: &Lookup<'_>) -> Markup {
+fn links_section(data: &IssueData, key: &str, lookup: &Lookup<'_>) -> Markup {
+    let links = &data.detail.links;
+    let blocked = data.detail.issue.blocked;
     let none = *links == IssueLinks::default();
     html! {
         section #links.empty-section[none && !blocked] aria-labelledby="links-heading" {
@@ -2789,7 +2337,15 @@ fn links_section(links: &IssueLinks, blocked: bool, key: &str, lookup: &Lookup<'
             (link_group("Related", &links.related, key, lookup))
             (link_group("Duplicate of", &links.duplicates, key, lookup))
             (link_group("Duplicated by", &links.duplicated_by, key, lookup))
-            (add_link_form())
+            div.link-tools {
+                (add_link_form())
+                @if !links.blocks.is_empty() || !links.blocked_by.is_empty() {
+                    a.btn data-variant="ghost" data-size="sm"
+                        href={ "/p/" (key) "/graph#chain-" (data.detail.issue.identifier) } {
+                        (shell::icon(listing::ICON_GRAPH)) "Show only its chain in the graph"
+                    }
+                }
+            }
             p.field-msg #links-msg role="alert" {}
         }
     }
@@ -2873,12 +2429,11 @@ fn relations(data: &IssueData, key: &str, lookup: &Lookup<'_>) -> Markup {
                 div.section-head {
                     h2 #relations-heading { "Related" }
                     (add_link_form())
-                    // `#areas` is where the Touches line in the properties points.
                     (folded("Declare paths", Some("areas"), areas_form(&data.areas.areas)))
                 }
                 p.empty {
                     "No parent or child cards, links, paths or documents. "
-                    "Link a document from the document's page."
+                    "Link a document from the document's window."
                 }
             }
         };
@@ -2912,7 +2467,7 @@ fn relations(data: &IssueData, key: &str, lookup: &Lookup<'_>) -> Markup {
                 }
             }
         }
-        (links_section(&data.detail.links, issue.blocked, key, lookup))
+        (links_section(data, key, lookup))
         @let changes_tab = data
             .integrates_here
             .then(|| format!("/p/{key}/{}/changes", issue.number));
@@ -3130,36 +2685,6 @@ fn comments_list(
 
 fn comment_count(comments: &[Comment]) -> usize {
     comments.iter().map(|c| 1 + c.replies.len()).sum()
-}
-
-/// Comments and activity as two tabs of the library, comments first. The
-/// sections inside keep their ids, so the refreshed fragments replace them
-/// without touching which tab is open; the script copies a refreshed
-/// section's count into its tab.
-fn conversation(data: &IssueData, lookup: &Lookup<'_>) -> Markup {
-    let tab = |id: &str, name: &str, count: usize, open: bool| {
-        html! {
-            button type="button" role="tab" id={ "tab-" (id) } aria-controls={ "panel-" (id) }
-                aria-selected=(open.to_string()) tabindex=(if open { "0" } else { "-1" }) {
-                (name)
-                span.tab-count data-count-of=(id) { (count) }
-            }
-        }
-    };
-    html! {
-        div.tabs.conversation #conversation {
-            nav role="tablist" aria-orientation="horizontal" data-variant="line" aria-label="Comments and activity" {
-                (tab("comments", "Comments", comment_count(&data.comments), true))
-                (tab("activity", "Activity", shown_events(&data.activity).len(), false))
-            }
-            div role="tabpanel" #panel-comments aria-labelledby="tab-comments" tabindex="-1" {
-                (comments_list(&data.comments, &data.user, &data.teams, &data.questions))
-            }
-            div role="tabpanel" #panel-activity aria-labelledby="tab-activity" tabindex="-1" hidden {
-                (activity_list(&data.activity, lookup, &data.teams, data.detail.issue.assignee_id))
-            }
-        }
-    }
 }
 
 pub fn comments_fragment(data: &CommentsData) -> Markup {
@@ -3564,10 +3089,6 @@ fn runs_list(key: &str, runs: &[Run], usage: &UsageTotals) -> Markup {
             }
         }
     }
-}
-
-pub fn runs_fragment(data: &RunsData) -> Markup {
-    runs_list(&data.project, &data.runs, &data.usage)
 }
 
 /// A time that has been going on since `since`; the script keeps it ticking.
@@ -4022,35 +3543,6 @@ fn started_by(run: &Run) -> Markup {
     }
 }
 
-pub fn run_page(data: &RunPageData) -> Markup {
-    let run = &data.detail.run;
-    let key = data.project.key.as_str();
-    let title = format!("Run {} of {}", run.id, run.issue);
-    let mut frame = Frame::new(&title, "run");
-    frame.user = Some(&data.user);
-    frame.project = Some(&data.project);
-    frame.last_event = Some(data.last_event);
-    frame.run_id = Some(run.id);
-    layout(
-        &frame,
-        html! {
-            article.page.run-page {
-                nav.crumbs aria-label="Breadcrumb" {
-                    a href={ "/p/" (key) } { (data.project.name) }
-                    " / "
-                    a href={ "/p/" (key) "/" (run.issue_number) } { (run.issue) }
-                    " / "
-                    span { "Run " (run.id) }
-                }
-                p.field-msg #page-msg role="alert" {}
-                (started_by(run))
-                (run_fragment(data))
-                (output_panel("run-output", Some(run), &data.detail.output_tail))
-            }
-        },
-    )
-}
-
 /// Names the files a revision changes outside its context's paths.
 pub(super) fn outside_paths_note(
     outside: &aurora_store::write_limit::Outside,
@@ -4266,7 +3758,7 @@ fn side_facts(data: &IssueData, key: &str) -> Markup {
         p.meta #touches {
             strong { "Touches: " }
             @if data.areas.effective.is_empty() {
-                a href="#areas" { "not declared" }
+                button.btn type="button" data-variant="link" data-show="links" { "not declared" }
             } @else {
                 @for (index, area) in data.areas.effective.iter().enumerate() {
                     @if index > 0 { ", " }
@@ -4335,30 +3827,6 @@ const ICON_NUMBERED: &str = "M10 6h10 M10 12h10 M10 18h10 M4 5h1v4 M4 9h2 M4 15h
 const ICON_QUOTE: &str = "M4 6h16 M8 12h12 M8 18h12 M4 11v8";
 const ICON_CODE: &str = "M8 7l-5 5 5 5 M16 7l5 5-5 5";
 const ICON_LINK: &str = "M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1 M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1";
-const ICON_ISSUE: &str = "M12 4a8 8 0 1 0 0 16 8 8 0 1 0 0-16z M12 10a2 2 0 1 0 0 4 2 2 0 1 0 0-4z";
-
-/// The card's rarely used actions, in the library's dropdown menu. Only
-/// Archive today; its item carries the same `data-action` the page script
-/// answers wherever the button is.
-fn issue_menu() -> Markup {
-    html! {
-        div.dropdown-menu.head-actions {
-            button.btn #issue-menu-trigger data-variant="ghost" data-size="icon-sm" type="button"
-                aria-haspopup="menu" aria-controls="issue-menu" aria-expanded="false" {
-                (shell::icon(ICON_MORE))
-                span.sr-only { "More actions" }
-            }
-            div #issue-menu-popover data-popover aria-hidden="true" data-align="end" {
-                div #issue-menu role="menu" aria-labelledby="issue-menu-trigger" {
-                    button.danger-item role="menuitem" type="button" data-action="archive" {
-                        (shell::icon(ICON_ARCHIVE))
-                        "Archive"
-                    }
-                }
-            }
-        }
-    }
-}
 
 /// The description. The script redraws `#card-title` and `#card-text` alone
 /// after a save, so typed text elsewhere on the card is left as it is.
@@ -4371,22 +3839,6 @@ fn card_words(issue: &Issue) -> Markup {
                 div.markdown { (markdown::render(&issue.description)) }
             }
         }
-    }
-}
-
-/// The description as text, and the form the Edit button shows in its place,
-/// which changes the title in the head too.
-fn card_text(issue: &Issue) -> Markup {
-    html! {
-        div.card-read #card-read {
-            (card_words(issue))
-            button.btn data-variant="ghost" data-size="icon-sm" type="button" data-action="edit-card"
-                aria-controls="card-edit" title="Edit" {
-                (shell::icon(ICON_PENCIL))
-                span.sr-only { "Edit title and description" }
-            }
-        }
-        (card_editor(issue))
     }
 }
 
@@ -4408,149 +3860,6 @@ fn card_editor(issue: &Issue) -> Markup {
                     button.btn data-variant="outline" type="button" data-action="close-card-edit" { "Done" }
                 }
                 p.field-msg role="alert" {}
-            }
-        }
-    }
-}
-
-/// The tabs of a card's page, one address each.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum CardTab {
-    Task,
-    Changes,
-    Artifacts,
-}
-
-impl CardTab {
-    const ALL: [Self; 3] = [Self::Task, Self::Changes, Self::Artifacts];
-
-    fn id(self) -> &'static str {
-        match self {
-            Self::Task => "task",
-            Self::Changes => "changes",
-            Self::Artifacts => "artifacts",
-        }
-    }
-
-    fn name(self) -> &'static str {
-        match self {
-            Self::Task => "Details",
-            Self::Changes => "Changes",
-            Self::Artifacts => "Artifacts",
-        }
-    }
-
-    fn title(self, issue: &Issue) -> String {
-        match self {
-            Self::Task => format!("{} {}", issue.identifier, issue.title),
-            _ => format!("{} {}", issue.identifier, self.name()),
-        }
-    }
-}
-
-pub fn issue_page(data: &IssueData) -> Markup {
-    card_page(data, CardTab::Task, html! {})
-}
-
-/// A card's page with `tab` selected. The task is always in it; `panel` is
-/// what the selected other tab holds, and the script fetches the rest.
-pub fn card_page(data: &IssueData, tab: CardTab, panel: Markup) -> Markup {
-    let issue = &data.detail.issue;
-    let key = data.project.key.as_str();
-    let base = format!("/p/{key}/{}", issue.number);
-    let lookup = Lookup::new(
-        &data.columns,
-        &data.types,
-        &data.labels,
-        &data.users,
-        &data.initiatives,
-        &data.cycles,
-    );
-    let title = tab.title(issue);
-    let mut frame = Frame::new(&title, "issue");
-    frame.user = Some(&data.user);
-    frame.project = Some(&data.project);
-    frame.last_event = Some(data.last_event);
-    frame.issue_id = Some(issue.id);
-    frame.issue_number = Some(issue.number);
-    layout(
-        &frame,
-        html! {
-            article.issue {
-                div.issue-head {
-                    @if let Some(column) = data.columns.iter().find(|c| c.id == issue.column_id) {
-                        (state_icon(column.state_type))
-                    }
-                    h1 { span.ident { (issue.identifier) } " " span #card-title { (issue.title) } }
-                    @if issue.archived { span.badge data-variant="destructive" { "archived" } }
-                    @if issue.blocked { span.badge data-variant="destructive" { "Blocked" } }
-                    (triage_chip(data.detail.readiness.as_ref().and_then(|r| r.status)))
-                    @if data.detail.removal.is_some() {
-                        span.badge data-variant="destructive" { "Removal requested" }
-                    }
-                    @if !data.limit_markers.is_empty() {
-                        a.badge data-variant="destructive" href={ (base) "#workflow-limits" } { "Waiting for a person" }
-                    }
-                    @if issue.archived {
-                        // An archived card is restored from the head, not from a menu.
-                        button.btn.head-actions data-variant="outline" data-size="sm" type="button" data-action="unarchive" { "Restore" }
-                    } @else {
-                        (issue_menu())
-                    }
-                }
-                // Marked as initialized so the library leaves it alone: these
-                // tabs are links that fetch their panel and change the address.
-                div.tabs.card-tabs data-card-tabs data-tabs-initialized="true" {
-                    (card_tabs(&base, tab, issue, data.artifact_count))
-                    p.field-msg #page-msg role="alert" {}
-                    div role="tabpanel" #card-view-task aria-labelledby="card-tab-task"
-                        tabindex="-1" hidden[tab != CardTab::Task] {
-                        (workflow_confirmations(data))
-                        (workflow_limits(data))
-                        (super::blocks::section(&data.blocks, key))
-                        (upcoming_starts(data))
-                        (people_notice(data))
-                        div.issue-grid {
-                            div.issue-main {
-                                (card_text(issue))
-                                (original_section(data))
-                                (relations(data, key, &lookup))
-                                (runs_list(key, &data.runs, &data.usage))
-                                (output_panel("issue-output", None, ""))
-                                (conversation(data, &lookup))
-                            }
-                            (fields(data, false))
-                        }
-                    }
-                    div.changes-page role="tabpanel" #card-view-changes
-                        aria-labelledby="card-tab-changes" tabindex="-1"
-                        hidden[tab != CardTab::Changes] {
-                        @if tab == CardTab::Changes { (panel) }
-                    }
-                    div.artifacts-page role="tabpanel" #card-view-artifacts
-                        aria-labelledby="card-tab-artifacts" tabindex="-1"
-                        hidden[tab != CardTab::Artifacts] {
-                        @if tab == CardTab::Artifacts { (panel) }
-                    }
-                }
-            }
-        },
-    )
-}
-
-fn card_tabs(base: &str, current: CardTab, issue: &Issue, artifacts: i64) -> Markup {
-    html! {
-        nav role="tablist" aria-orientation="horizontal" data-variant="line" aria-label="Card sections" {
-            @for tab in CardTab::ALL {
-                a role="tab" id={ "card-tab-" (tab.id()) } aria-controls={ "card-view-" (tab.id()) }
-                    href={ (base) @if tab != CardTab::Task { "/" (tab.id()) } }
-                    aria-selected=((tab == current).to_string())
-                    data-title=(tab.title(issue)) {
-                    (tab.name())
-                    @if tab == CardTab::Artifacts {
-                        span.badge data-variant="secondary" { (artifacts) }
-                    }
-                }
             }
         }
     }
@@ -4644,9 +3953,9 @@ fn people_notice(data: &IssueData) -> Markup {
     }
 }
 
-/// The card's properties, each saved as it is changed. In the window
-/// (`compact`) only the labels the card has are shown until one is added.
-fn fields(data: &IssueData, compact: bool) -> Markup {
+/// The card's properties, each saved as it is changed. Only the labels the
+/// card has are shown until one is added.
+fn fields(data: &IssueData) -> Markup {
     let issue = &data.detail.issue;
     let holder = issue
         .assignee_id
@@ -4667,7 +3976,6 @@ fn fields(data: &IssueData, compact: bool) -> Markup {
                     @for column in &data.columns {
                         option value=(column.id) selected[column.id == issue.column_id] {
                             (column.name)
-                            @if !compact { " (" (column.state_type.as_str()) ")" }
                         }
                     }
                 }
@@ -4725,7 +4033,7 @@ fn fields(data: &IssueData, compact: bool) -> Markup {
                     placeholder="None" value=[issue.parent];
                 p.field-msg role="alert" {}
             }
-            fieldset.field data-field="labels" data-compact[compact] {
+            fieldset.field data-field="labels" data-compact {
                 legend { "Labels" }
                 @if data.labels.is_empty() {
                     p.empty { "No labels in this project." }
@@ -4740,7 +4048,7 @@ fn fields(data: &IssueData, compact: bool) -> Markup {
                             span.chip.chip-label data-color=(label.color) { (label.name) }
                         }
                     }
-                    @if compact && !data.labels.is_empty() {
+                    @if !data.labels.is_empty() {
                         button.btn data-variant="ghost" data-size="icon-sm" type="button"
                             data-action="pick-labels" aria-expanded="false" title="Change the labels" {
                             (shell::icon(ICON_PLUS))

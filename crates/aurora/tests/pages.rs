@@ -80,6 +80,12 @@ async fn get(addr: SocketAddr, path: &str, cookie: Option<&str>) -> Resp {
     }
 }
 
+/// What the script gets: the inside of a window instead of a whole page.
+async fn fetched(addr: SocketAddr, path: &str, cookie: &str) -> Resp {
+    let headers = [("Cookie", cookie), ("X-Requested-With", "aurora")];
+    send(addr, "GET", path, &headers, "").await
+}
+
 async fn form(addr: SocketAddr, path: &str, body: &str) -> Resp {
     send(
         addr,
@@ -704,7 +710,7 @@ async fn issue_page_shows_fields_children_and_activity() {
         body.contains(r#"<option value="high" selected>High</option>"#),
         "{body}"
     );
-    assert!(body.contains(r#"<option value="3" selected>In Progress (started)</option>"#));
+    assert!(body.contains(r#"<option value="3" selected>In Progress</option>"#));
     assert!(body.contains(r#"data-field="assignee_id""#));
     assert!(body.contains(r#"data-field="labels""#));
     assert!(body.contains("urgent-ish"));
@@ -1045,7 +1051,7 @@ async fn issue_page_lists_links_with_a_form_and_escapes_titles() {
     assert_eq!(body.matches(r#"data-action="remove-link""#).count(), 3);
     assert!(body.contains("data-link-id="));
     assert!(
-        body.contains(r#"<span class="badge" data-variant="destructive">Blocked</span>"#),
+        body.contains(r#"data-variant="destructive" data-show="links">Blocked</button>"#),
         "header marker"
     );
     assert!(body.contains("Blocked</strong> until its blockers are done"));
@@ -1073,16 +1079,16 @@ async fn issue_page_lists_links_with_a_form_and_escapes_titles() {
             json!({"title": "lonely"}),
         )
         .await;
-    let lonely = get(server.addr, "/p/WEB/5", Some(&cookie)).await.body;
+    let lonely = fetched(server.addr, "/p/WEB/5", &cookie).await.body;
     assert!(lonely.contains("No parent or child cards, links, paths or documents."));
     assert!(lonely.contains(r#"data-form="add-link""#));
-    assert!(!lonely.contains("chip-blocked"));
+    assert!(!lonely.contains(">Blocked</button>"));
 
     // The blocker's page says what it blocks, and its activity tells about the link.
-    let one = get(server.addr, "/p/WEB/1", Some(&cookie)).await.body;
+    let one = fetched(server.addr, "/p/WEB/1", &cookie).await.body;
     assert!(one.contains("<h3>Blocks</h3>"));
     assert!(one.contains("added the link WEB-1 blocks WEB-2"), "{one}");
-    assert!(!one.contains("chip-blocked"));
+    assert!(!one.contains(">Blocked</button>"));
     let activity = get(server.addr, "/p/WEB/1/activity", Some(&cookie))
         .await
         .body;
@@ -1118,16 +1124,12 @@ async fn card_page_reads_first_and_keeps_empty_sections_small() {
         )
         .await;
     assert_eq!(status, 201, "{made}");
-    let page = get(
-        server.addr,
-        &format!("/p/WEB/{}", made["number"]),
-        Some(&cookie),
-    )
-    .await
-    .body;
+    let page = fetched(server.addr, &format!("/p/WEB/{}", made["number"]), &cookie)
+        .await
+        .body;
 
     // Text first; the form is there but hidden until Edit.
-    assert!(page.contains(r#"<span id="card-title">Read &lt;me&gt;</span></h1>"#));
+    assert!(page.contains(r#"<h2 id="card-title">Read &lt;me&gt;</h2>"#));
     assert!(page.contains("<strong>bold</strong>"), "{page}");
     assert!(!page.contains("<script>x()"));
     assert!(page.contains(r#"data-action="edit-card""#));
@@ -1291,8 +1293,9 @@ async fn issue_page_shows_threaded_comments_with_mentions_and_forms() {
 
     // Threaded: the top comment, then its replies inside the reply list, in order;
     // the placeholder shows for no one else and the lone deleted comment is gone.
-    let at = |needle: &str| index_of(body, needle);
-    assert!(at(r#"id="comments""#) < at("Hi <span"));
+    // The newest comment is also on the first section of the window.
+    let thread = &body[index_of(body, r#"id="comments""#)..];
+    let at = |needle: &str| index_of(thread, needle);
     assert!(at("Hi <span") < at(r#"class="reply-list""#));
     assert!(at(r#"class="reply-list""#) < at("me too "));
     assert!(at("me too ") < at("from the odd one"));
@@ -1351,13 +1354,13 @@ async fn issue_page_shows_threaded_comments_with_mentions_and_forms() {
 }
 
 #[tokio::test]
-async fn board_panel_and_two_column_card_page() {
+async fn a_card_opens_in_a_window_over_the_board() {
     let server = Server::start().await;
     let cookie = server.owner_cookie().await;
     seed(&server, &cookie).await;
 
     // The window is empty, closed, and outside the board that live updates
-    // replace; the card's link still leads to the full page.
+    // replace.
     let board = get(server.addr, "/p/WEB", Some(&cookie)).await.body;
     let at = |body: &str, needle: &str| index_of(body, needle);
     let frame = r#"<dialog class="window" id="card-panel" data-sections data-size="large" aria-label="Card">"#;
@@ -1368,15 +1371,7 @@ async fn board_panel_and_two_column_card_page() {
     assert!(board.contains(r#"data-action="close-window""#));
 
     // The script asks for the card's page and gets the inside of the window.
-    let inside = send(
-        server.addr,
-        "GET",
-        "/p/WEB/1",
-        &[("Cookie", &cookie), ("X-Requested-With", "aurora")],
-        "",
-    )
-    .await
-    .body;
+    let inside = fetched(server.addr, "/p/WEB/1", &cookie).await.body;
     assert!(inside.starts_with("<div class=\"window-box\""), "{inside}");
     assert!(inside.contains(r#"data-issue-number="1""#));
     for section in [
@@ -1394,30 +1389,32 @@ async fn board_panel_and_two_column_card_page() {
             "{section}: {inside}"
         );
     }
-    assert!(inside.contains(r#"href="/p/WEB/1" data-leave"#), "{inside}");
+    assert!(inside.contains(r#"data-action="copy-window-link""#));
     assert!(board.contains(r#"class="card-link" href="/p/WEB/1""#));
     let fragment = get(server.addr, "/p/WEB/board", Some(&cookie)).await.body;
     assert!(!fragment.contains("card-panel"), "{fragment}");
 
-    // What the script reads from the card page: one article and the card's ids.
+    // The card's own address is the board with the window open.
     let page = get(server.addr, "/p/WEB/1", Some(&cookie)).await.body;
-    assert_eq!(page.matches(r#"<article class="issue">"#).count(), 1);
+    assert_eq!(page.matches(r#"id="card-panel""#).count(), 1);
+    assert!(page.contains("data-served open"), "{page}");
+    assert!(page.contains(r#"id="board""#) && page.contains(r#"data-page="board""#));
     assert!(page.contains(r#"data-issue-number="1""#));
     assert!(page.contains("data-issue-id="));
-    assert!(!page.contains("card-panel"));
 
     // Content first, then the properties; what a person picks leads them.
-    let head = at(&page, r#"class="issue-head""#);
-    assert!(head < at(&page, r#"class="state-icon""#));
-    assert!(at(&page, r#"class="state-icon""#) < at(&page, r#"class="issue-main""#));
-    assert!(at(&page, r#"class="issue-main""#) < at(&page, r#"id="comments""#));
-    assert!(at(&page, r#"id="activity""#) < at(&page, r#"class="issue-side surface-card""#));
-    assert!(at(&page, r#"class="issue-side surface-card""#) < at(&page, r#"id="f-column""#));
-    assert!(at(&page, r#"id="f-column""#) < at(&page, r#"id="touches""#));
+    assert!(at(&inside, r#"class="card-state""#) < at(&inside, r#"id="card-title""#));
+    assert!(at(&inside, r#"id="card-title""#) < at(&inside, r#"class="card-main""#));
+    let side = at(&inside, r#"class="issue-side surface-card""#);
+    assert!(at(&inside, r#"class="card-main""#) < side);
+    assert!(side < at(&inside, r#"id="f-column""#));
+    assert!(at(&inside, r#"id="f-column""#) < at(&inside, r#"id="touches""#));
+    assert!(at(&inside, r#"id="touches""#) < at(&inside, r#"id="comments""#));
+    assert!(at(&inside, r#"id="comments""#) < at(&inside, r#"id="activity""#));
     // Nobody but a person has acted on the card.
     assert!(
-        !page.contains(r#"data-variant="outline">agent</span>"#),
-        "{page}"
+        !inside.contains(r#"data-variant="outline">agent</span>"#),
+        "{inside}"
     );
 
     // An agent's comment and its activity line carry the badge and the mark.
@@ -1462,7 +1459,6 @@ async fn board_panel_and_two_column_card_page() {
     // The script behaviour a test here can see: it is only text to this setup.
     let js = get(server.addr, "/assets/app.js", None).await.body;
     for needle in [
-        "'#board .card-link, #board a[data-card]'",
         "event.ctrlKey || event.metaKey",
         "showModal()",
         "'.window-box'",
@@ -1563,8 +1559,8 @@ async fn a_card_created_from_the_board_can_be_shown_in_the_panel() {
     let js = get(server.addr, "/assets/app.js", None).await.body;
     for needle in [
         "refreshBoard(true).then(function () { openNewCard(made.number); })",
-        "panelCard || commandOpen()",
-        "openPanel(String(number), '/p/'",
+        "thing || commandOpen()",
+        "openPanel({ project: project, number: number })",
     ] {
         assert!(js.contains(needle), "app.js lacks {needle}");
     }
@@ -1729,7 +1725,8 @@ async fn documents_pages_list_a_tree_render_safely_and_show_history() {
     )
     .await;
     assert_eq!(page.status, 200);
-    assert!(page.body.contains(r#"data-page="document""#));
+    assert!(page.body.contains(r#"data-page="documents""#));
+    assert!(page.body.contains(r#"id="doc-window""#));
     assert!(page.body.contains(&format!(r#"data-document-id="{top}""#)));
     assert!(page.body.contains(r#"id="doc""#));
     assert!(page.body.contains(r#"data-revision="1""#));
@@ -1792,11 +1789,12 @@ async fn documents_pages_list_a_tree_render_safely_and_show_history() {
     )
     .await;
     assert_eq!(history.status, 200);
-    let newest = index_of(&history.body, "Revision 4");
-    let oldest = index_of(&history.body, "Revision 1");
+    let list = &history.body[index_of(&history.body, "rows-revisions")..];
+    let newest = index_of(list, "Revision 4");
+    let oldest = index_of(list, "Revision 1");
     assert!(newest < oldest, "newest first");
     assert!(history.body.contains("restored from 2"));
-    assert!(history.body.contains("current"));
+    assert!(history.body.contains(">Current</span>"));
 
     // A past revision has a restore button; the current one does not.
     let old = get(
@@ -1816,7 +1814,9 @@ async fn documents_pages_list_a_tree_render_safely_and_show_history() {
         Some(&cookie),
     )
     .await;
-    assert!(!current.body.contains(r#"data-action="restore-revision""#));
+    // The list of revisions, which has its own buttons, comes before the part.
+    let part = &current.body[index_of(&current.body, "data-part")..];
+    assert!(!part.contains(r#"data-action="restore-revision""#));
     assert_eq!(
         get(
             server.addr,
@@ -1857,36 +1857,27 @@ async fn document_fragments_need_a_session_and_issue_pages_list_documents() {
         .await;
     assert_eq!(status, 201, "{link}");
 
-    for path in [
-        "/p/WEB/documents/list".to_string(),
-        format!("/p/WEB/documents/{id}/content"),
-    ] {
-        let resp = get(server.addr, &path, Some(&cookie)).await;
+    for path in ["/p/WEB/documents/list"] {
+        let resp = get(server.addr, path, Some(&cookie)).await;
         assert_eq!(resp.status, 200, "{path}");
         assert!(!resp.body.contains("<html"), "{path}");
         assert_eq!(resp.header("cache-control"), Some("no-store"));
         let anonymous = send(
             server.addr,
             "GET",
-            &path,
+            path,
             &[("X-Requested-With", "aurora")],
             "",
         )
         .await;
         assert_eq!(anonymous.status, 401, "{path}");
-        assert_eq!(get(server.addr, &path, None).await.status, 303, "{path}");
+        assert_eq!(get(server.addr, path, None).await.status, 303, "{path}");
     }
-    let fragment = get(
-        server.addr,
-        &format!("/p/WEB/documents/{id}/content"),
-        Some(&cookie),
-    )
-    .await;
-    assert!(
-        fragment.body.starts_with(r#"<div id="doc""#),
-        "{}",
-        fragment.body
-    );
+    // The script gets the window alone.
+    let address = format!("/p/WEB/documents/{id}");
+    let window = fetched(server.addr, &address, &cookie).await;
+    let start = format!(r#"<div data-thing="{address}""#);
+    assert!(window.body.starts_with(&start), "{}", window.body);
 
     // Both sides show the link, with the title escaped and an unlink button.
     for path in [format!("/p/WEB/{}", numbers[0])] {
@@ -2423,7 +2414,7 @@ async fn pages_have_landmarks_unique_titles_and_mark_the_current_section() {
 /// Asked for by its address the window comes on the board; the script asks for
 /// the window alone and lays it over the page it is on.
 #[tokio::test]
-async fn project_settings_are_one_window_with_the_sections_a_person_may_use() {
+async fn project_settings_are_one_page_with_the_sections_a_person_may_use() {
     let server = Server::start().await;
     let cookie = server.owner_cookie().await;
     seed(&server, &cookie).await;
@@ -2456,18 +2447,11 @@ async fn project_settings_are_one_window_with_the_sections_a_person_may_use() {
         let path = format!("/p/WEB/settings/{section}");
         let whole = get(server.addr, &path, Some(&cookie)).await;
         assert_eq!(whole.status, 200, "{path}");
-        assert!(whole.body.contains("id=\"project-window\""), "{path}");
-        assert!(whole.body.contains("class=\"column surface-canvas\""));
-        let alone = send(
-            server.addr,
-            "GET",
-            &path,
-            &[("Cookie", &cookie), ("X-Requested-With", "aurora")],
-            "",
-        )
-        .await;
+        assert!(whole.body.contains("id=\"project-settings\""), "{path}");
+        assert!(whole.body.contains("data-page=\"project-settings\""));
+        let alone = fetched(server.addr, &path, &cookie).await;
         assert_eq!(alone.status, 200, "{path}");
-        assert!(alone.body.starts_with("<dialog class=\"window\""), "{path}");
+        assert!(alone.body.starts_with("<div class=\"set-page\""), "{path}");
         let current = format!("href=\"{path}\" aria-current=\"page\"");
         assert!(alone.body.contains(&current), "{path}");
     }
@@ -3023,7 +3007,7 @@ async fn graph_page_draws_blockers_left_marks_ready_and_links_to_issues() {
     assert_eq!(body.matches("data-kind=\"open\"").count(), 2);
     assert!(body.contains("WEB-1 blocks WEB-2"));
     assert!(body.contains("Can start first"));
-    assert!(body.contains("id=\"graph-issue\""), "the window of a card");
+    assert!(body.contains("id=\"card-panel\""), "the window of a card");
     assert!(body.contains("aria-current=\"page\""));
     assert!(!body.contains(" style="), "no inline style in the page");
 

@@ -87,18 +87,12 @@ fn status(row: &Row) -> Markup {
 fn team_row(row: &Row) -> Markup {
     let team = &row.team;
     let projects = projects(row);
-    let window = window_id(team.user_id);
     html! {
         li data-team-id=(team.user_id) data-off[!team.enabled] {
             (listing::tile(hue(row), kind_icon(row)))
             div.val-what {
                 span {
-                    @if row.agent.is_some() {
-                        a.val-open href={ "/settings/teams?team=" (team.user_id) } { (team.name) }
-                    } @else {
-                        button.val-open type="button" data-action="open-dialog" data-dialog=(window)
-                            aria-controls=(window) { (team.name) }
-                    }
+                    a.val-open href={ "/settings/teams?team=" (team.user_id) } { (team.name) }
                     @if team.duty == Duty::Role { " " span.badge data-variant="outline" { "Role team" } }
                     @if !team.enabled { " " span.badge data-variant="outline" { "Off" } }
                 }
@@ -466,7 +460,7 @@ fn team_window(data: &PageData, row: &Row) -> Markup {
             id: &id,
             label: &format!("Team {}", team.name),
             size: None,
-            open: open.is_some(),
+            open: false,
             about: window::about(
                 listing::tile(hue(row), listing::ICON_PEOPLE),
                 &team.name,
@@ -486,7 +480,18 @@ fn team_window(data: &PageData, row: &Row) -> Markup {
     }
 }
 
-/// The window of the agent team the address names.
+/// The window of the team the address names, with its dialogs.
+pub(super) fn open_window(data: &PageData) -> Option<Markup> {
+    let (open, _) = data.open.as_ref()?;
+    let row = data.rows.iter().find(|row| row.team.user_id == *open)?;
+    Some(html! {
+        div data-thing={ "/settings/teams?team=" (open) } {
+            @if row.agent.is_some() { (agent_window(data)) } @else { (team_window(data, row)) }
+        }
+    })
+}
+
+/// The window of an agent team.
 fn agent_window(data: &PageData) -> Markup {
     let Some((open, section)) = &data.open else {
         return html! {};
@@ -658,10 +663,7 @@ pub(super) fn page(data: &PageData) -> Markup {
             @if let Some(report) = &data.housekeeping {
                 (housekeeping_card(report, data.housekeeping_notice.as_deref()))
             }
-            @for row in data.rows.iter().filter(|r| r.team.sort == TeamSort::Human) {
-                (team_window(data, row))
-            }
-            (agent_window(data))
+            @if let Some(window) = open_window(data) { (window) }
             @if data.owner { (new_dialog(data)) }
         },
     )

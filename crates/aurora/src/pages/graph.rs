@@ -38,7 +38,6 @@ const LINE_CHARS: usize = 23;
 /// Where the words of a box start, right of its icon.
 const WORDS_X: i64 = 64;
 const MAX_TEXT_CHARS: usize = 200;
-const ICON_NEXT: &str = "M5 12h14 M13 6l6 6-6 6";
 const ICON_TARGET: &str = "M12 4a8 8 0 1 0 0 16 8 8 0 1 0 0-16z M12 9a3 3 0 1 0 0 6 3 3 0 1 0 0-6z";
 /// A circle filled on one side: half done.
 const ICON_HALF: &str = "M12 4a8 8 0 1 0 0 16 8 8 0 1 0 0-16z M12 4v16 M14 5v14 M16 6v12 M18 8v8";
@@ -563,40 +562,6 @@ fn how_dialog() -> Markup {
     )
 }
 
-/// The window a box opens: the issue between what it waits for and what it
-/// blocks. The script fills it from the drawing.
-fn issue_window() -> Markup {
-    listing::glance(
-        "graph-issue",
-        "Card",
-        "",
-        html! {
-            section.dg-around {
-                div {
-                    h3 { "Waits for" }
-                    ul.dg-links #graph-wait {}
-                }
-                (shell::icon(ICON_NEXT))
-                div {
-                    h3 { "This card" }
-                    ul.dg-links #graph-this {}
-                }
-                (shell::icon(ICON_NEXT))
-                div {
-                    h3 { "Blocks" }
-                    ul.dg-links #graph-block {}
-                }
-            }
-            footer {
-                button.btn data-variant="outline" type="button" #graph-issue-focus {
-                    (shell::icon(ICON_TARGET)) "Show only its chain"
-                }
-                a.btn #graph-issue-open href="#" { "Open card" }
-            }
-        },
-    )
-}
-
 fn graph_card(data: &GraphPage) -> Markup {
     let graph = &data.graph;
     html! {
@@ -677,7 +642,6 @@ pub(super) fn view(data: &GraphPage) -> Markup {
                     }
                 } @else {
                     (graph_card(data))
-                    @if !nothing { (issue_window()) }
                 }
                 (how_dialog())
             }

@@ -1,10 +1,8 @@
-//! The settings of a project: one window over the page, with a list of
-//! sections on the left and one address per section
-//! (`/p/{key}/settings/columns`, ...).
+//! The settings of a project: a page with a list of sections on the left and
+//! one address per section (`/p/{key}/settings/columns`, ...).
 //!
-//! The script asks for an address and gets the window alone, which it shows
-//! over the page the person is on. A browser that opens the address itself
-//! gets the project's board with the window on it. Notes, the repository and
+//! On the page the script asks for the next address and gets the list and the
+//! section alone, which it puts in place. Notes, the repository and
 //! integration are the owner's; the store checks every change.
 
 use aurora_store::auth::{self, Principal, Role, User};
@@ -25,11 +23,12 @@ use maud::Markup;
 use serde::Deserialize;
 
 use super::contexts::apply;
-use super::{PageResult, data, html_response, project_settings_view as view};
+use super::{PageResult, html_response, project_settings_view as view};
 use crate::routes::ApiError;
 
 /// Who looks at which project, and the numbers beside the sections.
 pub(super) struct Shell {
+    pub user: User,
     pub project: Project,
     pub owner: bool,
     pub columns: usize,
@@ -42,7 +41,7 @@ pub(super) struct Shell {
     pub webhooks: Option<usize>,
 }
 
-/// What the window shows.
+/// What the page shows.
 pub(super) struct Shown {
     /// The section marked in the list.
     pub section: &'static str,
@@ -110,6 +109,7 @@ fn shell(conn: &Connection, actor: &Principal, key: &str) -> Result<Shell, Store
         Some(webhooks::list(conn, actor, key)?.len())
     };
     Ok(Shell {
+        user: auth::get_user(conn, actor.user_id)?,
         owner: actor.is_owner(),
         columns: projects::list_columns(conn, key)?.len(),
         types: projects::list_issue_types(conn, key)?.len(),
@@ -121,35 +121,38 @@ fn shell(conn: &Connection, actor: &Principal, key: &str) -> Result<Shell, Store
     })
 }
 
-/// The window around what a section shows.
-pub(super) fn window(
+/// The page around what a section shows, drawn whole and as the script gets it.
+pub(super) struct Drawn {
+    part: Markup,
+    page: Markup,
+}
+
+impl Drawn {
+    fn new(shell: &Shell, shown: &Shown) -> Self {
+        let part = view::settings(shell, shown);
+        Self {
+            page: view::page(shell, &part),
+            part,
+        }
+    }
+}
+
+pub(super) fn draw(
     conn: &Connection,
     actor: &Principal,
     key: &str,
     shown: &Shown,
-) -> Result<Markup, StoreError> {
-    Ok(view::window(&shell(conn, actor, key)?, shown))
+) -> Result<Drawn, StoreError> {
+    Ok(Drawn::new(&shell(conn, actor, key)?, shown))
 }
 
-/// The window alone for the script, else on the project's board.
-pub(super) async fn respond(
-    store: &Store,
-    actor: Principal,
-    key: String,
-    headers: &HeaderMap,
-    status: StatusCode,
-    window: Markup,
-) -> Result<Response, StoreError> {
-    if scripted(headers) {
-        return Ok(html_response(status, window));
-    }
-    let board = store
-        .read(move |c| data::load_board(c, actor.user_id, &key))
-        .await?;
-    Ok(html_response(
-        status,
-        super::view::board_with_settings(&board, window),
-    ))
+pub(super) fn respond(headers: &HeaderMap, status: StatusCode, drawn: Drawn) -> Response {
+    let markup = if scripted(headers) {
+        drawn.part
+    } else {
+        drawn.page
+    };
+    html_response(status, markup)
 }
 
 fn load(
@@ -259,8 +262,8 @@ async fn section(
     if name.is_none() {
         shown.address = format!("/p/{key}/settings");
     }
-    let window = view::window(&shell, &shown);
-    Ok(respond(&store, actor, key, &headers, StatusCode::OK, window).await?)
+    let drawn = Drawn::new(&shell, &shown);
+    Ok(respond(&headers, StatusCode::OK, drawn))
 }
 
 /// `GET /p/{key}/settings`: on a phone the list of sections, elsewhere also

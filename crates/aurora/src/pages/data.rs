@@ -121,28 +121,12 @@ pub struct IssueData {
     pub link_answer: Option<String>,
     /// How many revisions the card's change has.
     pub revisions: usize,
-    pub last_event: i64,
-    /// Shown on the Artifacts tab.
+    /// Shown beside Artifacts in the list.
     pub artifact_count: i64,
 }
 
-/// How many runs the issue page lists.
+/// How many runs the card's window lists.
 const ISSUE_RUNS: i64 = 10;
-
-pub struct RunsData {
-    pub project: String,
-    pub runs: Vec<Run>,
-    pub usage: UsageTotals,
-}
-
-pub fn load_issue_runs(conn: &Connection, key: &str, number: i64) -> Result<RunsData, StoreError> {
-    issues::get_issue(conn, key, number)?;
-    Ok(RunsData {
-        project: key.to_string(),
-        runs: issue_runs(conn, key, number)?,
-        usage: runs::issue_usage(conn, key, number)?,
-    })
-}
 
 fn issue_runs(conn: &Connection, key: &str, number: i64) -> Result<Vec<Run>, StoreError> {
     runs::list_runs(
@@ -159,7 +143,6 @@ pub struct RunPageData {
     pub user: User,
     pub project: Project,
     pub detail: RunDetail,
-    pub last_event: i64,
     /// Why the run is held back, when a person may release it: its card is
     /// blocked, or it touches the same code as another run.
     pub hold: Option<String>,
@@ -205,7 +188,6 @@ pub fn load_run(
     key: &str,
     id: i64,
 ) -> Result<RunPageData, StoreError> {
-    let last_event = events::latest_event_id(conn)?;
     let detail = runs::get_run(conn, id)?;
     if detail.run.project != key {
         return Err(StoreError::Rejected(Rejection::NotFound("run".into())));
@@ -258,7 +240,6 @@ pub fn load_run(
         user: auth::get_user(conn, principal.user_id)?,
         project,
         detail,
-        last_event,
         hold,
         hold_blocked,
         hold_cycle,
@@ -360,20 +341,9 @@ pub struct DocumentData {
     pub revisions: Vec<RevisionSummary>,
     /// What the link window offers.
     pub issues: Vec<Issue>,
-    pub last_event: i64,
-}
-
-pub struct HistoryData {
-    pub user: User,
-    pub project: Project,
-    pub detail: DocumentDetail,
-    /// Newest first.
-    pub revisions: Vec<RevisionSummary>,
 }
 
 pub struct RevisionData {
-    pub user: User,
-    pub project: Project,
     pub detail: DocumentDetail,
     pub revision: Revision,
     /// The revision before it; the first one has none.
@@ -894,7 +864,6 @@ pub fn load_issue(
     key: &str,
     number: i64,
 ) -> Result<IssueData, StoreError> {
-    let last_event = events::latest_event_id(conn)?;
     let detail = issues::get_issue(conn, key, number)?;
     let parent_title = match detail.issue.parent {
         Some(parent) => Some(issues::get_issue(conn, key, parent)?.issue.title),
@@ -942,7 +911,6 @@ pub fn load_issue(
         link_answer: None,
         revisions: aurora_store::changes::for_issue(conn, key, number)?
             .map_or(0, |change| change.revisions.len()),
-        last_event,
         artifact_count: aurora_store::artifacts::count_artifacts(conn, key, number)?,
     })
 }
@@ -972,7 +940,6 @@ pub fn load_document(
     key: &str,
     id: i64,
 ) -> Result<DocumentData, StoreError> {
-    let last_event = events::latest_event_id(conn)?;
     let issue_filter = IssueFilter {
         limit: Some(issues::MAX_LIMIT),
         ..IssueFilter::default()
@@ -987,34 +954,16 @@ pub fn load_document(
             .map(|notes| notes.document_id),
         revisions: documents::list_revisions(conn, key, id)?,
         issues: issues::list_issues(conn, key, &issue_filter)?.issues,
-        last_event,
-    })
-}
-
-pub fn load_history(
-    conn: &Connection,
-    user_id: i64,
-    key: &str,
-    id: i64,
-) -> Result<HistoryData, StoreError> {
-    Ok(HistoryData {
-        user: auth::get_user(conn, user_id)?,
-        project: projects::get_project(conn, key)?,
-        detail: documents::get_document(conn, key, id)?,
-        revisions: documents::list_revisions(conn, key, id)?,
     })
 }
 
 pub fn load_revision(
     conn: &Connection,
-    user_id: i64,
     key: &str,
     id: i64,
     number: i64,
 ) -> Result<RevisionData, StoreError> {
     Ok(RevisionData {
-        user: auth::get_user(conn, user_id)?,
-        project: projects::get_project(conn, key)?,
         detail: documents::get_document(conn, key, id)?,
         revision: documents::get_revision(conn, key, id, number)?,
         before: if number > 1 {

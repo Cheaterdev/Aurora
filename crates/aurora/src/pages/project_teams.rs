@@ -52,7 +52,7 @@ pub(super) async fn page(
     Path(key): Path<String>,
 ) -> PageResult {
     let at = key.clone();
-    let window = store
+    let drawn = store
         .read(move |conn| {
             let section = load(conn, &actor, &at)?;
             let shown = Shown {
@@ -61,10 +61,10 @@ pub(super) async fn page(
                 body: body(&at, &section),
                 save: section.owner.then_some(Save::Changes),
             };
-            project_settings::window(conn, &actor, &at, &shown)
+            project_settings::draw(conn, &actor, &at, &shown)
         })
         .await?;
-    Ok(project_settings::respond(&store, actor, key, &headers, StatusCode::OK, window).await?)
+    Ok(project_settings::respond(&headers, StatusCode::OK, drawn))
 }
 
 fn load(

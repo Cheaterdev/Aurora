@@ -900,13 +900,10 @@ async fn a_member_may_cancel_and_the_page_buttons_follow_the_run() {
 
     let issue = server.page("/p/AA/1").await;
     assert!(issue.body.contains("data-live-run=\""), "{}", issue.body);
-    assert!(issue.body.contains("id=\"issue-output\""));
     assert!(
         issue.body.matches("data-action=\"cancel-run\"").count() == 1,
         "the Runs section has a Cancel button for the active run"
     );
-    let fragment = server.page("/p/AA/1/runs").await;
-    assert!(fragment.body.contains("data-action=\"cancel-run\""));
 
     let done = server
         .api(
@@ -934,7 +931,7 @@ fn the_script_puts_output_in_with_text_nodes_only() {
     let start = js
         .find("// ---- output: the transcript of a run ----")
         .unwrap();
-    let end = js.find("function syncIssueOutput").unwrap();
+    let end = js.find("var formHandlers = {").unwrap();
     let part = &js[start..end];
     for forbidden in [
         "innerHTML",

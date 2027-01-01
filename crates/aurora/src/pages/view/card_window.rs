@@ -1,7 +1,7 @@
-//! A card opened over the board: the window's frame, which is part of the
-//! board, and what the script fetches into it. The card's own page is
-//! [`super::issue_page`]; both are drawn from the same parts, with the same
-//! ids, so the live updates work in either.
+//! A card opened over whatever page the person is on: the window's frame, which
+//! is part of every page, and what the script fetches into it. A browser that
+//! opens the address of a card, of a part of it or of a run gets the board with
+//! the filled window over it.
 
 use aurora_store::agents::Agent;
 use aurora_store::comments::Comment;
@@ -17,8 +17,8 @@ use super::super::time::when_tag;
 use super::super::window::{self, Entry};
 use super::super::{blocks, listing, shell};
 use super::{
-    ICON_ARCHIVE, ICON_BOARD, ICON_LINK, ICON_PENCIL, Lookup, activity_list, author_mark,
-    body_pieces, card_editor, card_words, comment_count, comments_list, elapsed, fields, folded,
+    ICON_ARCHIVE, ICON_LINK, ICON_PENCIL, Lookup, activity_list, author_mark, body_pieces,
+    card_editor, card_words, comment_count, comments_list, elapsed, fields, folded,
     original_section, output_panel, people_notice, relations, run_fragment, run_mark, runs_list,
     started_by, state_icon, triage_chip, upcoming_starts, workflow_confirmations, workflow_limits,
 };
@@ -27,30 +27,74 @@ const TASK: &str = "task";
 
 const ICON_COMMENTS: &str = "M4 5h16v11H10l-5 4v-4H4z";
 
-/// The empty window on the board. It stays outside `#board`, which live
-/// updates replace as a whole.
-pub(super) fn frame() -> Markup {
-    html! {
-        dialog #card-panel.window data-sections data-size="large" aria-label="Card" {
-            div.window-box {
-                nav.window-nav aria-label="Sections" {}
-                div.window-main {
-                    div.window-body tabindex="-1" { p.meta { "Loading\u{2026}" } }
-                }
-                (window::close_button())
-            }
-            (window::leave_dialog("card-panel-leave", "card-leave"))
+/// What a window drawn by the server opens with.
+pub struct Opened {
+    pub section: &'static str,
+    /// What the section holds, when it is one the script fetches.
+    pub part: Option<Markup>,
+}
+
+impl Opened {
+    pub fn task() -> Self {
+        Self {
+            section: TASK,
+            part: None,
         }
     }
 }
 
-/// What the script puts in the frame.
+/// The empty window, in every page.
+pub(super) fn frame() -> Markup {
+    dialog(blank(), false)
+}
+
+fn blank() -> Markup {
+    html! {
+        div.window-box {
+            nav.window-nav aria-label="Sections" {}
+            div.window-main {
+                div.window-body tabindex="-1" { p.meta { "Loading\u{2026}" } }
+            }
+            (window::close_button())
+        }
+    }
+}
+
+/// The window an address names. It is open before the script makes it modal.
+pub fn served_card(inner: Markup) -> Markup {
+    dialog(inner, true)
+}
+
+fn dialog(inner: Markup, served: bool) -> Markup {
+    html! {
+        dialog #card-panel.window data-sections data-size="large" aria-label="Card"
+            data-served[served] open[served] {
+            (inner)
+            (window::leave_dialog("card-panel-leave", "card-leave"))
+        }
+        template #card-panel-blank { (blank()) }
+    }
+}
+
+/// What is in the frame.
 pub fn issue_window(
     data: &IssueData,
     agents: &[Agent],
     chats: Option<&CardChats>,
     plan: Option<&CardPlan>,
+    opened: Opened,
 ) -> Markup {
+    let Opened {
+        section: shown,
+        part: mut held,
+    } = opened;
+    let mut fetched = |name: &str, title: &str, address: &str| {
+        let list = &data.detail.issue.identifier;
+        match if name == shown { held.take() } else { None } {
+            Some(held) => window::loaded(name, title, list, address, held),
+            None => window::fetched(name, title, list, address, shown),
+        }
+    };
     let issue = &data.detail.issue;
     let links = &data.detail.links;
     let base = format!("/p/{}/{}", data.project.key, issue.number);
@@ -77,8 +121,11 @@ pub fn issue_window(
         &data.initiatives,
         &data.cycles,
     );
+    let changes = fetched("changes", "Changes", &format!("{base}/changes"));
+    let artifact_part = fetched("artifacts", "Artifacts", &format!("{base}/artifacts"));
+    let run = if shown == "runs" { held } else { None };
     html! {
-        div.window-box data-issue-id=(issue.id) data-issue-number=(issue.number)
+        div.window-box data-project-key=(data.project.key) data-issue-id=(issue.id) data-issue-number=(issue.number)
             data-title=(issue.identifier) {
             nav.window-nav aria-label="Sections" {
                 (window::about(mark, &issue.identifier, html! { (data.project.name) }))
@@ -89,19 +136,19 @@ pub fn issue_window(
                     }),
                     Some(Entry::new("comments", "Comments", ICON_COMMENTS).counting(comment_count(&data.comments))),
                     Some(Entry::new("activity", "Activity", listing::ICON_LOG)),
-                ].into_iter().flatten().collect::<Vec<_>>(), TASK))
+                ].into_iter().flatten().collect::<Vec<_>>(), shown))
                 (window::group("Work", &[
                     Entry::new("changes", "Changes", listing::ICON_BRANCH).counting(data.revisions),
                     Entry::new("artifacts", "Artifacts", ICON_ARCHIVE).counting(artifacts),
                     Entry::new("runs", "Runs", listing::ICON_PLAY).counting(data.runs.len()),
-                ], TASK))
+                ], shown))
                 (window::group("Around it", &[
                     Entry::new("links", "Links", ICON_LINK).counting(related),
-                ], TASK))
-                @if let Some(chats) = chats { (chats_view::nav(chats, TASK)) }
+                ], shown))
+                @if let Some(chats) = chats { (chats_view::nav(chats, shown)) }
                 div.window-foot {
-                    a.btn data-variant="ghost" data-size="sm" href=(base) data-leave {
-                        (shell::icon(ICON_BOARD)) "Open as a page"
+                    button.btn data-variant="ghost" data-size="sm" type="button" data-action="copy-window-link" {
+                        (shell::icon(ICON_LINK)) "Copy link"
                     }
                     @if issue.archived {
                         button.btn data-variant="ghost" data-size="sm" type="button" data-action="unarchive" {
@@ -116,37 +163,37 @@ pub fn issue_window(
             }
             div.window-main {
                 div.window-body tabindex="-1" {
-                    (part(TASK, "Details", &issue.identifier, task(data, chats, plan)))
+                    (part(TASK, "Details", &issue.identifier, shown, task(data, chats, plan)))
                     @if let Some(plan) = plan {
-                        (part("tree", "Tasks", &issue.identifier, plans_view::tree_part(data, plan, chats)))
+                        (part("tree", "Tasks", &issue.identifier, shown, plans_view::tree_part(data, plan, chats)))
                     }
-                    (part("comments", "Comments", &issue.identifier, html! {
+                    (part("comments", "Comments", &issue.identifier, shown, html! {
                         (head_text("Comments", html! {}, html! {}))
                         (comments_list(&data.comments, &data.user, &data.teams, &data.questions))
                     }))
-                    (part("activity", "Activity", &issue.identifier, html! {
+                    (part("activity", "Activity", &issue.identifier, shown, html! {
                         (head_text("Activity", html! { "Everything that happened to this card." }, html! {}))
                         (activity_list(&data.activity, &lookup, &data.teams, issue.assignee_id))
                     }))
-                    (window::fetched("changes", "Changes", &issue.identifier, &format!("{base}/changes"), TASK))
-                    (window::fetched("artifacts", "Artifacts", &issue.identifier, &format!("{base}/artifacts"), TASK))
-                    (part("runs", "Runs", &issue.identifier, html! {
-                        div.window-section data-list {
+                    (changes)
+                    (artifact_part)
+                    (part("runs", "Runs", &issue.identifier, shown, html! {
+                        div.window-section data-list hidden[run.is_some()] {
                             (head_text("Runs", html! { "What agent teams did on this card." }, start_run(data, agents)))
                             (runs_list(&data.project.key, &data.runs, &data.usage))
                             @if let Some(team) = data.teams.people(issue.assignee_id) {
                                 p.meta { (team.name) " has no runs: its members work outside Aurora." }
                             }
                         }
-                        div data-part hidden {}
+                        @if let Some(run) = &run { (run) } @else { div data-part hidden {} }
                     }))
-                    (part("links", "Links", &issue.identifier, html! {
+                    (part("links", "Links", &issue.identifier, shown, html! {
                         (head_text("Links", html! { "What this card belongs to, waits for and uses." }, html! {}))
                         div.card-links { (relations(data, &data.project.key, &lookup)) }
                     }))
                     @for chat in chats.iter().flat_map(|card| &card.chats) {
                         (window::fetched(&chats_view::section_name(chat), &chat.team, &issue.identifier,
-                            &format!("{base}/chats/{}", chat.id), TASK))
+                            &format!("{base}/chats/{}", chat.id), shown))
                     }
                 }
             }
@@ -156,10 +203,10 @@ pub fn issue_window(
     }
 }
 
-/// An `article.issue`, as on the card's page, for the look of what is in it.
-fn part(name: &str, title: &str, list: &str, inner: Markup) -> Markup {
+/// An `article.issue`, for the look of what is in it.
+fn part(name: &str, title: &str, list: &str, shown: &str, inner: Markup) -> Markup {
     html! {
-        article.issue.window-section data-section=(name) aria-label=(title) hidden[name != TASK] {
+        article.issue.window-section data-section=(name) aria-label=(title) hidden[name != shown] {
             (window::to_list(list))
             (inner)
         }
@@ -204,7 +251,7 @@ fn task(data: &IssueData, chats: Option<&CardChats>, plan: Option<&CardPlan>) ->
                 (now(&data.project.key, &data.runs))
                 (latest(&data.comments, &data.teams))
             }
-            (fields(data, true))
+            (fields(data))
         }
     }
 }
@@ -302,6 +349,7 @@ pub fn run_part(data: &RunPageData) -> Markup {
             button.window-back type="button" data-action="card-runs" {
                 (shell::icon(ICON_BACK)) "Runs"
             }
+            p.field-msg #run-msg role="alert" {}
             div.run-page {
                 (started_by(run))
                 (run_fragment(data))

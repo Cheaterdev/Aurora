@@ -1017,9 +1017,7 @@ async fn the_pages_show_the_queue_position_a_cancel_button_and_the_agent_panel()
     assert!(issue.body.contains("data-action=\"cancel-run\""));
     assert!(issue.body.contains(&format!("data-run-id=\"{r2}\"")));
     assert!(!issue.body.contains("<script>alert"), "escaped");
-    let fragment = server.page("/p/AA/2/runs").await;
-    assert!(fragment.body.contains("Queued (position 1)"));
-    assert!(fragment.body.contains("queued"), "the queue time is shown");
+    assert!(issue.body.contains("queued"), "the queue time is shown");
 
     let run = server.page(&format!("/p/AA/runs/{r2}")).await;
     assert_eq!(run.status, 200);

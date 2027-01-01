@@ -758,7 +758,7 @@ pub(super) fn window(shown: &Shown<'_>) -> Markup {
                 id: &id,
                 label: &format!("Team {}", agent.name),
                 size: None,
-                open: true,
+                open: false,
                 about: window::about(
                     listing::tile(shown.hue, listing::ICON_BOT),
                     &agent.name,

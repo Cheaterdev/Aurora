@@ -355,7 +355,7 @@ fn review_part(data: &ArtifactsData, artifact: &Artifact, revision: &Revision) -
     }
 }
 
-/// What the tab holds, on the card's page and in its window on the board:
+/// What the Artifacts section of a card's window holds:
 /// either the list or the one picked in it (`data-one`, in the window).
 pub fn part(data: &ArtifactsData) -> Markup {
     let key = data.project.key.as_str();
