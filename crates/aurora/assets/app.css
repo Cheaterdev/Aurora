@@ -10852,32 +10852,9 @@ dialog.window::backdrop {
   text-decoration: none;
 }
 
-.window-group > :is(a, button) > span:not(.meta, .badge, .project-tile) {
+.window-group > :is(a, button) > span:not(.meta, .badge) {
   flex: 1;
   min-width: 0;
-}
-
-/* The documents of a project are a tree. */
-.window-group > a[data-depth] > span:not(.project-tile) {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.window-group > [data-depth="1"] { padding-left: 28px; }
-.window-group > [data-depth="2"] { padding-left: 44px; }
-.window-group > :is([data-depth="3"], [data-depth="4"]) { padding-left: 60px; }
-
-.window-group .project-tile {
-  flex: none;
-  width: 20px;
-  height: 20px;
-  border-radius: 6px;
-}
-
-.window-group .project-tile .icon {
-  width: 12px;
-  height: 12px;
 }
 
 /* Where the person came from, when a window was opened from a window. */

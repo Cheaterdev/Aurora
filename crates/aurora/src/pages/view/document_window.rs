@@ -1,6 +1,5 @@
 //! A document opened over the page: its text with an editor in the text's
-//! place, its history and its linked cards, beside the project's other
-//! documents. The script fetches it from the document's address and swaps
+//! place, its history and its linked cards. The script fetches it from the document's address and swaps
 //! `#doc` when the document changes; a browser that opens the address gets the
 //! list of documents with the window over it.
 
@@ -15,8 +14,8 @@ use super::super::window::{self, Entry, Section};
 use super::super::{listing, shell};
 use super::{
     ICON_ARCHIVE, ICON_BOLD, ICON_CLOSE, ICON_CODE, ICON_HEADING, ICON_ITALIC, ICON_LINK,
-    ICON_LIST, ICON_NUMBERED, ICON_PENCIL, ICON_PIN, ICON_PLUS, ICON_QUOTE, ICON_SEARCH,
-    document_places, new_document_dialog, picker_at,
+    ICON_LIST, ICON_NUMBERED, ICON_PENCIL, ICON_PIN, ICON_QUOTE, ICON_SEARCH, document_places,
+    picker_at,
 };
 use crate::markdown;
 
@@ -83,7 +82,6 @@ fn document_box(data: &DocumentData, opened: Opened) -> Markup {
                     Entry::new(HISTORY, "History", listing::ICON_CLOCK).counting(data.revisions.len()),
                     Entry::new("linked", "Linked cards", ICON_LINK).counting(linked),
                 ], shown))
-                (all_documents(data))
                 div.window-foot {
                     button.btn data-variant="ghost" data-size="sm" type="button" data-action="copy-window-link" {
                         (shell::icon(ICON_LINK)) "Copy link"
@@ -118,7 +116,6 @@ fn document_box(data: &DocumentData, opened: Opened) -> Markup {
                 (link_dialog(data))
                 (archive_dialog(doc, data.detail.children.len()))
             }
-            (new_document_dialog("doc-new", &data.documents))
         }
     }
 }
@@ -129,30 +126,6 @@ fn tile(data: &DocumentData) -> Markup {
         listing::tile(listing::hue(doc.id), listing::ICON_DOCS)
     } else {
         listing::tile(6, listing::ICON_DOC)
-    }
-}
-
-/// The tree of the project's documents, the shown one marked.
-fn all_documents(data: &DocumentData) -> Markup {
-    let key = data.project.key.as_str();
-    html! {
-        div.window-group {
-            p { "All documents" }
-            @for (depth, doc) in &data.documents {
-                a href={ "/p/" (key) "/documents/" (doc.id) } data-depth=(depth.min(&4)) title=(doc.title)
-                    aria-current=[(doc.id == data.detail.document.id).then_some("page")] {
-                    (listing::tile(
-                        if *depth == 0 { listing::hue(doc.id) } else { 6 },
-                        if *depth == 0 { listing::ICON_DOCS } else { listing::ICON_DOC },
-                    ))
-                    span { (doc.title) }
-                }
-            }
-            button type="button" data-action="open-dialog" data-dialog="doc-new" {
-                (shell::icon(ICON_PLUS))
-                span { "New document" }
-            }
-        }
     }
 }
 

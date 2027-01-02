@@ -1824,8 +1824,8 @@ fn document_places(
     places
 }
 
-/// The dialog `id`; the list and a document's window each have their own.
-pub(super) fn new_document_dialog(id: &str, documents: &[(usize, DocumentSummary)]) -> Markup {
+fn new_document_dialog(documents: &[(usize, DocumentSummary)]) -> Markup {
+    let id = "new-document";
     let places = document_places(documents, None);
     let title = format!("{id}-name");
     listing::dialog(
@@ -1881,7 +1881,7 @@ pub fn documents_page(data: &DocumentsData, window: Option<Markup>) -> Markup {
                 }))
                 (document_tree(data))
                 (listing::none_found("document", "Filter by a document's title."))
-                (new_document_dialog("new-document", &data.documents))
+                (new_document_dialog(&data.documents))
             }
             @if let Some(window) = window { (window) }
         },
