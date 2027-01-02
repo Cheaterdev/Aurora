@@ -5023,175 +5023,6 @@ dialog.dialog > :is(form, div) > button[data-action="close-dialog"] {
   justify-content: flex-end;
 }
 
-/* Inbox: projects, then kinds, then the items; each item's evidence below it. */
-.inbox-project + .inbox-project {
-  margin-top: var(--space-5);
-}
-
-.inbox-project > h2 {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 8px;
-  margin: 0 0 var(--space-3);
-  font-size: 1rem;
-}
-
-.inbox-kind + .inbox-kind {
-  margin-top: var(--space-4);
-}
-
-.inbox-kind > h3 {
-  margin: 0 0 var(--space-2);
-  font-size: 0.8125rem;
-  font-weight: 600;
-  color: var(--muted-foreground);
-}
-
-.list-page .inbox-item h4 {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 8px;
-  margin: 0;
-  font-size: 0.9375rem;
-  font-weight: 600;
-}
-
-.list-page .inbox-item h4 a {
-  color: inherit;
-  overflow-wrap: anywhere;
-}
-
-/* The reason is the point of the row, so it is never cut short. */
-.list-page .inbox-item p {
-  display: block;
-  overflow: visible;
-  white-space: normal;
-  text-overflow: clip;
-  -webkit-line-clamp: unset;
-  font-size: 0.8125rem;
-  overflow-wrap: anywhere;
-}
-
-.inbox-evidence {
-  margin: var(--space-2) 0 0;
-  padding: 0;
-  list-style: none;
-  display: grid;
-  gap: 4px;
-  font-size: 0.8125rem;
-  overflow-wrap: anywhere;
-}
-
-.inbox-item > aside {
-  justify-content: flex-end;
-}
-
-@media (max-width: 480px) {
-  .list-page .inbox-item {
-    flex-wrap: wrap;
-  }
-
-  .list-page .inbox-item > aside {
-    flex-basis: 100%;
-    justify-content: flex-start;
-  }
-
-  .inbox-item > aside .meta {
-    white-space: normal;
-  }
-}
-
-/* An item's actions: one-click buttons in a row, then the ones that need
-   words, folded; assignment and deferral last. */
-.inbox-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  gap: var(--space-2);
-  margin-top: var(--space-2);
-}
-
-.inbox-actions:empty {
-  display: none;
-}
-
-.inbox-actions > .hint {
-  flex-basis: 100%;
-  margin: 0;
-}
-
-.inbox-act {
-  display: inline-flex;
-}
-
-.inbox-more {
-  flex-basis: 100%;
-  font-size: 0.8125rem;
-}
-
-/* The site hides the native marker; this one shows that the line opens. */
-.inbox-more > summary {
-  cursor: pointer;
-  min-height: var(--target);
-  line-height: var(--target);
-  width: fit-content;
-  font-weight: 500;
-}
-
-.inbox-more > summary::before {
-  content: "\25B8" / "";
-  display: inline-block;
-  width: 1.25em;
-  color: var(--muted-foreground);
-}
-
-.inbox-more[open] > summary::before {
-  content: "\25BE" / "";
-}
-
-.inbox-more[open] > summary {
-  margin-bottom: var(--space-2);
-}
-
-.inbox-more > .inline-form + .inline-form {
-  margin-top: var(--space-3);
-}
-
-.inbox-triage {
-  margin-top: var(--space-1);
-}
-
-.inbox-deferred,
-.inbox-history {
-  margin-top: var(--space-6);
-}
-
-.inbox-deferred > h2,
-.inbox-history > h2 {
-  margin: 0 0 var(--space-2);
-  font-size: 1rem;
-}
-
-.inbox-history ul {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  display: grid;
-  gap: var(--space-2);
-  font-size: 0.8125rem;
-  overflow-wrap: anywhere;
-}
-
-.inbox-history .meta {
-  margin-right: 4px;
-}
-
-.inbox-detail {
-  color: var(--muted-foreground);
-}
-
 .unread-dot {
   display: inline-block;
   flex: none;
@@ -12806,11 +12637,6 @@ form[data-form="mcp-key"] > .btn {
   justify-self: end;
 }
 
-.inbox-actions > .question-text {
-  flex-basis: 100%;
-  margin: 0;
-}
-
 .comment-quote {
   margin: 0 0 var(--space-2);
   padding-left: var(--space-3);
@@ -12820,6 +12646,199 @@ form[data-form="mcp-key"] > .btn {
   overflow-wrap: anywhere;
 }
 
+/* ---- inbox ---- */
+.inbox-page [role="tabpanel"]:not([hidden]) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+}
+
+.inbox-page .tabs .card {
+  gap: 0;
+  padding: 0;
+  overflow: visible;
+}
+
+.inbox-page .tabs .card > header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-5);
+  border-bottom: 1px solid var(--border);
+}
+
+.inbox-page .card > header h2 {
+  margin: 0;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.inbox-page .card > header .meta {
+  margin: 0 0 0 auto;
+}
+
+.inbox-page .card > ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.inbox-row {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr) auto;
+  align-items: start;
+  column-gap: var(--space-3);
+  padding: var(--space-4) var(--space-5);
+}
+
+.inbox-row + .inbox-row,
+.inbox-done + .inbox-done {
+  border-top: 1px solid var(--border);
+}
+
+.inbox-row h3 {
+  margin: 0 0 2px;
+  font-size: 0.875rem;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.inbox-row h3 a {
+  color: inherit;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.inbox-row h3 a:hover {
+  text-decoration: underline;
+}
+
+.inbox-row p.meta {
+  display: flex;
+  flex-wrap: wrap;
+  margin: 0;
+  font-size: 0.75rem;
+}
+
+.inbox-row p.meta > .ident {
+  padding: 0;
+}
+
+.inbox-row p.meta > :not(:last-child)::after {
+  content: "\B7" / "";
+  margin-inline: 6px;
+  font-weight: 400;
+  color: var(--muted-foreground);
+}
+
+.inbox-row p.meta > strong {
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+.inbox-row p.meta a {
+  color: inherit;
+}
+
+.inbox-row .inbox-text {
+  max-width: 76ch;
+  margin: var(--space-2) 0 0;
+  font-size: 0.875rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.inbox-do {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.inbox-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.inbox-also {
+  grid-column: 2;
+  min-width: 0;
+  margin-top: var(--space-3);
+  padding-left: var(--space-3);
+  border-left: 2px solid var(--border);
+}
+
+.inbox-also > .inbox-buttons:not(:empty) {
+  margin-top: var(--space-2);
+}
+
+.inbox-reply {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  max-width: 760px;
+  margin-top: var(--space-3);
+}
+
+.inbox-reply[hidden] {
+  display: none;
+}
+
+.inbox-reply .btn {
+  height: auto;
+  min-height: var(--target);
+  white-space: normal;
+}
+
+.inbox-reply .input {
+  flex: 1 1 8rem;
+  width: auto;
+  min-width: 0;
+}
+
+.inbox-done {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-5);
+  font-size: 0.875rem;
+}
+
+.inbox-done p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 760px) {
+  .inbox-page .tabs .card > header,
+  .inbox-row,
+  .inbox-done {
+    padding-inline: var(--space-4);
+  }
+
+  .inbox-page .card > header .meta {
+    display: none;
+  }
+
+  /* The menu stays beside the title; the buttons go under the text. */
+  .inbox-do {
+    display: contents;
+  }
+
+  .inbox-also {
+    grid-column: 2 / -1;
+  }
+
+  .inbox-do > .dropdown-menu {
+    grid-row: 1;
+    grid-column: 3;
+  }
+
+  .inbox-do > .inbox-buttons:not(:empty) {
+    grid-column: 2 / -1;
+    margin-top: var(--space-3);
+  }
+}
 } /* @layer app-overrides */
 
 /* ---- a task's artifacts ---- */

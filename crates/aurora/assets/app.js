@@ -1389,6 +1389,11 @@
       openWindow($('#' + button.dataset.dialog), button.dataset.at);
     } else if (action === 'open-dialog') {
       openDialog(button);
+    } else if (action === 'inbox-words') {
+      var reply = document.getElementById(button.getAttribute('aria-controls'));
+      reply.hidden = !reply.hidden;
+      button.setAttribute('aria-expanded', String(!reply.hidden));
+      if (!reply.hidden) { $('.input', reply).focus(); }
     } else if (action === 'show-all-rows') {
       document.getElementById(button.dataset.list).removeAttribute('data-collapsed');
       button.remove();
@@ -3511,6 +3516,12 @@
     if (!list) { return; }
     sizeBars(list);
     groupNotesByDay();
+    // The server counts days in UTC; after midnight here it may still be on
+    // the day before.
+    var day = new Date();
+    day.setDate(day.getDate() + 1);
+    var tomorrow = day.getFullYear() + '-' + String(day.getMonth() + 1).padStart(2, '0') + '-' + String(day.getDate()).padStart(2, '0');
+    $$('[data-tomorrow]', list).forEach(function (item) { if (item.value < tomorrow) { item.value = tomorrow; } });
     var kept = new URLSearchParams(location.search).get('view');
     if (kept) { setProjectView(kept, false); }
     // The validation results: all, those that did not pass, or those not finished.

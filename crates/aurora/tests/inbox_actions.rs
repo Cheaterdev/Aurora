@@ -338,14 +338,12 @@ async fn the_page_offers_the_actions_of_each_kind() {
     assert!(body.contains("action=\"/inbox/assign\""));
     assert!(body.contains("action=\"/inbox/defer\""));
     // No history yet.
-    assert!(!body.contains("Recently done from the inbox"));
+    assert!(body.contains("Nothing done yet"));
 }
 
-#[tokio::test]
-async fn a_failed_run_is_dismissed_from_the_inbox() {
-    let s = Server::start().await;
-    let run = s
-        .store
+/// A failed run as the newest of card 1; its id.
+async fn failed_run(s: &Server) -> String {
+    s.store
         .write(|tx| {
             let now = aurora_store::now_millis();
             tx.execute(
@@ -361,20 +359,81 @@ async fn a_failed_run_is_dismissed_from_the_inbox() {
         })
         .await
         .unwrap()
-        .to_string();
+        .to_string()
+}
+
+#[tokio::test]
+async fn a_failed_run_is_dismissed_from_the_inbox() {
+    let s = Server::start().await;
+    let run = failed_run(&s).await;
     let body = s.page("/inbox").await;
     assert!(body.contains("name=\"action\" value=\"dismiss_run\""));
-    assert!(body.contains("the run of bot failed"));
+    assert!(body.contains("name=\"action\" value=\"try_again\""));
+    assert!(body.contains("The run of bot failed"));
 
     let to = s.act("card", 1, "dismiss_run", &[("run", &run)]).await;
     assert_eq!(to, "/inbox?done=run_dismissed");
-    assert!(!s.page("/inbox").await.contains("the run of bot failed"));
+    assert!(!s.page("/inbox").await.contains("The run of bot failed"));
     assert!(s.page(&to).await.contains("dismissed a run on"));
     assert_eq!(
         s.count("SELECT COUNT(*) FROM event WHERE kind = 'run.dismissed'")
             .await,
         1
     );
+}
+
+#[tokio::test]
+async fn a_failed_run_is_tried_again_from_the_inbox() {
+    let s = Server::start().await;
+    let run = failed_run(&s).await;
+    let to = s.act("card", 1, "try_again", &[("run", &run)]).await;
+    assert_eq!(to, "/inbox?done=tried_again");
+    assert_eq!(
+        s.count(
+            "SELECT COUNT(*) FROM run n JOIN run r ON r.id = n.restart_of
+             WHERE r.outcome = 'failed' AND n.status = 'queued' AND n.agent_id = r.agent_id"
+        )
+        .await,
+        1
+    );
+    let body = s.page(&to).await;
+    assert!(!body.contains("The run of bot failed"), "{body}");
+    assert!(body.contains("owner started another try of"), "{body}");
+
+    // The newer run answers it: a second press finds nothing to do.
+    let fields = [
+        ("project", KEY),
+        ("subject", "card"),
+        ("number", "1"),
+        ("action", "try_again"),
+        ("run", run.as_str()),
+    ];
+    assert_eq!(s.post("/inbox/act", &fields).await.status, 409);
+}
+
+#[tokio::test]
+async fn a_try_that_cannot_start_says_so_and_changes_nothing() {
+    let s = Server::start().await;
+    let run = failed_run(&s).await;
+    s.store
+        .write(|tx| {
+            tx.execute("UPDATE agent SET enabled = 0", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let fields = [
+        ("project", KEY),
+        ("subject", "card"),
+        ("number", "1"),
+        ("action", "try_again"),
+        ("run", run.as_str()),
+    ];
+    let refused = s.post("/inbox/act", &fields).await;
+    assert_eq!(refused.status, 409, "{}", refused.body);
+    assert!(refused.body.contains("open the card to start one"));
+    assert!(refused.body.contains("The run of bot failed"));
+    assert_eq!(s.count("SELECT COUNT(*) FROM inbox_history").await, 0);
 }
 
 #[tokio::test]
@@ -448,7 +507,6 @@ async fn confirm_and_send_back_change_the_card_as_its_own_page_does() {
     );
     let body = s.page("/inbox?done=sent_back").await;
     assert!(body.contains("Sent back: your reason is on the card."));
-    assert!(body.contains("Recently done from the inbox"));
     assert!(body.contains("owner sent back"));
     assert!(body.contains("owner confirmed"));
 }
@@ -588,14 +646,13 @@ async fn a_repeat_applies_once_and_a_settled_item_says_so() {
         ("action", "confirm"),
         ("request_id", "inbox-confirm-1"),
         ("filter_project", KEY),
-        ("filter_kind", "confirmation"),
     ];
     for _ in 0..2 {
         let resp = s.post("/inbox/act", &fields).await;
         assert_eq!(resp.status, 303, "{}", resp.body);
         assert_eq!(
             resp.header("location"),
-            Some("/inbox?done=confirmed&project=DEMO&kind=confirmation")
+            Some("/inbox?done=confirmed&project=DEMO")
         );
     }
     assert_eq!(
@@ -639,8 +696,8 @@ async fn an_item_is_assigned_and_put_aside_with_a_history() {
     let resp = post(with(&[("assignee", &pat)]), "/inbox/assign").await;
     assert_eq!(resp.header("location"), Some("/inbox?done=assigned"));
     let body = s.page("/inbox").await;
-    assert!(body.contains("Assigned to pat"));
-    assert!(body.contains("owner assigned"));
+    assert!(body.contains("given to pat"));
+    assert!(body.contains("owner gave"));
     assert_eq!(
         s.count("SELECT COUNT(*) FROM event WHERE kind = 'inbox.assigned'")
             .await,
@@ -659,8 +716,8 @@ async fn an_item_is_assigned_and_put_aside_with_a_history() {
     assert_eq!(resp.header("location"), Some("/inbox?done=deferred"));
     assert_eq!(waiting().await.unwrap(), before - 1);
     let body = s.page("/inbox").await;
-    assert!(body.contains("Put aside (1)"));
-    assert!(body.contains("Put aside until 2099-01-01"));
+    assert!(body.contains("<h2 id=\"inbox-aside\">"));
+    assert!(body.contains("comes back on 2099-01-01"));
     assert!(body.contains("Bring back now"));
     assert!(body.contains("owner put aside"));
 
@@ -670,8 +727,8 @@ async fn an_item_is_assigned_and_put_aside_with_a_history() {
     let resp = post(with(&[("assignee", "")]), "/inbox/assign").await;
     assert_eq!(resp.header("location"), Some("/inbox?done=unassigned"));
     let body = s.page("/inbox").await;
-    assert!(!body.contains("Assigned to pat"));
-    assert!(!body.contains("Put aside ("));
+    assert!(!body.contains("given to pat"));
+    assert!(body.contains("Nothing is put aside"));
     assert_eq!(
         s.count("SELECT COUNT(*) FROM inbox_history").await,
         4,

@@ -94,6 +94,7 @@ mod tests {
             team: "bot".into(),
             question: "Blue or <red>?".into(),
             suggestions: suggestions.iter().map(|s| s.to_string()).collect(),
+            refused: 0,
         }
     }
 

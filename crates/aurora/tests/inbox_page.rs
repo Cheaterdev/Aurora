@@ -235,10 +235,12 @@ async fn with_nothing_waiting_the_page_says_so_and_the_navigation_has_no_count()
     let server = Server::start().await;
     let body = server.page("/inbox").await;
     assert!(body.contains("<h1>Inbox</h1>"), "{body}");
-    assert!(body.contains("Nothing waits for a person."), "{body}");
+    assert!(body.contains("<h2>Nothing needs you</h2>"), "{body}");
+    assert!(body.contains("<h2>Nothing is put aside</h2>"), "{body}");
+    assert!(body.contains("<h2>Nothing done yet</h2>"), "{body}");
     assert!(
-        !body.contains("inbox-filters"),
-        "no filters for an empty inbox"
+        !body.contains("id=\"inbox-project\""),
+        "no picker without projects to choose from"
     );
     let entry = nav_entry(&body);
     assert!(entry.contains("aria-current=\"page\""), "{entry}");
@@ -247,23 +249,20 @@ async fn with_nothing_waiting_the_page_says_so_and_the_navigation_has_no_count()
 }
 
 #[tokio::test]
-async fn every_kind_is_listed_by_project_and_kind_with_its_evidence() {
+async fn every_kind_is_listed_by_what_is_asked_of_the_person() {
     let server = Server::start().await;
     server.every_kind().await;
     let body = server.page("/inbox").await;
 
-    assert!(body.contains("6 items wait"), "{body}");
-    assert!(body.contains("Demo board"));
-    // The kinds in the order of urgency.
-    let groups = [
-        "To confirm (2)",
-        "Runs that need a person (1)",
-        "Workflow links to confirm (1)",
-        "Workflows waiting at a limit (1)",
-        "Held cards (1)",
-    ];
-    let places: Vec<usize> = groups.iter().map(|g| at(&body, g)).collect();
-    assert!(places.windows(2).all(|w| w[0] < w[1]), "{places:?}");
+    assert!(body.contains("6 things need you"), "{body}");
+    let cards = ["inbox-questions", "inbox-decisions", "inbox-stopped"]
+        .map(|id| at(&body, &format!("<h2 id=\"{id}\">")));
+    assert!(cards.is_sorted(), "{cards:?}");
+    // The cards 2; 1, 8 and 3; 4 and 5.
+    let held = |from: usize, to: usize| body[from..to].matches("<li class=\"inbox-row\"").count();
+    assert_eq!(held(cards[0], cards[1]), 1);
+    assert_eq!(held(cards[1], cards[2]), 3);
+    assert_eq!(held(cards[2], body.len()), 2);
 
     // Each item opens its card, a run its own evidence.
     for link in [
@@ -281,21 +280,13 @@ async fn every_kind_is_listed_by_project_and_kind_with_its_evidence() {
         !body.contains("href=\"/p/DEMO/6\""),
         "card 6 waits on nobody"
     );
-    assert!(body.contains("ready for confirmation: look at the page"));
-    assert!(body.contains("the card carries the label &quot;hold&quot;"));
+    assert!(body.contains("<p class=\"inbox-text\">Look at the page.</p>"));
+    assert!(body.contains("The card carries the label &quot;hold&quot;"));
 
     // Card 1 holds up two open cards, so it comes before the older card 8.
     assert!(at(&body, "href=\"/p/DEMO/1\"") < at(&body, "href=\"/p/DEMO/8\""));
-    assert!(body.contains("2 open cards wait on it"), "{body}");
-    assert!(body.contains("1 open card waits on it"), "{body}");
-
-    // Headings for the project, the kind and the item, for screen readers.
-    assert!(body.contains("<h2 id=\"inbox-DEMO\">"), "{body}");
-    assert!(
-        body.contains("<h3 id=\"inbox-DEMO-confirmation\">"),
-        "{body}"
-    );
-    assert!(body.contains("<h4>"), "{body}");
+    assert!(body.contains("2 cards wait on it"), "{body}");
+    assert!(body.contains("1 card waits on it"), "{body}");
 }
 
 #[tokio::test]
@@ -319,36 +310,24 @@ async fn the_navigation_counts_what_waits_on_every_page() {
 }
 
 #[tokio::test]
-async fn the_filters_are_a_plain_form_and_narrow_the_list() {
+async fn the_project_picker_shows_with_two_projects_and_narrows_the_list() {
     let server = Server::start().await;
     server.every_kind().await;
-    let body = server.page("/inbox").await;
-    at(
-        &body,
-        "<form class=\"search-filters surface-list inbox-filters\" method=\"get\" action=\"/inbox\">",
-    );
-    at(
-        &body,
-        "<select class=\"select\" id=\"inbox-project\" name=\"project\">",
-    );
-    at(
-        &body,
-        "<select class=\"select\" id=\"inbox-kind\" name=\"kind\">",
-    );
-    assert!(!body.contains("Clear filters"));
+    let picker = "id=\"inbox-project\"";
+    assert!(!server.page("/inbox").await.contains(picker));
+    server
+        .api("POST", "/projects", json!({"key": "MORE", "name": "More"}))
+        .await;
+    assert!(server.page("/inbox").await.contains(picker));
+    let demo = server.page("/inbox?project=DEMO").await;
+    assert!(demo.contains("href=\"/p/DEMO/1\""), "{demo}");
 
-    let held = server.page("/inbox?kind=held").await;
-    assert!(held.contains("href=\"/p/DEMO/5\""), "{held}");
-    assert!(!held.contains("href=\"/p/DEMO/1\""));
-    assert!(held.contains("<option value=\"held\" selected>"), "{held}");
-    assert!(held.contains("Clear filters"));
-    // The total stays the inbox's, not the filter's.
-    assert!(held.contains("6 items wait"));
-
-    for path in ["/inbox?project=NOPE", "/inbox?kind=nonsense"] {
+    for path in ["/inbox?project=MORE", "/inbox?project=NOPE"] {
         let none = server.page(path).await;
-        assert!(none.contains("Nothing matches these filters."), "{path}");
-        assert!(!none.contains("Nothing waits for a person."));
+        assert!(none.contains("<h2>Nothing here needs you</h2>"), "{path}");
+        assert!(!none.contains("href=\"/p/DEMO/1\""), "{path}");
+        // The total stays the inbox's, not the filter's.
+        assert!(none.contains("6 things need you"), "{path}");
     }
 }
 
@@ -380,11 +359,8 @@ async fn a_failed_check_of_the_whole_is_listed_with_the_way_to_the_card() {
         )
         .await;
 
-    let body = server.page("/inbox?kind=check_failed").await;
-    assert!(
-        body.contains("Features that did not pass their check"),
-        "{body}"
-    );
-    assert!(body.contains("Open the card"), "{body}");
+    let body = server.page("/inbox").await;
+    assert!(body.contains("did not pass its check"), "{body}");
+    assert!(body.contains("See what is missing"), "{body}");
     assert!(body.contains("complete the card yourself"), "{body}");
 }

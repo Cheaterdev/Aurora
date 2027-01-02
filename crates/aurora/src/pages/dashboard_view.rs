@@ -185,7 +185,7 @@ fn item_need(item: &Item) -> Need {
         icon: if asks {
             ICON_ASK
         } else {
-            kind_parts(item.kind).2
+            kind_parts(item.kind).1
         },
         words: sentence(&item.reason),
         title: item.title.clone(),

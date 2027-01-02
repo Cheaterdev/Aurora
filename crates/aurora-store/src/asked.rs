@@ -38,6 +38,8 @@ pub struct Open {
     pub team: String,
     pub question: String,
     pub suggestions: Vec<String>,
+    /// How many actions the run was refused.
+    pub refused: usize,
 }
 
 /// One line of text within `max` characters.
@@ -117,11 +119,12 @@ pub(crate) fn of_run(conn: &Connection, run_id: i64) -> Result<Option<Asked>, St
 
 /// The card's open question.
 pub fn open(conn: &Connection, project: &str, number: i64) -> Result<Option<Open>, StoreError> {
-    let found: Option<(i64, String, String, Option<String>)> = conn
+    let found: Option<(i64, String, String, Option<String>, i64)> = conn
         .query_row(
             concat!(
                 "SELECT r.id, u.name, json_extract(r.outcome_detail, '$.question'),
-                        json_extract(r.outcome_detail, '$.suggestions')
+                        json_extract(r.outcome_detail, '$.suggestions'),
+                        COALESCE(json_array_length(r.outcome_detail, '$.refused'), 0)
                  FROM run r
                  JOIN issue i ON i.id = r.issue_id
                  JOIN \"column\" c ON c.id = i.column_id
@@ -134,17 +137,28 @@ pub fn open(conn: &Connection, project: &str, number: i64) -> Result<Option<Open
                 " ORDER BY r.id DESC LIMIT 1"
             ),
             params![project, number],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
         )
         .optional()?;
-    Ok(found.map(|(run_id, team, question, suggestions)| Open {
-        run_id,
-        team,
-        question,
-        suggestions: suggestions
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default(),
-    }))
+    Ok(
+        found.map(|(run_id, team, question, suggestions, refused)| Open {
+            run_id,
+            team,
+            question,
+            suggestions: suggestions
+                .and_then(|text| serde_json::from_str(&text).ok())
+                .unwrap_or_default(),
+            refused: usize::try_from(refused).unwrap_or_default(),
+        }),
+    )
 }
 
 /// The comment that keeps an answer: the question quoted above it. A name in

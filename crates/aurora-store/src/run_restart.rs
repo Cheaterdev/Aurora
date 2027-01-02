@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 use crate::StoreError;
+use crate::auth::Principal;
 use crate::contexts::Pick;
 use crate::projects::{conflict, not_found};
 use crate::runs::{self, Limits, NewRun};
@@ -251,6 +252,15 @@ pub(crate) fn queue(
 /// the findings are in the message rendered when it starts. `false` when the
 /// run cannot be made.
 pub(crate) fn rework(tx: &Transaction<'_>, now: i64, run_id: i64) -> Result<bool, StoreError> {
+    once_more(tx, now, run_id, false)
+}
+
+fn once_more(
+    tx: &Transaction<'_>,
+    now: i64,
+    run_id: i64,
+    keep_message: bool,
+) -> Result<bool, StoreError> {
     let enabled: bool = tx.query_row(
         "SELECT a.enabled FROM run r JOIN agent a ON a.id = r.agent_id WHERE r.id = ?1",
         [run_id],
@@ -267,7 +277,7 @@ pub(crate) fn rework(tx: &Transaction<'_>, now: i64, run_id: i64) -> Result<bool
     let plan = Plan {
         not_before: None,
         attempt: 0,
-        keep_message: false,
+        keep_message,
     };
     Ok(queue(tx, now, run_id, plan)?.is_some())
 }
@@ -288,6 +298,30 @@ pub fn answered(tx: &Transaction<'_>, now: i64, run_id: i64) -> Result<bool, Sto
     }
     keep_step(tx, run_id)?;
     Ok(true)
+}
+
+/// A person starts a run that ended badly once more, in the same workflow step
+/// and with the message a person wrote for it. A conflict when this cannot be
+/// done from here: the card has moved on, no run can be made, or the run
+/// belongs to a batch.
+pub fn retry(
+    tx: &Transaction<'_>,
+    now: i64,
+    actor: &Principal,
+    run_id: i64,
+) -> Result<(), StoreError> {
+    crate::inbox_triage::person_only(actor, "try a run again")?;
+    let single: bool = tx.query_row(
+        "SELECT workflow_batch IS NULL FROM run WHERE id = ?1",
+        [run_id],
+        |row| row.get(0),
+    )?;
+    if !single || !once_more(tx, now, run_id, true)? {
+        return Err(conflict(
+            "this run cannot be tried again from here; open the card to start one",
+        ));
+    }
+    keep_step(tx, run_id)
 }
 
 /// Puts the restart of `run_id` in the same workflow step, so that what follows

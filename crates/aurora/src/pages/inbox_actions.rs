@@ -11,7 +11,8 @@ use aurora_store::inbox_triage;
 use aurora_store::projects::Rejection;
 use aurora_store::rusqlite::Transaction;
 use aurora_store::{
-    Store, StoreError, asked, confirmation, coordinator_model, now_millis, runs, workflow_engine,
+    Store, StoreError, asked, confirmation, coordinator_model, now_millis, run_restart, runs,
+    workflow_engine,
 };
 use axum::extract::State;
 use axum::response::{IntoResponse, Redirect, Response};
@@ -34,6 +35,8 @@ enum Action {
     RejectLink(i64),
     Dismiss(i64),
     DismissRun(i64),
+    /// Start the run that did not finish once more.
+    TryAgain(i64),
     /// Accept or refuse a card the coordinator proposed.
     Proposal(bool),
 }
@@ -49,6 +52,7 @@ impl Action {
             ("card", "reject_link") => card(Action::RejectLink(form.firing?)),
             ("card", "dismiss") => card(Action::Dismiss(form.firing?)),
             ("card", "dismiss_run") => card(Action::DismissRun(form.run?)),
+            ("card", "try_again") => card(Action::TryAgain(form.run?)),
             ("card", "accept_proposal") => card(Action::Proposal(true)),
             ("card", "refuse_proposal") => card(Action::Proposal(false)),
             _ => None,
@@ -65,6 +69,7 @@ impl Action {
             Action::RejectLink(_) => "link_rejected",
             Action::Dismiss(_) => "dismissed",
             Action::DismissRun(_) => "run_dismissed",
+            Action::TryAgain(_) => "tried_again",
             Action::Proposal(true) => "proposal_accepted",
             Action::Proposal(false) => "proposal_refused",
         }
@@ -94,6 +99,10 @@ impl Action {
                     Kind::NeedsPerson | Kind::RunFailed | Kind::CoordinatorQuestion
                 ) && s.run_id == Some(id)
             }),
+            Action::TryAgain(id) => item
+                .signals
+                .iter()
+                .any(|s| s.kind == Kind::RunFailed && s.run_id == Some(id)),
             Action::Proposal(_) => has(Kind::CoordinatorProposal),
         }
     }
@@ -121,6 +130,7 @@ impl Action {
             Action::RejectLink(id) => workflow_engine::reject(tx, now, by, key, id).map(drop),
             Action::Dismiss(id) => workflow_engine::dismiss(tx, now, by, key, id).map(drop),
             Action::DismissRun(id) => inbox_triage::dismiss_run(tx, now, by, key, number, id),
+            Action::TryAgain(id) => run_restart::retry(tx, now, by, id),
             Action::Proposal(accepted) => {
                 coordinator_model::decide(tx, now, by, key, number, accepted).map(drop)
             }
@@ -128,22 +138,20 @@ impl Action {
     }
 }
 
-/// The page's filters, carried through a form (`filter_project`,
-/// `filter_kind`) so the person comes back to the same view.
+/// The page's filter, carried through a form as `filter_project` so the person
+/// comes back to the same view.
 struct Back {
     filter_project: String,
-    filter_kind: String,
 }
 
 impl Back {
-    fn of(filter_project: &str, filter_kind: &str) -> Back {
+    fn of(filter_project: &str) -> Back {
         Back {
             filter_project: filter_project.to_string(),
-            filter_kind: filter_kind.to_string(),
         }
     }
 
-    /// `/inbox` with the filters and what was done. Only values that need no
+    /// `/inbox` with the filter and what was done. Only values that need no
     /// escaping are carried; anything else is dropped.
     fn to(&self, done: &str) -> String {
         let mut url = format!("/inbox?done={done}");
@@ -155,14 +163,11 @@ impl Back {
         {
             url.push_str(&format!("&project={project}"));
         }
-        if let Some(kind) = Kind::parse(self.filter_kind.trim()) {
-            url.push_str(&format!("&kind={}", kind.as_str()));
-        }
         url
     }
 
     fn params(&self) -> Params {
-        Params::new(&self.filter_project, &self.filter_kind)
+        Params::new(&self.filter_project)
     }
 }
 
@@ -207,8 +212,6 @@ pub(super) struct ActForm {
     request_id: Option<String>,
     #[serde(default)]
     filter_project: String,
-    #[serde(default)]
-    filter_kind: String,
 }
 
 pub(super) async fn act(
@@ -216,7 +219,7 @@ pub(super) async fn act(
     Extension(principal): Extension<Principal>,
     Form(form): Form<ActForm>,
 ) -> Result<Response, ApiError> {
-    let back = Back::of(&form.filter_project, &form.filter_kind);
+    let back = Back::of(&form.filter_project);
     let Some((subject, action)) = Action::parse(&form) else {
         let result = Err(bad("this action is not one the inbox offers"));
         return answer(store, principal, back, result, "").await;
@@ -297,8 +300,6 @@ pub(super) struct AssignForm {
     request_id: Option<String>,
     #[serde(default)]
     filter_project: String,
-    #[serde(default)]
-    filter_kind: String,
 }
 
 pub(super) async fn assign(
@@ -306,7 +307,7 @@ pub(super) async fn assign(
     Extension(principal): Extension<Principal>,
     Form(form): Form<AssignForm>,
 ) -> Result<Response, ApiError> {
-    let back = Back::of(&form.filter_project, &form.filter_kind);
+    let back = Back::of(&form.filter_project);
     let Some(subject) = SubjectKind::parse(&form.subject) else {
         let result = Err(bad("an inbox item is about a card or an initiative"));
         return answer(store, principal, back, result, "").await;
@@ -353,8 +354,6 @@ pub(super) struct DeferForm {
     request_id: Option<String>,
     #[serde(default)]
     filter_project: String,
-    #[serde(default)]
-    filter_kind: String,
 }
 
 pub(super) async fn defer(
@@ -362,7 +361,7 @@ pub(super) async fn defer(
     Extension(principal): Extension<Principal>,
     Form(form): Form<DeferForm>,
 ) -> Result<Response, ApiError> {
-    let back = Back::of(&form.filter_project, &form.filter_kind);
+    let back = Back::of(&form.filter_project);
     let Some(subject) = SubjectKind::parse(&form.subject) else {
         let result = Err(bad("an inbox item is about a card or an initiative"));
         return answer(store, principal, back, result, "").await;

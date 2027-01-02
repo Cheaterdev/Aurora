@@ -11,8 +11,11 @@ what was done from it (`inbox_triage`, see below).
 
 ## The page
 
-`/inbox` lists the items grouped by project (in key order), then by kind (in
-the order of the table below). Within a group the order is:
+`/inbox` has three tabs: Waiting, Put aside and Done. Waiting lists the items
+in three cards by what is asked of the person: "Questions for you"
+(`needs_person`, `coordinator_question`), "Ready for your decision"
+(`confirmation`, `coordinator_proposal`, `review_request`,
+`link_confirmation`) and "Stopped" (the rest). Inside a card the order is:
 
 1. the item that holds up the most open cards first: the open cards that wait
    on its card through `blocks` links, directly or through other open cards
@@ -20,13 +23,14 @@ the order of the table below). Within a group the order is:
 2. then the oldest;
 3. then by project, card or idea, and number.
 
-This is `inbox::ranked`. Each item links to its card or idea; an item with a
-run, or with several signals, lists each signal with a link to its evidence
-(the run, else the card or idea).
+This is `inbox::ranked`. Each item links to its card. It shows its most
+pressing signal with the buttons that settle it, and its other signals below
+with theirs. A filled button settles the item on the page; an outlined one
+opens the place where it is settled, or is the second choice. The run, giving
+the item to someone, putting it aside and dismissing it are in the item's menu.
 
-The filters (project, kind) are a plain `GET` form, so they work without the
-script. A kind filter matches an item that has that signal among any of its
-signals, and lists it under that kind.
+With more than one project, a picker leaves the items of one
+(`/inbox?project=KEY`).
 
 The sidebar and the phone menu show an Inbox entry with the number of items
 waiting in every project (`inbox::count`), on every page. Items put aside are
@@ -35,23 +39,23 @@ not counted until their day.
 ## Acting from the inbox
 
 Each item carries the actions that settle its signals. They are plain forms
-posted to `/inbox/act` (so they work without the script), and each calls the
-same store function as the card page, the idea page or the API, with the same
-permission checks:
+posted to `/inbox/act`, and each calls the same store function as the card
+page, the idea page or the API, with the same permission checks:
 
 | Kind | Actions | Same change as |
 |---|---|---|
 | `confirmation` | Confirm, Send back (with a reason) | `confirmation::confirm`, `confirmation::send_back` (the confirmation endpoints) |
-| `needs_person` | Answer: a comment on the card, with the asked question quoted above it, and the team once more. A question also offers its suggested answers and Dismiss | `asked::answer_run`, `inbox_triage::dismiss_run` |
-| `coordinator_question` | Open the card, Dismiss | `inbox_triage::dismiss_run` |
+| `needs_person` | Answer: a comment on the card, with the asked question quoted above it, and the team once more. A question also offers its suggested answers. Dismiss | `asked::answer_run`, `inbox_triage::dismiss_run` |
+| `coordinator_question` | Decide on the card (a link), Dismiss | `inbox_triage::dismiss_run` |
 | `coordinator_proposal` | Accept, Refuse | `coordinator_model::decide` (the proposals endpoint) |
-| `run_failed` | Dismiss | `inbox_triage::dismiss_run` (only the inbox offers it; event `run.dismissed`) |
+| `run_failed` | Try again: a new run of the same team in the same workflow step; refused when the card or the team cannot take one. Dismiss | `run_restart::retry`, `inbox_triage::dismiss_run` (only the inbox offers them; event `run.dismissed`) |
+| `check_failed` | See what is missing: a link to the card | |
 | `review_request` | Review the change: a link to the card's change page, where the decision is made | `reviews::decide` (the change page's review form) |
-| `validation_failed` | none: a later run of the definition on the card must pass | |
+| `validation_failed` | See the tests: a link to the card's change page; a later run of the definition on the card must pass | |
 | `outside_paths` | Look at the files: a link to the card's change page, where the owner can allow them | `write_limit::override_paths` (the change page) |
-| `link_confirmation` | Confirm link, Reject link | `workflow_engine::confirm`, `workflow_engine::reject` (the card's workflow confirmations) |
-| `workflow_limit` | Dismiss marker | `workflow_engine::dismiss` |
-| `held` | none: remove the hold label on the card | |
+| `link_confirmation` | Go on, Stop here | `workflow_engine::confirm`, `workflow_engine::reject` (the card's workflow confirmations) |
+| `workflow_limit` | Open the card, Dismiss | `workflow_engine::dismiss` |
+| `held` | Open the card, to remove the hold label | |
 | `idea_questions` | Answer each open question | the idea page's answer form |
 | `idea_breakdown` | Accept, Refuse (with a reason); only for the owner or an approver | `idea_delivery::accept`, `idea_planning::refuse` |
 
@@ -59,7 +63,7 @@ An action is refused with a conflict when the item no longer waits, or no
 longer waits for that (a link of another card, a proposal that was replaced);
 the page then says so. Every form carries a request id, so a repeated post
 applies once. The action, its own event and the inbox's history entry are one
-transaction. After the post the page comes back with the same filters and a
+transaction. After the post the page comes back with the same filter and a
 notice.
 
 "Run anyway" belongs to a queued run held by another run's areas, which is not
@@ -67,10 +71,10 @@ an inbox kind; it stays on the run and card pages.
 
 ## Assignment, deferral and history
 
-"Assign or put aside" on each item gives it to a person (any enabled person)
-or to nobody, and puts it aside until a later day (`YYYY-MM-DD`, from the start
+An item's menu gives it to a person (any enabled person) or to nobody, and puts
+it aside until tomorrow, Monday or a later day (`YYYY-MM-DD`, from the start
 of that day, UTC) or brings it back now. A put-aside item leaves the list and
-the count and is shown under "Put aside" until its day. Both are only labels
+the count and is shown on the tab "Put aside" until its day. Both are only labels
 on the item: the card or idea, and the agents waiting on it, are not changed.
 
 A choice belongs to the item it was made for: it applies while the item has
@@ -78,7 +82,7 @@ been waiting since before the choice was made. When the item is resolved and
 the same card or idea later needs a person again, the new item starts
 unassigned and not put aside.
 
-"Recently done from the inbox" lists the last 20 entries: who did what to
+The tab "Done" lists the last 20 entries: who did what to
 which item, and when, with the reason or answer. It records what was done from
 the inbox (actions, assignments, deferrals); a decision taken on the card or
 idea page resolves the item without an entry.
@@ -94,8 +98,8 @@ or `until`). A choice that changes nothing writes nothing. The tables are
 ## Reading over the API and MCP
 
 `GET /api/v1/inbox` ([api.md](api.md#get-apiv1inbox)) and the MCP tool
-`get_inbox` ([mcp.md](mcp.md#get_inbox)) give the page's items with the same
-filters (`project`, `kind`) and order, the waiting items and the put-aside ones
+`get_inbox` ([mcp.md](mcp.md#get_inbox)) give the page's items in the same order,
+with the filters `project` and `kind`, the waiting items and the put-aside ones
 apart, with each item's assignee and deferral, and the caller's count. Agents
 and other keys only read: there is no endpoint or tool for the actions,
 assignment or deferral, which stay with people on the page. A restricted
