@@ -3030,8 +3030,16 @@
       return postComment(form, {});
     },
     'answer-question': function (form, submitter) {
-      var suggested = submitter && submitter.name === 'answer';
-      return replyToQuestion(form, { answer: suggested ? submitter.value : form.elements.answer.value });
+      if (submitter && submitter.name === 'answer') {
+        return replyToQuestion(form, { answer: submitter.value });
+      }
+      var reply = { answer: form.elements.answer.value.trim() };
+      var ticked = $$('input[type="checkbox"]:checked', form).map(function (box) { return box.value; });
+      if (ticked.length) { reply.choices = ticked; }
+      if (!reply.answer && !ticked.length) {
+        return Promise.reject(new Error('Tick an answer or type one.'));
+      }
+      return replyToQuestion(form, reply);
     },
     'dismiss-question': function (form) {
       return replyToQuestion(form, { dismiss: true });
@@ -3675,7 +3683,9 @@
       if (!panelCard) { return; }
       // An answer being typed is not swept away.
       var answer = $('#card-question input[name="answer"]');
-      var typing = answer && (answer.value !== '' || answer === document.activeElement);
+      var typing = (answer && (answer.value !== '' || answer === document.activeElement))
+        || $('#card-question input[type="checkbox"]:checked')
+        || $('#card-question input[type="checkbox"]:focus');
       refreshCardParts(typing ? ['card-latest'] : ['card-latest', 'card-question']);
     }, 150);
   }
@@ -4371,6 +4381,12 @@
     var form = event.target;
     if (!form.hasAttribute || !form.hasAttribute('data-busy')) { return; }
     if (form.dataset.sending) { event.preventDefault(); return; }
+    // Nothing ticked and nothing typed is not sent.
+    if (form.hasAttribute('data-tick-or-type')) {
+      var empty = !$('input[type="checkbox"]:checked', form) && !form.elements.text.value.trim();
+      message($('.field-msg', form), empty ? 'Tick an answer or type one.' : '', 'error');
+      if (empty) { event.preventDefault(); return; }
+    }
     var submitter = event.submitter;
     var question = submitter && submitter.dataset.confirm;
     // Held back until agreed, then sent again as the same button.

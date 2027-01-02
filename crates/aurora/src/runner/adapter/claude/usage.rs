@@ -18,6 +18,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Mutex;
 
+use aurora_store::asked::Asking;
 use aurora_store::outcome::Statement;
 use aurora_store::runs::{PlanStep, Progress, Usage};
 use aurora_store::workflow_marks::ItemMark;
@@ -51,10 +52,10 @@ pub struct Scanner {
     /// Lines read so far, and the latest one that reported a usage limit.
     lines: u64,
     limit: Option<(u64, limit::Seen)>,
-    /// The question of the latest non-empty line, for an agent that prints
+    /// The question the lines so far end with, for an agent that prints
     /// plain text.
-    asked: Option<String>,
-    /// The same for a verdict on a workflow's plan.
+    asked: Asking,
+    /// The verdict of the latest non-empty line on a workflow's plan.
     verdict: Option<PlanVerdict>,
     /// The batch item marks the lines so far end with.
     items: Vec<ItemMark>,
@@ -154,9 +155,9 @@ impl Scanner {
         {
             self.session = Some(session);
         }
-        // A statement of the result may follow the question or the verdict.
+        self.asked.follow(text);
+        // A statement of the result may follow the verdict.
         if !text.is_empty() && Statement::in_line(text).is_none() {
-            self.asked = report::question_in(text);
             self.verdict = PlanVerdict::in_line(text);
         }
         Statement::follow(&mut self.said, text);
@@ -474,6 +475,7 @@ impl Feed {
         match &scanner.last_report {
             Some(found) => FinalReport {
                 question: found.question.clone(),
+                choices: found.choices.clone(),
                 refused: found.refused.clone(),
                 verdict: found.verdict.clone(),
                 items: found.items.clone(),
@@ -482,13 +484,17 @@ impl Feed {
                     stated => stated.clone(),
                 },
             },
-            None => FinalReport {
-                question: scanner.asked.clone(),
-                refused: Vec::new(),
-                verdict: scanner.verdict.clone(),
-                items: scanner.items.clone(),
-                statement: scanner.said.clone().unwrap_or(Statement::Silent),
-            },
+            None => {
+                let (question, choices) = report::asked_by(&scanner.asked);
+                FinalReport {
+                    question,
+                    choices,
+                    refused: Vec::new(),
+                    verdict: scanner.verdict.clone(),
+                    items: scanner.items.clone(),
+                    statement: scanner.said.clone().unwrap_or(Statement::Silent),
+                }
+            }
         }
     }
 

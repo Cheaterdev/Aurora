@@ -1711,3 +1711,79 @@ async fn a_last_line_makes_the_same_block_and_is_not_shown() {
         .await;
     assert_eq!(comments[1]["body"], "> Keep the old file?\n\nNo, drop it.");
 }
+
+#[tokio::test]
+async fn several_answers_from_the_tool_or_the_line_are_ticked_and_sent_together() {
+    let colours = json!(["Blue", "Red", "Green", "Black"]);
+    let tool = json!([{"tool": "ask_person", "arguments": {
+        "question": "Which colours?", "answers": colours, "multiple": true}}]);
+    let line =
+        "Done.\nNEEDS_PERSON: Which colours?\n- [ ] Blue\n- [ ] Red\n- [ ] Green\n- [ ] Black";
+    let path = "/projects/AA/issues/1/question";
+
+    for from_line in [false, true] {
+        let server = Server::start().await;
+        server.project("AA").await;
+        let folder = tempfile::tempdir().unwrap();
+        let calls = folder.path().display().to_string();
+        let args: &[&str] = if from_line {
+            &["--say", line]
+        } else {
+            std::fs::write(folder.path().join("AA-1.json"), tool.to_string()).unwrap();
+            &["--calls", &calls]
+        };
+        let (_, user, _) = server.agent(&fake_agent(), args).await;
+        server.assign(1, user).await;
+
+        let run = next_finished(&server, 0).await;
+        assert_eq!(run["outcome_detail"]["suggestions"], colours, "{run}");
+        assert_eq!(run["outcome_detail"]["multiple"], true, "{run}");
+        let run = run["id"].as_i64().unwrap();
+        let page = card_page(&server).await;
+        assert_eq!(page.matches(r#"type="checkbox" name="choice"#).count(), 4);
+        let inbox = server
+            .raw("GET", "/inbox", Some(&server.owner), "", "")
+            .await
+            .body;
+        assert!(inbox.contains(r#"name="choice3" value="Black""#), "{inbox}");
+
+        let nothing = json!({"run": run, "choices": []});
+        let refused = server
+            .api("POST", path, Some(&server.owner), Some(nothing))
+            .await;
+        assert_eq!(refused.status, 422, "{}", refused.body);
+        let reply = json!({"run": run, "choices": ["Green", "Blue"], "answer": "And navy."});
+        server.owner("POST", path, Some(reply)).await;
+        let comments = server
+            .owner("GET", "/projects/AA/issues/1/comments", None)
+            .await;
+        assert_eq!(
+            comments[0]["body"],
+            "> Which colours?\n\n- Blue\n- Green\n\nAnd navy."
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_answer_offered_under_the_line_is_a_button() {
+    let server = Server::start().await;
+    server.project("AA").await;
+    let line = "NEEDS_PERSON: Keep it?\n- Keep\n- Drop\nNOT_FINISHED: no decision";
+    let (_, user, _) = server.agent(&fake_agent(), &["--say", line]).await;
+    server.assign(1, user).await;
+
+    let run = next_finished(&server, 0).await["id"].as_i64().unwrap();
+    let page = card_page(&server).await;
+    assert!(
+        page.contains(r#"value="Keep" data-variant="primary""#),
+        "{page}"
+    );
+    assert!(!page.contains(r#"type="checkbox" name="choice"#), "{page}");
+    let path = "/projects/AA/issues/1/question";
+    let reply = json!({"run": run, "answer": "Drop"});
+    server.owner("POST", path, Some(reply)).await;
+    let comments = server
+        .owner("GET", "/projects/AA/issues/1/comments", None)
+        .await;
+    assert_eq!(comments[0]["body"], "> Keep it?\n\nDrop");
+}

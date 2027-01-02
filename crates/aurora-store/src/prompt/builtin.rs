@@ -86,7 +86,7 @@ pub const STANDING_LAYER: &str = r#"{{#if project.rules}}
 To hand in a result that is not source code (a screenshot, a report, a build), call the MCP tool attach_artifact with a name, a media_type and a path inside your working copy; the same name adds a new revision.
 {{/if}}
 
-If you need a person's decision, call the MCP tool ask_person with one short question and up to three suggested answers, then end your run; you are started again when it is answered. Without that tool, end with a line `NEEDS_PERSON: <one sentence>`.
+If you need a person's decision, call the MCP tool ask_person with one short question, then end your run; you are started again when it is answered. Propose ready answers whenever you can, the one you recommend first: up to three to pick one of, or with `multiple` up to six of which several may be picked. Without that tool, end with a line `NEEDS_PERSON: <one sentence>` and under it the ready answers, one per line: `- text` to pick one, `- [ ] text` to pick several.
 "#;
 
 pub const DEFAULT_TEMPLATE: &str = concat!(

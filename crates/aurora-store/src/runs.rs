@@ -2509,6 +2509,8 @@ pub struct Outcome {
     pub transcript: Option<TranscriptEnd>,
     /// The question the agent ended with, asking for a person.
     pub question: Option<String>,
+    /// The ready answers offered under that question.
+    pub choices: crate::asked::Choices,
     /// Actions the agent's final report says it was refused.
     pub refused: Vec<Refused>,
     /// What the agent's last line said about a workflow's plan.
@@ -2551,6 +2553,7 @@ impl Outcome {
             worktree: None,
             transcript: None,
             question: None,
+            choices: crate::asked::Choices::default(),
             refused: Vec::new(),
             plan_verdict: None,
             item_marks: Vec::new(),
@@ -2743,8 +2746,19 @@ pub fn finish_run(
         if let Some(question) = &report.question {
             detail.insert("question".into(), json!(question));
         }
-        if let Some(asked) = asked.as_ref().filter(|a| !a.suggestions.is_empty()) {
-            detail.insert("suggestions".into(), json!(asked.suggestions));
+        // The answers belong to the question: the tool's or the line's.
+        let mut choices = match &asked {
+            Some(asked) => asked.choices.clone(),
+            None => outcome.choices.clone(),
+        };
+        if report.question.is_some() && !choices.suggestions.is_empty() {
+            for suggestion in &mut choices.suggestions {
+                *suggestion = redact_keys(suggestion);
+            }
+            detail.insert("suggestions".into(), json!(choices.suggestions));
+            if choices.multiple {
+                detail.insert("multiple".into(), json!(true));
+            }
         }
         if !report.refused.is_empty() {
             detail.insert("refused".into(), json!(report.refused));

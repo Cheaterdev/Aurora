@@ -13,7 +13,7 @@
 use std::sync::OnceLock;
 
 use aurora_store::agents;
-use aurora_store::asked::{self, Asked};
+use aurora_store::asked::{self, Asked, Choices};
 use aurora_store::auth::{self, Principal, Role};
 use aurora_store::automations::{self, NewRule, RulePatch};
 use aurora_store::card_chats::planning;
@@ -607,7 +607,7 @@ fn build_specs() -> Vec<Spec> {
         ),
         write_spec(
             "ask_person",
-            "Ask the owner for a decision only they can make, in a working run: one short question about your task, shown on the card with your suggested answers as buttons. Then end your run; you are started again when it is answered. Asking again replaces the question.",
+            "Ask the owner for a decision only they can make, in a working run: one short question about your task, shown on the card. Whenever you can, propose ready answers: they show as buttons, or with `multiple` as tick boxes; the owner can always type another answer. Then end your run; you are started again when it is answered. Asking again replaces the question.",
             object(
                 vec![
                     ("issue", string("Your task, KEY-n; may be left out")),
@@ -617,8 +617,12 @@ fn build_specs() -> Vec<Spec> {
                     ),
                     (
                         "answers",
-                        json!({"type": "array", "items": {"type": "string"}, "maxItems": 3,
-                               "description": "Up to three suggested answers of at most 80 characters, the one you recommend first"}),
+                        json!({"type": "array", "items": {"type": "string"}, "maxItems": 6,
+                               "description": "Ready answers of at most 80 characters, the one you recommend first: up to three, or six with multiple"}),
+                    ),
+                    (
+                        "multiple",
+                        boolean("true when the owner may pick several of the answers"),
                     ),
                 ],
                 &["question"],
@@ -3536,6 +3540,7 @@ async fn ask_person(
             .collect::<Result<Vec<_>, _>>()?,
         Some(_) => return Err(bad()),
     };
+    let multiple = args.opt_bool("multiple")?.unwrap_or(false);
     // Agents name their card in most calls; it must be the run's own.
     let named = args.opt_str("issue")?;
     args.finish()?;
@@ -3549,7 +3554,10 @@ async fn ask_person(
     };
     let asked = Asked {
         question,
-        suggestions,
+        choices: Choices {
+            suggestions,
+            multiple,
+        },
     };
     write_tool(store, request, move |tx| {
         let asked = asked::ask(tx, now_millis(), &p, run, &asked)?;

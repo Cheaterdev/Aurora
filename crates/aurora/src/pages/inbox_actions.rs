@@ -115,7 +115,7 @@ impl Action {
         item: &Item,
         key: &str,
         number: i64,
-        text: &str,
+        (chosen, text): (&[String], &str),
     ) -> Result<(), StoreError> {
         let now = now_millis();
         match self {
@@ -124,7 +124,7 @@ impl Action {
             Action::Answer => {
                 let signal = item.signals.iter().find(|s| s.kind == Kind::NeedsPerson);
                 let run = signal.and_then(|s| s.run_id);
-                asked::answer_run(tx, now, by, key, number, run, text).map(drop)
+                asked::answer_run(tx, now, by, key, number, run, chosen, text).map(drop)
             }
             Action::ConfirmLink(id) => workflow_engine::confirm(tx, now, by, key, id).map(drop),
             Action::RejectLink(id) => workflow_engine::reject(tx, now, by, key, id).map(drop),
@@ -209,9 +209,33 @@ pub(super) struct ActForm {
     run: Option<i64>,
     #[serde(default)]
     text: String,
+    /// The ticked answers; a form cannot send one name twice.
+    choice0: Option<String>,
+    choice1: Option<String>,
+    choice2: Option<String>,
+    choice3: Option<String>,
+    choice4: Option<String>,
+    choice5: Option<String>,
     request_id: Option<String>,
     #[serde(default)]
     filter_project: String,
+}
+
+impl ActForm {
+    fn chosen(&self) -> Vec<String> {
+        [
+            &self.choice0,
+            &self.choice1,
+            &self.choice2,
+            &self.choice3,
+            &self.choice4,
+            &self.choice5,
+        ]
+        .into_iter()
+        .flatten()
+        .cloned()
+        .collect()
+    }
 }
 
 pub(super) async fn act(
@@ -225,7 +249,11 @@ pub(super) async fn act(
         return answer(store, principal, back, result, "").await;
     };
     let text = normalize(&form.text).trim().to_string();
-    if action.needs_text() && text.is_empty() {
+    let chosen = match action {
+        Action::Answer => form.chosen(),
+        _ => Vec::new(),
+    };
+    if action.needs_text() && text.is_empty() && chosen.is_empty() {
         let result = Err(bad(
             "write a few words first: they go to the card or initiative",
         ));
@@ -242,9 +270,17 @@ pub(super) async fn act(
         form.proposal,
         form.question,
         form.run,
-        text
+        text,
+        chosen
     ])
     .to_string();
+    // What the history says was answered.
+    let told = chosen
+        .iter()
+        .chain(Some(&text).filter(|text| !text.is_empty()))
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("; ");
     let by = principal;
     let result = apply(
         &store,
@@ -255,7 +291,7 @@ pub(super) async fn act(
             let now = now_millis();
             // The entry first: it reads the item, which the action may resolve.
             let item =
-                inbox_triage::record(tx, now, &by, &key, subject, number, action.word(), &text)?;
+                inbox_triage::record(tx, now, &by, &key, subject, number, action.word(), &told)?;
             if !action.fits(&item) {
                 return Err(Rejection::Conflict(format!(
                     "{} no longer waits for this; the page shows what it waits for now",
@@ -263,7 +299,7 @@ pub(super) async fn act(
                 ))
                 .into());
             }
-            action.perform(tx, &by, &item, &key, number, &text)
+            action.perform(tx, &by, &item, &key, number, (&chosen, &text))
         },
     )
     .await;

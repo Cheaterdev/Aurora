@@ -25,7 +25,7 @@ use super::runs_view::filter_picker;
 use super::team_picker::{self, Pick, Teams};
 use super::time::{utc_iso, when_tag};
 use super::view::{Frame, layout};
-use super::{html_response, listing, no_store, shell};
+use super::{html_response, listing, no_store, question, shell};
 use crate::routes::ApiError;
 
 /// How many history entries the page shows.
@@ -380,12 +380,25 @@ fn words(data: &Data, item: &Item, signal: &Signal) -> Markup {
     let base = dom_id(item);
     match signal.kind {
         Kind::NeedsPerson => {
-            let suggestions = data
-                .question(item, signal)
+            let open = data.question(item, signal);
+            let multiple = open.is_some_and(|open| open.multiple);
+            let suggestions = open
                 .map(|open| open.suggestions.as_slice())
                 .unwrap_or_default();
             html! {
-                @if !suggestions.is_empty() {
+                @if multiple {
+                    form.inbox-reply method="post" action="/inbox/act" data-busy="Working\u{2026}"
+                        data-tick-or-type {
+                        (item_fields(data, item))
+                        input type="hidden" name="action" value="answer";
+                        (question::ticks(suggestions))
+                        label.sr-only for={ (base) "-answer" } { "Your own answer for " (item.label) }
+                        input.input #{ (base) "-answer" } name="text" maxlength="20000"
+                            autocomplete="off" placeholder="Add your own answer\u{2026}";
+                        button.btn type="submit" data-size="sm" data-variant="primary" { "Send" }
+                        p.field-msg role="alert" {}
+                    }
+                } @else if !suggestions.is_empty() {
                     form.inbox-reply method="post" action="/inbox/act" data-busy="Working\u{2026}" {
                         (item_fields(data, item))
                         input type="hidden" name="action" value="answer";
@@ -397,17 +410,19 @@ fn words(data: &Data, item: &Item, signal: &Signal) -> Markup {
                         }
                     }
                 }
-                form.inbox-reply method="post" action="/inbox/act" data-busy="Working\u{2026}" {
-                    (item_fields(data, item))
-                    input type="hidden" name="action" value="answer";
-                    label.sr-only for={ (base) "-answer" } { "Your answer for " (item.label) }
-                    input.input #{ (base) "-answer" } name="text" required maxlength="20000"
-                        autocomplete="off"
-                        placeholder=(if suggestions.is_empty() { "Type your answer\u{2026}" }
-                            else { "Or type another answer\u{2026}" });
-                    button.btn type="submit" data-size="sm"
-                        data-variant=(if suggestions.is_empty() { "primary" } else { "outline" }) {
-                        "Send"
+                @if !multiple {
+                    form.inbox-reply method="post" action="/inbox/act" data-busy="Working\u{2026}" {
+                        (item_fields(data, item))
+                        input type="hidden" name="action" value="answer";
+                        label.sr-only for={ (base) "-answer" } { "Your answer for " (item.label) }
+                        input.input #{ (base) "-answer" } name="text" required maxlength="20000"
+                            autocomplete="off"
+                            placeholder=(if suggestions.is_empty() { "Type your answer\u{2026}" }
+                                else { "Or type another answer\u{2026}" });
+                        button.btn type="submit" data-size="sm"
+                            data-variant=(if suggestions.is_empty() { "primary" } else { "outline" }) {
+                            "Send"
+                        }
                     }
                 }
             }

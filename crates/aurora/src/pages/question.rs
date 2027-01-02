@@ -22,7 +22,21 @@ pub(super) fn block(open: Option<&Open>) -> Markup {
                     h2 #card-question-title { (open.team) " asks" }
                     section {
                         p.question-text { (open.question) }
-                        @if !open.suggestions.is_empty() {
+                        @if open.multiple {
+                            // One form: what is ticked and typed goes together.
+                            form data-form="answer-question" data-run=(open.run_id) {
+                                (ticks(&open.suggestions))
+                                div.row {
+                                    label.sr-only for="card-answer" { "Your own answer" }
+                                    input.input #card-answer name="answer" maxlength="20000"
+                                        autocomplete="off" placeholder="Add your own answer\u{2026}";
+                                    button.btn type="submit" data-size="sm" data-variant="primary" {
+                                        "Send"
+                                    }
+                                }
+                                p.field-msg role="alert" {}
+                            }
+                        } @else if !open.suggestions.is_empty() {
                             form data-form="answer-question" data-run=(open.run_id) {
                                 div.row {
                                     @for (at, suggestion) in open.suggestions.iter().enumerate() {
@@ -36,17 +50,20 @@ pub(super) fn block(open: Option<&Open>) -> Markup {
                         }
                         // A form of its own, so Enter in the field sends what
                         // is typed and not the first suggestion.
-                        form data-form="answer-question" data-run=(open.run_id) {
-                            div.row {
-                                label.sr-only for="card-answer" { "Your answer" }
-                                input.input #card-answer name="answer" required maxlength="20000"
-                                    autocomplete="off" placeholder="Type another answer\u{2026}";
-                                button.btn type="submit" data-size="sm"
-                                    data-variant=(if open.suggestions.is_empty() { "primary" } else { "outline" }) {
-                                    "Send"
+                        @if !open.multiple {
+                            form data-form="answer-question" data-run=(open.run_id) {
+                                div.row {
+                                    label.sr-only for="card-answer" { "Your answer" }
+                                    input.input #card-answer name="answer" required
+                                        maxlength="20000" autocomplete="off"
+                                        placeholder="Type another answer\u{2026}";
+                                    button.btn type="submit" data-size="sm"
+                                        data-variant=(if open.suggestions.is_empty() { "primary" } else { "outline" }) {
+                                        "Send"
+                                    }
                                 }
+                                p.field-msg role="alert" {}
                             }
-                            p.field-msg role="alert" {}
                         }
                         form.question-dismiss data-form="dismiss-question" data-run=(open.run_id) {
                             button.btn type="submit" data-variant="ghost" data-size="sm" {
@@ -55,6 +72,21 @@ pub(super) fn block(open: Option<&Open>) -> Markup {
                             p.field-msg role="alert" {}
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+/// The ready answers of a question that allows several, each a tick box.
+pub(super) fn ticks(suggestions: &[String]) -> Markup {
+    html! {
+        fieldset.fieldset.checks.question-choices {
+            legend { "Tick any that apply" }
+            @for (at, suggestion) in suggestions.iter().enumerate() {
+                label.check {
+                    input.input type="checkbox" name={ "choice" (at) } value=(suggestion);
+                    span { (suggestion) }
                 }
             }
         }
@@ -94,8 +126,21 @@ mod tests {
             team: "bot".into(),
             question: "Blue or <red>?".into(),
             suggestions: suggestions.iter().map(|s| s.to_string()).collect(),
+            multiple: false,
             refused: 0,
         }
+    }
+
+    #[test]
+    fn several_answers_are_tick_boxes_in_one_form() {
+        let mut open = open(&["Blue", "Red"]);
+        open.multiple = true;
+        let html = block(Some(&open)).into_string();
+        assert_eq!(html.matches(r#"type="checkbox""#).count(), 2, "{html}");
+        assert!(html.contains(r#"<label class="check">"#), "{html}");
+        assert_eq!(html.matches(r#"data-form="answer-question""#).count(), 1);
+        assert_eq!(html.matches(r#"data-variant="primary""#).count(), 1);
+        assert!(!html.contains("required"), "{html}");
     }
 
     #[test]

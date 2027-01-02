@@ -12622,7 +12622,7 @@ form[data-form="mcp-key"] > .btn {
   white-space: normal;
 }
 
-.question-block .input {
+.question-block .row > .input {
   flex: 1 1 12rem;
   width: auto;
   min-width: 0;
@@ -12635,6 +12635,28 @@ form[data-form="mcp-key"] > .btn {
 
 .question-dismiss {
   justify-self: end;
+}
+
+/* The ready answers of which several may be ticked, on the card and in the
+   inbox. */
+.fieldset.checks.question-choices {
+  flex-basis: 100%;
+  gap: 0;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.question-choices > legend {
+  padding: 0;
+  font-size: var(--text-small);
+  color: var(--muted-foreground);
+}
+
+.question-choices > .check {
+  font-weight: 400;
+  overflow-wrap: anywhere;
 }
 
 .comment-quote {
@@ -12790,10 +12812,19 @@ form[data-form="mcp-key"] > .btn {
   white-space: normal;
 }
 
-.inbox-reply .input {
+.inbox-reply > .input {
   flex: 1 1 8rem;
   width: auto;
   min-width: 0;
+}
+
+.inbox-reply > .field-msg:empty {
+  display: none;
+}
+
+.inbox-reply > .field-msg {
+  flex-basis: 100%;
+  margin: 0;
 }
 
 .inbox-done {

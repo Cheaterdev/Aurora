@@ -2039,10 +2039,11 @@ newer revision needs its own approval or override. It takes a request id. See
 ### `POST /api/v1/projects/{key}/issues/{number}/question`
 
 Answers or dismisses the card's open question (see "Asking for a person" in
-[agents.md](agents.md)). Body: `run` (the run that asked) and either `answer`
-(text) or `dismiss: true`. People only. An answer adds a comment with the
-question quoted above it and queues the team again, unless it mentions an
-agent, whose run the mention starts. Dismiss removes the question from the card
+[agents.md](agents.md)). Body: `run` (the run that asked) and either an answer
+or `dismiss: true`. An answer is `answer` (text), `choices` (offered answers of
+a question that allows several) or both. People only. An answer adds a comment
+with the question quoted above it and the choices listed, and queues the team
+again, unless the typed text mentions an agent, whose run the mention starts. Dismiss removes the question from the card
 and the inbox and starts nothing. Answer `200 {"started": bool}`; `409` when
 that run's question is no longer open.
 
@@ -4216,7 +4217,7 @@ Runs that ended before outcomes existed were classified from their status,
 `limit_hit` and `budget_stop`; none of them is `needs_person`.
 
 `outcome_detail` holds only what applies: `question` and, when the agent gave them,
-`suggestions`; `refused` (at most 20
+`suggestions` (with `multiple: true` when several may be picked); `refused` (at most 20
 `{tool, target}`); `reset_at`; `budget` (`{limit, max, observed}`);
 `plan_verdict` (`ok` or `needs_replan`, the latter with `plan_reasons`) when the
 last line of the answer was a

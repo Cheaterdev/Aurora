@@ -6,7 +6,7 @@
 
 use std::borrow::Cow;
 
-use crate::asked::MARKER;
+use crate::asked;
 use crate::outcome::Statement;
 use crate::questions::proposal_line;
 use crate::workflow_marks::ItemMark;
@@ -92,13 +92,16 @@ fn shown(text: &str, proposals: bool) -> Shown<'_> {
                     hidden.push((at, Some(Badge::NeedsReplan(why.clone()))));
                 }
                 None => {
-                    question = line
-                        .trim()
-                        .strip_prefix(MARKER)
-                        .map(str::trim)
-                        .filter(|asked| !asked.is_empty());
-                    if question.is_some() {
-                        hidden.push((at, None));
+                    // Answers that are not offered stay as written, and the
+                    // question with them.
+                    if let Some((from, asking)) = asked::ending(&lines[..=at])
+                        && asking.choices().is_some()
+                    {
+                        question = lines[from]
+                            .trim()
+                            .strip_prefix(asked::MARKER)
+                            .map(str::trim);
+                        hidden.extend((from..=at).map(|line| (line, None)));
                     }
                 }
             }
@@ -226,11 +229,25 @@ mod tests {
     }
 
     #[test]
+    fn the_ready_answers_are_hidden_with_the_question() {
+        for asks in [
+            "NEEDS_PERSON: A or B?\n- A\n- B\n",
+            "NEEDS_PERSON: A or B?\n\n- [ ] A\n- [ ] B\nNOT_FINISHED: no choice",
+        ] {
+            assert_eq!(in_run(&format!("Done.\n{asks}")).text, "Done.", "{asks}");
+            assert_eq!(in_message(asks).text, "A or B?", "{asks}");
+        }
+    }
+
+    #[test]
     fn a_quoted_word_stays() {
         for kept in [
             "end with `NEEDS_PERSON: <sentence>`",
             "NEEDS_PERSON: x\nNot needed.",
             "NEEDS_PERSON:",
+            "NEEDS_PERSON: x\n- y\nNot needed.",
+            "NEEDS_PERSON: x\n- 1\n- 2\n- 3\n- 4",
+            "- a list\n- of my own",
             "I have FINISHED it.",
             "FINISHED\nOne more note.",
             "> NOT_FINISHED: why",

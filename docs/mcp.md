@@ -433,10 +433,11 @@ and emits `mention.created`, which an agent user's runner is woken by.
 ### `ask_person`
 
 Only with the key of a running agent run, about that run's card. `question`
-(one line, at most 300 characters), optional `answers` (up to three suggested
-answers of at most 80 characters each), optional `issue` (must be the run's
-card) and `request_id`. The question shows on the card once the run ends;
-asking again in the same run replaces it.
+(one line, at most 300 characters), optional `answers` (ready answers of at most
+80 characters each: up to three, or six with `multiple`), optional `multiple`
+(several may be picked), optional `issue` (must be the run's card) and
+`request_id`. Propose ready answers whenever you can. The question shows on the
+card once the run ends; asking again in the same run replaces it.
 
 ### `list_comments`
 

@@ -574,17 +574,30 @@ matching of rules: "Run outcomes" in [api.md](api.md),
 [automations.md](automations.md)).
 
 **Asking for a person.** An agent asks with the MCP tool `ask_person`: one
-question and up to three suggested answers. A tool that does not call it ends
-with a line `NEEDS_PERSON: <one sentence>`. The line counts only as the last
-non-empty line of the final answer: of the `result` text when the program
-streams JSON, of the standard output otherwise. The built-in first message
-names both; a template of your own should too.
+question and ready answers, up to three to pick one of, or with `multiple` up to
+six of which several may be picked. A tool that does not call it ends with a
+line `NEEDS_PERSON: <one sentence>`, which the ready answers may follow, one per
+line:
+
+```
+NEEDS_PERSON: Which colours should the theme have?
+- [ ] Blue
+- [ ] Green
+```
+
+`- text` is pick one, `- [ ] text` pick several. With too many answers, or one
+over 80 characters, the question is asked without them and the lines stay in the
+shown text. The line and its answers count only at the end of the final answer
+(a result statement may follow): of the `result` text when the program streams
+JSON, of the standard output otherwise. The built-in first message names both
+ways and asks for ready answers; a template of your own should too.
 
 Either way the card shows one open question, the same one as the inbox item: the
-text, the suggestions as buttons, a field for another answer and Dismiss. An
-answer stays as a comment with the question quoted above it and starts the team
-again. The block shows the card's newest run only, so a later run that asks
-nothing removes it.
+text, the answers as buttons or tick boxes, a field for another answer and
+Dismiss. Ticked answers and typed text are sent together. An answer stays as a
+comment with the question quoted above it, the ticked answers listed, and starts
+the team again. A name inside a ready answer mentions nobody. The block shows
+the card's newest run only, so a later run that asks nothing removes it.
 
 **Marks are not shown as text.** Where an agent's comment, chat message or run
 session is shown, the lines Aurora reads as marks are left out:

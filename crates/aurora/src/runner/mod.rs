@@ -2475,6 +2475,7 @@ impl Runner {
         outcome.usage = feed.finish();
         let report = feed.final_report();
         outcome.question = report.question;
+        outcome.choices = report.choices;
         outcome.refused = report.refused;
         outcome.plan_verdict = report.verdict;
         outcome.item_marks = report.items;

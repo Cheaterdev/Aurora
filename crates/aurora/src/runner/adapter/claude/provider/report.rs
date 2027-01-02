@@ -2,14 +2,16 @@
 //! told to end with, and the actions it reports it was refused.
 //!
 //! * The marker: when the last non-empty line of the final answer starts with
-//!   [`MARKER`], the rest of that line is the agent's question. The final answer
-//!   is the `result` text of a `{"type":"result"}` line when the agent streams
-//!   JSON, and otherwise the standard output itself.
+//!   [`MARKER`], the rest of that line is the agent's question. Ready answers
+//!   may follow it, one per line. The final answer is the `result` text of a
+//!   `{"type":"result"}` line when the agent streams JSON, and otherwise the
+//!   standard output itself.
 //! * Refused actions: the `permission_denials` list of a Claude result line
 //!   (`[{"tool_name":"Bash","tool_input":{"command":"..."}}]`). Only the tool
 //!   and a short target are kept: the program of a command, the file name of a
 //!   path, the host of an address; never arguments or contents.
 
+use aurora_store::asked::{Asking, Choices};
 use aurora_store::outcome::{MAX_REFUSED, MAX_REFUSED_CHARS, Refused, Statement};
 use aurora_store::workflow_marks::ItemMark;
 use aurora_store::workflow_plan::PlanVerdict;
@@ -20,17 +22,16 @@ pub use aurora_store::asked::MARKER;
 /// Longer than the store's cap, which cuts it for good.
 const MAX_QUESTION_BYTES: usize = 2000;
 
-/// The question in `line`, when the line is the marker with a sentence.
-pub fn question_in(line: &str) -> Option<String> {
-    let rest = line.trim().strip_prefix(MARKER)?.trim();
-    if rest.is_empty() {
-        return None;
-    }
-    let mut end = rest.len().min(MAX_QUESTION_BYTES);
-    while !rest.is_char_boundary(end) {
-        end -= 1;
-    }
-    Some(rest[..end].to_string())
+/// The question an answer ends with, and its ready answers.
+pub fn asked_by(asking: &Asking) -> (Option<String>, Choices) {
+    let question = asking.question().map(|question| {
+        let mut end = question.len().min(MAX_QUESTION_BYTES);
+        while !question.is_char_boundary(end) {
+            end -= 1;
+        }
+        question[..end].to_string()
+    });
+    (question, asking.choices().unwrap_or_default())
 }
 
 /// What a result line says: the question its text ends with, and what was
@@ -38,6 +39,7 @@ pub fn question_in(line: &str) -> Option<String> {
 #[derive(Debug, PartialEq, Eq)]
 pub struct FinalReport {
     pub question: Option<String>,
+    pub choices: Choices,
     pub refused: Vec<Refused>,
     /// What the last line says about a workflow's plan.
     pub verdict: Option<PlanVerdict>,
@@ -62,7 +64,11 @@ pub fn claude_final(object: &Map<String, Value>) -> Option<FinalReport> {
         .and_then(Statement::at_end)
         .unwrap_or(Statement::Silent);
     let items = text.map(ItemMark::at_end).unwrap_or_default();
-    let question = last.and_then(question_in);
+    let mut asking = Asking::default();
+    for line in text.unwrap_or_default().lines() {
+        asking.follow(line);
+    }
+    let (question, choices) = asked_by(&asking);
     let verdict = last.and_then(PlanVerdict::in_line);
     let refused = object
         .get("permission_denials")
@@ -71,6 +77,7 @@ pub fn claude_final(object: &Map<String, Value>) -> Option<FinalReport> {
         .unwrap_or_default();
     Some(FinalReport {
         question,
+        choices,
         refused,
         verdict,
         items,
@@ -121,12 +128,27 @@ mod tests {
 
     #[test]
     fn the_marker_needs_a_sentence_at_the_start_of_the_line() {
+        let question = |line: &str| {
+            let mut asking = Asking::default();
+            asking.follow(line);
+            asked_by(&asking).0
+        };
         assert_eq!(
-            question_in("  NEEDS_PERSON: which database? "),
+            question("  NEEDS_PERSON: which database? "),
             Some("which database?".to_string())
         );
-        assert_eq!(question_in("NEEDS_PERSON:"), None);
-        assert_eq!(question_in("end with `NEEDS_PERSON: <sentence>`"), None);
+        assert_eq!(question("NEEDS_PERSON:"), None);
+        assert_eq!(question("end with `NEEDS_PERSON: <sentence>`"), None);
+    }
+
+    #[test]
+    fn ready_answers_follow_the_question() {
+        let line = serde_json::json!({"type": "result",
+            "result": "Done.\nNEEDS_PERSON: Which?\n- [ ] A\n- [ ] B\nNOT_FINISHED: no choice"});
+        let found = report(&line.to_string()).unwrap();
+        assert_eq!(found.question.as_deref(), Some("Which?"));
+        assert_eq!(found.choices.suggestions, ["A", "B"]);
+        assert!(found.choices.multiple);
     }
 
     #[test]

@@ -735,3 +735,59 @@ async fn an_item_is_assigned_and_put_aside_with_a_history() {
         "assigned, deferred, undeferred, unassigned"
     );
 }
+
+#[tokio::test]
+async fn ticked_answers_and_typed_text_go_together_from_the_inbox() {
+    let s = Server::start().await;
+    s.store
+        .write(|tx| {
+            tx.execute(
+                "UPDATE run SET outcome_detail = '{\"question\":\"Which?\",
+                     \"suggestions\":[\"Blue\",\"@bot\",\"Red\"],\"multiple\":true}'
+                 WHERE outcome = 'needs_person'",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let page = s.page("/inbox").await;
+    assert!(page.contains("data-tick-or-type"), "{page}");
+    assert!(
+        page.contains("type=\"checkbox\" name=\"choice2\" value=\"Red\""),
+        "{page}"
+    );
+
+    let mut fields = vec![
+        ("project", KEY),
+        ("subject", "card"),
+        ("number", "3"),
+        ("action", "answer"),
+        ("text", ""),
+    ];
+    // Nothing ticked and nothing typed.
+    assert_eq!(s.post("/inbox/act", &fields).await.status, 422);
+    // An answer that was not offered.
+    fields.push(("choice0", "Green"));
+    assert_eq!(s.post("/inbox/act", &fields).await.status, 409);
+    assert!(s.waits("card", 3).await);
+
+    let more = [
+        ("choice2", "Red"),
+        ("choice1", "@bot"),
+        ("text", "Navy too."),
+    ];
+    s.act("card", 3, "answer", &more).await;
+    assert_eq!(
+        s.text("SELECT body FROM comment ORDER BY id DESC LIMIT 1")
+            .await,
+        "> Which?\n\n- @\u{200b}bot\n- Red\n\nNavy too."
+    );
+    // The ticked name mentions nobody, so the team that asked goes on.
+    assert_eq!(s.count(QUEUED_AGAIN).await, 1);
+    assert_eq!(
+        s.text("SELECT detail FROM inbox_history WHERE action = 'answered'")
+            .await,
+        "@bot; Red; Navy too."
+    );
+}

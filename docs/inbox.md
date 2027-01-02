@@ -45,7 +45,7 @@ page, the idea page or the API, with the same permission checks:
 | Kind | Actions | Same change as |
 |---|---|---|
 | `confirmation` | Confirm, Send back (with a reason) | `confirmation::confirm`, `confirmation::send_back` (the confirmation endpoints) |
-| `needs_person` | Answer: a comment on the card, with the asked question quoted above it, and the team once more. A question also offers its suggested answers. Dismiss | `asked::answer_run`, `inbox_triage::dismiss_run` |
+| `needs_person` | Answer: a comment on the card, with the asked question quoted above it, and the team once more. A question also offers its ready answers, as buttons or, when several may be picked, as tick boxes sent together with the typed text. Dismiss | `asked::answer_run`, `inbox_triage::dismiss_run` |
 | `coordinator_question` | Decide on the card (a link), Dismiss | `inbox_triage::dismiss_run` |
 | `coordinator_proposal` | Accept, Refuse | `coordinator_model::decide` (the proposals endpoint) |
 | `run_failed` | Try again: a new run of the same team in the same workflow step; refused when the card or the team cannot take one. Dismiss | `run_restart::retry`, `inbox_triage::dismiss_run` (only the inbox offers them; event `run.dismissed`) |
