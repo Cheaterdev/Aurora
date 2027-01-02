@@ -5,14 +5,13 @@
 //! the script; a request id makes a repeat harmless.
 
 use aurora_store::auth::Principal;
-use aurora_store::comments::{self, NewComment};
+use aurora_store::comments;
 use aurora_store::inbox::{Item, Kind, SubjectKind};
 use aurora_store::inbox_triage;
 use aurora_store::projects::Rejection;
 use aurora_store::rusqlite::Transaction;
 use aurora_store::{
-    Store, StoreError, confirmation, coordinator_model, now_millis, run_restart, runs,
-    workflow_engine,
+    Store, StoreError, asked, confirmation, coordinator_model, now_millis, runs, workflow_engine,
 };
 use axum::extract::State;
 use axum::response::{IntoResponse, Redirect, Response};
@@ -90,8 +89,10 @@ impl Action {
             Action::ConfirmLink(id) | Action::RejectLink(id) => firing(Kind::LinkConfirmation, id),
             Action::Dismiss(id) => firing(Kind::WorkflowLimit, id),
             Action::DismissRun(id) => item.signals.iter().any(|s| {
-                matches!(s.kind, Kind::RunFailed | Kind::CoordinatorQuestion)
-                    && s.run_id == Some(id)
+                matches!(
+                    s.kind,
+                    Kind::NeedsPerson | Kind::RunFailed | Kind::CoordinatorQuestion
+                ) && s.run_id == Some(id)
             }),
             Action::Proposal(_) => has(Kind::CoordinatorProposal),
         }
@@ -112,19 +113,9 @@ impl Action {
             Action::Confirm => confirmation::confirm(tx, now, by, key, number, None).map(drop),
             Action::SendBack => confirmation::send_back(tx, now, by, key, number, text).map(drop),
             Action::Answer => {
-                let comment = NewComment {
-                    body: text.to_string(),
-                    parent: None,
-                };
-                comments::add_comment(tx, now, by, key, number, comment)?;
-                // An agent named in the answer is started by the mention.
-                if !comments::calls_agent(tx, key, text)? {
-                    let asked = item.signals.iter().find(|s| s.kind == Kind::NeedsPerson);
-                    if let Some(run) = asked.and_then(|s| s.run_id) {
-                        run_restart::answered(tx, now, run)?;
-                    }
-                }
-                Ok(())
+                let signal = item.signals.iter().find(|s| s.kind == Kind::NeedsPerson);
+                let run = signal.and_then(|s| s.run_id);
+                asked::answer_run(tx, now, by, key, number, run, text).map(drop)
             }
             Action::ConfirmLink(id) => workflow_engine::confirm(tx, now, by, key, id).map(drop),
             Action::RejectLink(id) => workflow_engine::reject(tx, now, by, key, id).map(drop),

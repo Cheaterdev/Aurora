@@ -72,7 +72,7 @@ pub struct Entry {
     pub detail: String,
 }
 
-fn person_only(actor: &Principal, what: &str) -> Result<(), StoreError> {
+pub(crate) fn person_only(actor: &Principal, what: &str) -> Result<(), StoreError> {
     if actor.role == Role::Agent {
         return Err(Rejection::Forbidden(format!("only a person can {what}")).into());
     }

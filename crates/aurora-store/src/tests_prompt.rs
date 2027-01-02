@@ -2069,7 +2069,7 @@ fn how_to_work(mcp: &str) -> String {
 
 To hand in a result that is not source code (a screenshot, a report, a build), call the MCP tool attach_artifact with a name, a media_type and a path inside your working copy; the same name adds a new revision.
 
-If you need a person's decision, end with a line `NEEDS_PERSON: <one sentence>`.
+If you need a person's decision, call the MCP tool ask_person with one short question and up to three suggested answers, then end your run; you are started again when it is answered. Without that tool, end with a line `NEEDS_PERSON: <one sentence>`.
 "
     )
 }

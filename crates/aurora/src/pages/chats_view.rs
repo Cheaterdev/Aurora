@@ -118,7 +118,7 @@ fn message(message: &Message) -> Markup {
                     data-align=[mine.then_some("end")] {
                     div data-slot="bubble-content" {
                         @if mine { p.chat-said { (message.body) } }
-                        @else { (markdown::render(&message.body)) }
+                        @else { (markdown::render(&aurora_store::asked::shown(&message.body))) }
                         @if message.comment_id.is_some() {
                             p.meta { "Posted to the card\u{2019}s comments" }
                         }

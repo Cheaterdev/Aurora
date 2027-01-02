@@ -31,6 +31,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use aurora_store::asked;
+
 use crate::auth::Access;
 use crate::completion::{self, Checks};
 use crate::gitwork::{self, Git, Provider};
@@ -880,6 +882,11 @@ fn api_tables() -> (Table, Table) {
             "/projects/{key}/issues/{number}/comments",
             &["GET", "POST"],
             get(list_comments).post(add_comment),
+        )
+        .route(
+            "/projects/{key}/issues/{number}/question",
+            &["POST"],
+            post(reply_to_question),
         )
         .route(
             "/projects/{key}/issues/{number}/artifacts",
@@ -2976,6 +2983,18 @@ async fn add_comment(
 ) -> ApiResult<Response> {
     idem::json(&store, StatusCode::CREATED, move |tx| {
         comments::add_comment(tx, now_millis(), &actor, &key, number, body)
+    })
+    .await
+}
+
+async fn reply_to_question(
+    State(store): State<Store>,
+    Extension(actor): Extension<Principal>,
+    Path((key, number)): Path<(String, i64)>,
+    ApiJson(body): ApiJson<asked::Reply>,
+) -> ApiResult<Response> {
+    idem::json(&store, StatusCode::OK, move |tx| {
+        asked::reply(tx, now_millis(), &actor, &key, number, &body)
     })
     .await
 }

@@ -184,7 +184,8 @@ pub(crate) fn tool_call(tool: &str, arguments: &Value) -> Option<Call> {
         .and_then(|(_, n)| n.parse::<i64>().ok())
         .or_else(|| arguments.get("number").and_then(Value::as_i64));
     Some(match tool {
-        "get_current_user" => Call::open(),
+        // Asks about the run's own card only.
+        "get_current_user" | "ask_person" => Call::open(),
         "list_projects" => Call::new("read", None, Reach::Setup),
         "get_project" => Call::new("read", project, Reach::Setup),
         "get_issue" | "list_comments" | "get_brief" => {

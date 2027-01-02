@@ -15,7 +15,7 @@ use super::super::project_settings_view::{ICON_BACK, head_text};
 use super::super::team_picker::Teams;
 use super::super::time::when_tag;
 use super::super::window::{self, Entry};
-use super::super::{blocks, listing, shell};
+use super::super::{blocks, listing, question, shell};
 use super::{
     ICON_ARCHIVE, ICON_LINK, ICON_PENCIL, Lookup, activity_list, author_mark, body_pieces,
     card_editor, card_words, comment_count, comments_list, elapsed, fields, folded,
@@ -240,6 +240,7 @@ fn task(data: &IssueData, chats: Option<&CardChats>, plan: Option<&CardPlan>) ->
         p.field-msg #page-msg role="alert" {}
         div.card-split {
             div.card-main {
+                (question::block(data.asked.as_ref()))
                 (workflow_confirmations(data))
                 (workflow_limits(data))
                 (blocks::section(&data.blocks, &data.project.key))
@@ -300,8 +301,10 @@ fn latest(comments: &[Comment], teams: &Teams) -> Markup {
                         (author_mark(teams, &comment.author))
                         div {
                             strong { (comment.author.name) } " " (when_tag(comment.created))
+                            @let (quote, text) = question::parts(comment);
+                            @if let Some(quote) = quote { blockquote.comment-quote { (quote) } }
                             p {
-                                @for (is_mention, piece) in body_pieces(comment) {
+                                @for (is_mention, piece) in body_pieces(comment, &text) {
                                     @if is_mention { span.mention { (piece) } } @else { (piece) }
                                 }
                             }

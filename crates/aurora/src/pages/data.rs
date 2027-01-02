@@ -96,6 +96,8 @@ pub struct IssueData {
     pub activity: Vec<Event>,
     pub comments: Vec<Comment>,
     pub questions: CardQuestions,
+    /// What a team waits for the person to answer.
+    pub asked: Option<aurora_store::asked::Open>,
     pub runs: Vec<Run>,
     pub usage: UsageTotals,
     pub areas: aurora_store::areas::IssueAreaCheck,
@@ -898,6 +900,7 @@ pub fn load_issue(
         activity,
         comments: comments::list_comments(conn, key, number)?,
         questions: questions::on_card(conn, now_millis(), key, number)?,
+        asked: aurora_store::asked::open(conn, key, number)?,
         runs: issue_runs(conn, key, number)?,
         usage: runs::issue_usage(conn, key, number)?,
         areas,

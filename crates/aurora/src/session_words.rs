@@ -288,6 +288,7 @@ fn aurora_summary(tool: &str, input: &Value) -> Option<String> {
     match tool {
         "get_issue" => on("Read the task"),
         "add_comment" => on("Commented on"),
+        "ask_person" => Some("Asked the owner a question".to_string()),
         "list_comments" => on("Read the comments of"),
         "list_runs" => on("Checked the runs of").or_else(|| Some("Listed runs".to_string())),
         "get_run" => input

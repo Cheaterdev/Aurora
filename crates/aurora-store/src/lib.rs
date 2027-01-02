@@ -16,6 +16,7 @@ pub mod areas;
 pub mod artifact_retention;
 pub mod artifact_review;
 pub mod artifacts;
+pub mod asked;
 pub mod auth;
 pub mod automations;
 mod backup;

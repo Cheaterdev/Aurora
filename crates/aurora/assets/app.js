@@ -3024,6 +3024,13 @@
     'add-comment': function (form) {
       return postComment(form, {});
     },
+    'answer-question': function (form, submitter) {
+      var suggested = submitter && submitter.name === 'answer';
+      return replyToQuestion(form, { answer: suggested ? submitter.value : form.elements.answer.value });
+    },
+    'dismiss-question': function (form) {
+      return replyToQuestion(form, { dismiss: true });
+    },
     'add-reply': function (form) {
       return postComment(form, { parent: Number(form.dataset.parentId) });
     },
@@ -3654,13 +3661,27 @@
     clearTimeout(commentsTimer);
     commentsTimer = setTimeout(function () {
       refreshComments(false);
-      if (panelCard) { refreshCardParts(['card-latest']); }
+      if (!panelCard) { return; }
+      // An answer being typed is not swept away.
+      var answer = $('#card-question input[name="answer"]');
+      var typing = answer && (answer.value !== '' || answer === document.activeElement);
+      refreshCardParts(typing ? ['card-latest'] : ['card-latest', 'card-question']);
     }, 150);
   }
 
   document.addEventListener('focusout', function () {
     if (commentsWanted) { setTimeout(function () { if (commentsWanted) { refreshComments(false); } }, 50); }
   });
+
+  function replyToQuestion(form, reply) {
+    reply.run = Number(form.dataset.run);
+    return api('POST', issuePath() + '/question', reply).then(function () {
+      var block = $('#card-question');
+      if (block) { block.replaceChildren(); }
+      refreshComments(true);
+      return refreshCardParts(['card-question', 'card-now', 'card-latest']);
+    });
+  }
 
   function postComment(form, extra) {
     var payload = { body: form.elements.body.value };
@@ -4242,7 +4263,7 @@
     if (data.entity_kind === 'run') {
       refreshRuns();
       // The comments say which team is still answering.
-      if (/^run\.(created|started|finished)$/.test(data.kind)) { scheduleCommentsRefresh(); }
+      if (/^run\.(created|started|finished|dismissed)$/.test(data.kind)) { scheduleCommentsRefresh(); }
     } else if (data.entity_kind === 'issue' && String(data.entity_id) === id) {
       refreshActivity();
       if (typeof data.kind === 'string' && data.kind.indexOf('comment.') === 0) { scheduleCommentsRefresh(); }

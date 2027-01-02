@@ -13,6 +13,7 @@
 use std::sync::OnceLock;
 
 use aurora_store::agents;
+use aurora_store::asked::{self, Asked};
 use aurora_store::auth::{self, Principal, Role};
 use aurora_store::automations::{self, NewRule, RulePatch};
 use aurora_store::card_chats::planning;
@@ -603,6 +604,27 @@ fn build_specs() -> Vec<Spec> {
             ),
             false,
             false,
+        ),
+        write_spec(
+            "ask_person",
+            "Ask the owner for a decision only they can make, in a working run: one short question about your task, shown on the card with your suggested answers as buttons. Then end your run; you are started again when it is answered. Asking again replaces the question.",
+            object(
+                vec![
+                    ("issue", string("Your task, KEY-n; may be left out")),
+                    (
+                        "question",
+                        string("One short question, at most 300 characters"),
+                    ),
+                    (
+                        "answers",
+                        json!({"type": "array", "items": {"type": "string"}, "maxItems": 3,
+                               "description": "Up to three suggested answers of at most 80 characters, the one you recommend first"}),
+                    ),
+                ],
+                &["question"],
+            ),
+            false,
+            true,
         ),
         read_spec(
             "list_comments",
@@ -2543,6 +2565,7 @@ async fn run(
         "archive_issue" => set_archived(store, p, args, key, true).await,
         "unarchive_issue" => set_archived(store, p, args, key, false).await,
         "add_comment" => add_comment(store, p, args, key).await,
+        "ask_person" => ask_person(store, p, args, key).await,
         "list_comments" => list_comments(store, args).await,
         "list_artifacts" => list_artifacts(store, args).await,
         "get_artifact" => get_artifact(store, args).await,
@@ -3492,6 +3515,48 @@ async fn add_comment(
                     .collect::<String>()
             ),
             js(&comment),
+        ))
+    })
+    .await
+}
+
+async fn ask_person(
+    store: &Store,
+    p: Principal,
+    mut args: Args,
+    request: Option<RequestKey>,
+) -> Outcome {
+    let question = args.req_str("question")?;
+    let bad = || expected("answers", "an array of strings");
+    let suggestions = match args.take("answers") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(list)) => list
+            .into_iter()
+            .map(|item| item.as_str().map(str::to_string).ok_or_else(bad))
+            .collect::<Result<Vec<_>, _>>()?,
+        Some(_) => return Err(bad()),
+    };
+    // Agents name their card in most calls; it must be the run's own.
+    let named = args.opt_str("issue")?;
+    args.finish()?;
+    if let (Some(named), Some(own)) = (&named, attach::current_run_card())
+        && !named.eq_ignore_ascii_case(&own)
+    {
+        return Err(format!("this run works on {own}; ask about that card"));
+    }
+    let Some(run) = attach::current_run_id() else {
+        return Err("ask_person works only with the key of a running agent run".into());
+    };
+    let asked = Asked {
+        question,
+        suggestions,
+    };
+    write_tool(store, request, move |tx| {
+        let asked = asked::ask(tx, now_millis(), &p, run, &asked)?;
+        Ok(made(
+            "The question is on the card once your run ends. End your run now; you are              started again when it is answered."
+                .to_string(),
+            js(&asked),
         ))
     })
     .await

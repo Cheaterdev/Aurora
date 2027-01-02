@@ -573,11 +573,19 @@ short `outcome_reason` and the evidence in `outcome_detail` (fields and the
 matching of rules: "Run outcomes" in [api.md](api.md),
 [automations.md](automations.md)).
 
-**Asking for a person.** The built-in first message ends with: "If you need a
-person's decision, end with a line `NEEDS_PERSON: <one sentence>`." A template
-of your own should say the same. The line counts only as the last non-empty
-line of the final answer: of the `result` text when the program streams JSON,
-of the standard output otherwise.
+**Asking for a person.** An agent asks with the MCP tool `ask_person`: one
+question and up to three suggested answers. A tool that does not call it ends
+with a line `NEEDS_PERSON: <one sentence>`. The line counts only as the last
+non-empty line of the final answer: of the `result` text when the program
+streams JSON, of the standard output otherwise. The built-in first message
+names both; a template of your own should too.
+
+Either way the card shows one open question, the same one as the inbox item: the
+text, the suggestions as buttons, a field for another answer and Dismiss. An
+answer stays as a comment with the question quoted above it and starts the team
+again. The block shows the card's newest run only, so a later run that asks
+nothing removes it. The `NEEDS_PERSON` line is left out where an agent's
+comment or chat message is shown; the stored text keeps it.
 
 **Refused actions.** The `permission_denials` list of a Claude `stream-json`
 result line is recorded as tool and short target (a command's program, a file's

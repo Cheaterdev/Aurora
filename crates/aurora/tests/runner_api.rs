@@ -1554,3 +1554,160 @@ async fn a_run_within_its_budget_is_left_alone_and_the_limits_are_checked() {
         .await;
     assert!(cleared["max_run_seconds"].is_null() && cleared["max_cost_micros"].is_null());
 }
+
+/// The card's window as the person sees it.
+async fn card_page(server: &Server) -> String {
+    let page = server
+        .raw("GET", "/p/AA/1", Some(&server.owner), "", "")
+        .await;
+    assert_eq!(page.status, 200, "{}", page.body);
+    page.body
+}
+
+/// The run that ended after `before` others, once it is over.
+async fn next_finished(server: &Server, before: i64) -> Value {
+    let started = Instant::now();
+    loop {
+        let newest = server.runs().await.iter().find_map(|run| {
+            let id = run["id"].as_i64()?;
+            (id > before && run["finished"].is_i64()).then_some(id)
+        });
+        if let Some(id) = newest {
+            return server.owner("GET", &format!("/runs/{id}"), None).await;
+        }
+        assert!(started.elapsed() < Duration::from_secs(30), "no new run");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_question_asked_with_the_tool_is_a_block_until_a_button_answers_it() {
+    let server = Server::start().await;
+    server.project("AA").await;
+    let folder = tempfile::tempdir().unwrap();
+    let ask = json!({"tool": "ask_person", "arguments": {
+        "question": "Which colour should @bot use?", "answers": ["Blue", "Red"]}});
+    let too_many = json!({"tool": "ask_person", "arguments": {
+        "question": "Which?", "answers": ["1", "2", "3", "4"]}});
+    std::fs::write(
+        folder.path().join("AA-1.json"),
+        json!([ask, too_many]).to_string(),
+    )
+    .unwrap();
+    let calls = folder.path().display().to_string();
+    let (_, user, _) = server.agent(&fake_agent(), &["--calls", &calls]).await;
+    server.assign(1, user).await;
+
+    let first = next_finished(&server, 0).await;
+    let output = tail(&first);
+    assert!(
+        output.contains("CALL ask_person: http 200 error=false"),
+        "{output}"
+    );
+    assert!(
+        output.contains("CALL ask_person: http 200 error=true"),
+        "{output}"
+    );
+    assert_eq!(first["outcome"], "needs_person", "{first}");
+    assert_eq!(
+        first["outcome_detail"]["suggestions"],
+        json!(["Blue", "Red"])
+    );
+    let first = first["id"].as_i64().unwrap();
+    let page = card_page(&server).await;
+    assert!(page.contains("Which colour should @bot use?"), "{page}");
+    assert!(
+        page.contains(r#"value="Blue" data-variant="primary""#),
+        "{page}"
+    );
+    let inbox = server
+        .raw("GET", "/inbox", Some(&server.owner), "", "")
+        .await
+        .body;
+    assert!(inbox.contains("Which colour should @bot use?"), "{inbox}");
+    assert!(
+        inbox.contains(r#"name="text" value="Red""#),
+        "the inbox offers the same answers: {inbox}"
+    );
+
+    let path = "/projects/AA/issues/1/question";
+    let answered = server
+        .owner("POST", path, Some(json!({"run": first, "answer": "Blue"})))
+        .await;
+    assert_eq!(answered["started"], true, "{answered}");
+    let comments = server
+        .owner("GET", "/projects/AA/issues/1/comments", None)
+        .await;
+    assert_eq!(comments.as_array().unwrap().len(), 1, "{comments}");
+    assert_eq!(
+        comments[0]["body"],
+        "> Which colour should @\u{200b}bot use?\n\nBlue"
+    );
+    assert_eq!(comments[0]["mentions"], json!([]));
+    let page = card_page(&server).await;
+    assert!(page.contains(r#"class="comment-quote""#), "{page}");
+
+    // The team asks again: a new block, and the old one takes no answer.
+    let second = next_finished(&server, first).await;
+    let second = second["id"].as_i64().unwrap();
+    let page = card_page(&server).await;
+    assert_eq!(page.matches("question-block").count(), 1, "{page}");
+    assert!(page.contains(&format!(r#"data-run="{second}""#)), "{page}");
+    let stale = server
+        .api(
+            "POST",
+            path,
+            Some(&server.owner),
+            Some(json!({"run": first, "answer": "Red"})),
+        )
+        .await;
+    assert_eq!(stale.status, 409, "{}", stale.body);
+
+    // Dismissed: gone from the card and the inbox, and nothing starts.
+    let dismissed = server
+        .owner("POST", path, Some(json!({"run": second, "dismiss": true})))
+        .await;
+    assert_eq!(dismissed["started"], false);
+    assert!(!card_page(&server).await.contains("question-block"));
+    let inbox = server.owner("GET", "/inbox", None).await;
+    assert_eq!(inbox["items"], json!([]), "{inbox}");
+    assert_eq!(server.runs().await.len(), 2);
+}
+
+#[tokio::test]
+async fn a_last_line_makes_the_same_block_and_is_not_shown() {
+    let server = Server::start().await;
+    server.project("AA").await;
+    let folder = tempfile::tempdir().unwrap();
+    let say = json!({"tool": "add_comment", "arguments": {
+        "issue": "AA-1", "body": "Looked at it.\nNEEDS_PERSON: Keep the old file?"}});
+    std::fs::write(folder.path().join("AA-1.json"), json!([say]).to_string()).unwrap();
+    let calls = folder.path().display().to_string();
+    let args = [
+        "--calls",
+        &calls,
+        "--say",
+        "NEEDS_PERSON: Keep the old file?",
+    ];
+    let (_, user, _) = server.agent(&fake_agent(), &args).await;
+    server.assign(1, user).await;
+
+    let run = next_finished(&server, 0).await;
+    let run = run["id"].as_i64().unwrap();
+    let page = card_page(&server).await;
+    assert!(page.contains("question-block"), "{page}");
+    assert!(page.contains("Keep the old file?"), "{page}");
+    assert!(page.contains("Looked at it."), "{page}");
+    // The stored comment keeps the line; the shown one does not.
+    let shown = page.split(r#"class="comment-text""#).nth(1).unwrap();
+    let shown = shown.split("</p>").next().unwrap();
+    assert!(!shown.contains("NEEDS_PERSON"), "{shown}");
+
+    let path = "/projects/AA/issues/1/question";
+    let typed = json!({"run": run, "answer": "No, drop it."});
+    server.owner("POST", path, Some(typed)).await;
+    let comments = server
+        .owner("GET", "/projects/AA/issues/1/comments", None)
+        .await;
+    assert_eq!(comments[1]["body"], "> Keep the old file?\n\nNo, drop it.");
+}

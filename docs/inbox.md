@@ -42,7 +42,7 @@ permission checks:
 | Kind | Actions | Same change as |
 |---|---|---|
 | `confirmation` | Confirm, Send back (with a reason) | `confirmation::confirm`, `confirmation::send_back` (the confirmation endpoints) |
-| `needs_person` | Answer: a comment on the card | `comments::add_comment` (a comment on the card) |
+| `needs_person` | Answer: a comment on the card, with the asked question quoted above it, and the team once more. A question also offers its suggested answers and Dismiss | `asked::answer_run`, `inbox_triage::dismiss_run` |
 | `coordinator_question` | Open the card, Dismiss | `inbox_triage::dismiss_run` |
 | `coordinator_proposal` | Accept, Refuse | `coordinator_model::decide` (the proposals endpoint) |
 | `run_failed` | Dismiss | `inbox_triage::dismiss_run` (only the inbox offers it; event `run.dismissed`) |
@@ -107,7 +107,7 @@ refused.
 | Kind | Open while | Resolved by |
 |---|---|---|
 | `confirmation` | the card is ready for confirmation | Confirm, Send back, a person moving it to a completed column |
-| `needs_person` | a run ended `needs_person` and is still the card's newest run | a person's comment on the card after the run ended, a newer run |
+| `needs_person` | a run ended `needs_person` and is still the card's newest run | a person's comment on the card after the run ended, a newer run, Dismiss on its question |
 | `needs_person` (uncommitted work) | a successful run left files uncommitted in its working copy and is still the card's newest run; also on a completed card | a person's comment on the card after the run ended, a newer run; archiving or canceling the card |
 | `coordinator_question` | the coordinator asked what to do with a stopped card and the run it asked about is still the card's newest | a newer run, a person's comment or a person moving the card to another column after the question, Dismiss. It takes the place of that run's `run_failed` |
 | `coordinator_proposal` | a card the coordinator proposed is unanswered, in a backlog column with nobody doing it | Accept, Refuse, giving it a team, moving it out of the backlog |

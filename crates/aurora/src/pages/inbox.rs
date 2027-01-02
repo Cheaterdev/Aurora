@@ -7,6 +7,7 @@
 
 use std::future::Future;
 
+use aurora_store::asked::{self, Open};
 use aurora_store::auth::{self as store_auth, Principal, User};
 use aurora_store::inbox::{Kind, Ranked, Signal};
 use aurora_store::inbox_triage::{self, Entry, Triaged};
@@ -192,10 +193,30 @@ struct Data {
     /// The human teams an item can be given to.
     teams: Teams,
     history: Vec<Entry>,
+    /// The open questions behind items that need a person, by project and
+    /// card number.
+    questions: Vec<(String, i64, Open)>,
     notice: Option<&'static str>,
     stuck: Option<(String, i64)>,
     error: Option<String>,
     now: i64,
+}
+
+impl Data {
+    /// The question the item's `needs_person` signal is about.
+    fn question(&self, item: &aurora_store::inbox::Item) -> Option<&Open> {
+        self.questions
+            .iter()
+            .find(|(project, number, open)| {
+                *project == item.project
+                    && *number == item.number
+                    && item
+                        .signals
+                        .iter()
+                        .any(|s| s.kind == Kind::NeedsPerson && s.run_id == Some(open.run_id))
+            })
+            .map(|(_, _, open)| open)
+    }
 }
 
 /// `done` after an answer that started no run.
@@ -348,9 +369,21 @@ fn actions(data: &Data, item: &aurora_store::inbox::Item) -> Markup {
                             "Send back"))
                     }
                     Kind::NeedsPerson => {
+                        @if let Some(open) = data.question(item) {
+                            p.question-text { (open.question) }
+                            @for (at, suggestion) in open.suggestions.iter().enumerate() {
+                                (button_form(item, filter, "answer",
+                                    html! { input type="hidden" name="text" value=(suggestion); },
+                                    if at == 0 { "primary" } else { "outline" }, suggestion))
+                            }
+                        }
                         (text_form(item, filter, "answer", html! {}, &format!("{base}-answer"),
                             "Answer", "Your answer (added to the card as a comment)",
                             "Post answer"))
+                        @if let Some(open) = data.question(item) {
+                            (button_form(item, filter, "dismiss_run", hidden("run", open.run_id),
+                                "ghost", "Dismiss"))
+                        }
                     }
                     Kind::CoordinatorQuestion => {
                         a.btn data-variant="primary" data-size="sm" href=(item.link) {
@@ -660,7 +693,7 @@ fn history_line(entry: &Entry) -> Markup {
         "link_confirmed" => ("confirmed a workflow link on", ""),
         "link_rejected" => ("rejected a workflow link on", ""),
         "dismissed" => ("dismissed a workflow marker on", ""),
-        "run_dismissed" => ("dismissed a failed run on", ""),
+        "run_dismissed" => ("dismissed a run on", ""),
         "question_answered" => ("answered a question on", ": "),
         "breakdown_accepted" => ("accepted the breakdown of", ""),
         "breakdown_refused" => ("refused the breakdown of", ": "),
@@ -780,6 +813,15 @@ pub(super) async fn render(
                 .into_iter()
                 .filter(|t| filter.keeps(&t.ranked))
                 .collect();
+            let mut questions = Vec::new();
+            for triaged in items.iter().chain(&deferred) {
+                let item = &triaged.ranked.item;
+                if item.has_signal(Kind::NeedsPerson)
+                    && let Some(open) = asked::open(c, &item.project, item.number)?
+                {
+                    questions.push((item.project.clone(), item.number, open));
+                }
+            }
             let deferred: Vec<Triaged> = deferred
                 .into_iter()
                 .filter(|t| filter.keeps(&t.ranked))
@@ -795,6 +837,7 @@ pub(super) async fn render(
                 deferred,
                 teams,
                 history: inbox_triage::history(c, HISTORY_SHOWN)?,
+                questions,
                 notice: done,
                 stuck,
                 error,

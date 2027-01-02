@@ -202,6 +202,7 @@ live `tools/list`, and a test checks that every tool has a section below.
 | `archive_issue` | ISSUE, request_id | no | issues.write |
 | `unarchive_issue` | ISSUE, request_id | no | issues.write |
 | `add_comment` | ISSUE, **body**, parent, request_id | no | comments.write |
+| `ask_person` | **question**, answers, issue, request_id | no | not for extensions; a run only |
 | `list_comments` | ISSUE, limit, offset | yes | comments.read |
 | `list_artifacts` | ISSUE | yes | not for extensions |
 | `get_artifact` | **artifact_id**, issue or project | yes | not for extensions |
@@ -428,6 +429,14 @@ and emits `mention.created`, which an agent user's runner is woken by.
 ```json
 {"name": "add_comment", "arguments": {"issue": "DEMO-12", "body": "Done, @alice please review"}}
 ```
+
+### `ask_person`
+
+Only with the key of a running agent run, about that run's card. `question`
+(one line, at most 300 characters), optional `answers` (up to three suggested
+answers of at most 80 characters each), optional `issue` (must be the run's
+card) and `request_id`. The question shows on the card once the run ends;
+asking again in the same run replaces it.
 
 ### `list_comments`
 

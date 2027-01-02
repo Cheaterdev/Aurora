@@ -15,7 +15,7 @@ use aurora_store::workflow_marks::ItemMark;
 use aurora_store::workflow_plan::PlanVerdict;
 use serde_json::{Map, Value};
 
-pub const MARKER: &str = "NEEDS_PERSON:";
+pub use aurora_store::asked::MARKER;
 
 /// Longer than the store's cap, which cuts it for good.
 const MAX_QUESTION_BYTES: usize = 2000;

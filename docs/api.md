@@ -415,6 +415,7 @@ keys, agents, consumers, search, transcripts and project-settings routes.
 | GET | `/projects/{key}/mention-candidates` | A person signed in with a session | - |
 | GET | `/projects/{key}/issues/{number}/comments` | Any | comments.read |
 | POST | `/projects/{key}/issues/{number}/comments` | Writer | comments.write |
+| POST | `/projects/{key}/issues/{number}/question` | A person | - |
 | GET | `/projects/{key}/comments/{id}` | Any | comments.read |
 | PATCH | `/projects/{key}/comments/{id}` | Writer (the author, or Owner) | comments.write |
 | DELETE | `/projects/{key}/comments/{id}` | Writer (the author, or Owner) | comments.write |
@@ -2034,6 +2035,16 @@ or nothing blocks it, `422` for a missing or long reason. Records a
 `gate.overridden` event on the task's card with the person and the reason. A
 newer revision needs its own approval or override. It takes a request id. See
 `docs/review.md`.
+
+### `POST /api/v1/projects/{key}/issues/{number}/question`
+
+Answers or dismisses the card's open question (see "Asking for a person" in
+[agents.md](agents.md)). Body: `run` (the run that asked) and either `answer`
+(text) or `dismiss: true`. People only. An answer adds a comment with the
+question quoted above it and queues the team again, unless it mentions an
+agent, whose run the mention starts. Dismiss removes the question from the card
+and the inbox and starts nothing. Answer `200 {"started": bool}`; `409` when
+that run's question is no longer open.
 
 ## Links
 
@@ -4204,7 +4215,8 @@ is written once, by the transaction that ends the run. The names are stable:
 Runs that ended before outcomes existed were classified from their status,
 `limit_hit` and `budget_stop`; none of them is `needs_person`.
 
-`outcome_detail` holds only what applies: `question`; `refused` (at most 20
+`outcome_detail` holds only what applies: `question` and, when the agent gave them,
+`suggestions`; `refused` (at most 20
 `{tool, target}`); `reset_at`; `budget` (`{limit, max, observed}`);
 `plan_verdict` (`ok` or `needs_replan`, the latter with `plan_reasons`) when the
 last line of the answer was a

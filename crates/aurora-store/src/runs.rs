@@ -2646,7 +2646,12 @@ pub fn finish_run(
         };
         auth::revoke_key(tx, now, &principal, key_id)?;
     }
+    // What the run asked with the tool stands before a line it ended with.
+    let asked = crate::asked::of_run(tx, run_id)?;
     let mut report = report_of(&outcome);
+    if let Some(asked) = &asked {
+        report.question = Some(asked.question.clone());
+    }
     let review_of: Option<i64> =
         tx.query_row("SELECT review_of FROM run WHERE id = ?1", [run_id], |row| {
             row.get(0)
@@ -2737,6 +2742,9 @@ pub fn finish_run(
         }
         if let Some(question) = &report.question {
             detail.insert("question".into(), json!(question));
+        }
+        if let Some(asked) = asked.as_ref().filter(|a| !a.suggestions.is_empty()) {
+            detail.insert("suggestions".into(), json!(asked.suggestions));
         }
         if !report.refused.is_empty() {
             detail.insert("refused".into(), json!(report.refused));

@@ -127,7 +127,7 @@ fn comment_item(data: &ChangesData, review: i64, comment: &Comment) -> Markup {
                 p.comment-deleted { "This comment was deleted." }
             } @else {
                 p.comment-text {
-                    @for (is_mention, piece) in body_pieces(comment) {
+                    @for (is_mention, piece) in body_pieces(comment, &comment.body) {
                         @if is_mention { span.mention { (piece) } } @else { (piece) }
                     }
                 }

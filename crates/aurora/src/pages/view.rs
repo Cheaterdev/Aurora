@@ -2477,19 +2477,19 @@ fn relations(data: &IssueData, key: &str, lookup: &Lookup<'_>) -> Markup {
 }
 
 /// The body split at the mentions it resolved to: `(is_mention, text)`.
-pub(super) fn body_pieces(comment: &Comment) -> Vec<(bool, &str)> {
+pub(super) fn body_pieces<'a>(comment: &Comment, text: &'a str) -> Vec<(bool, &'a str)> {
     let names: Vec<&str> = comment.mentions.iter().map(|m| m.name.as_str()).collect();
     let mut pieces = Vec::new();
     let mut at = 0;
-    for range in mention_ranges(&comment.body, &names) {
+    for range in mention_ranges(text, &names) {
         if range.start > at {
-            pieces.push((false, &comment.body[at..range.start]));
+            pieces.push((false, &text[at..range.start]));
         }
-        pieces.push((true, &comment.body[range.start..range.end]));
+        pieces.push((true, &text[range.start..range.end]));
         at = range.end;
     }
-    if at < comment.body.len() {
-        pieces.push((false, &comment.body[at..]));
+    if at < text.len() {
+        pieces.push((false, &text[at..]));
     }
     pieces
 }
@@ -2612,8 +2612,10 @@ fn comment_item(
             @if deleted {
                 p.comment-deleted { "This comment was deleted." }
             } @else {
+                @let (quote, text) = super::question::parts(comment);
+                @if let Some(quote) = quote { blockquote.comment-quote { (quote) } }
                 p.comment-text {
-                    @for (is_mention, piece) in body_pieces(comment) {
+                    @for (is_mention, piece) in body_pieces(comment, &text) {
                         @if is_mention { span.mention { (piece) } } @else { (piece) }
                     }
                 }

@@ -349,6 +349,8 @@ struct World {
     /// A queued run held back because its issue touches the same code as the
     /// cancel sample's, for the override sample.
     run_held: i64,
+    /// A run that asks the owner a question.
+    asking: i64,
     /// A queued run waiting for a time, for the start-now sample.
     run_waiting: i64,
     /// Contexts of `agent_runs`: edit, reset (holding a session) and archive,
@@ -1327,6 +1329,43 @@ async fn build_world(s: &Server) -> World {
         })
         .await
         .unwrap();
+    // An open question on a card no other sample touches, for the sample that
+    // answers it.
+    s.ok(
+        "POST",
+        "/api/v1/projects",
+        Some(json!({"key": "ASK", "name": "Asking"})),
+    )
+    .await;
+    s.ok(
+        "POST",
+        "/api/v1/projects/ASK/issue-types",
+        Some(json!({"name": "Task"})),
+    )
+    .await;
+    s.ok(
+        "POST",
+        "/api/v1/projects/ASK/issues",
+        Some(json!({"title": "Which one"})),
+    )
+    .await;
+    let asking: i64 = s
+        .store
+        .write(|tx| {
+            tx.execute(
+                "INSERT INTO run (agent_id, issue_id, project_id, reason, status, boot_id,
+                                  message, created, queued_at, started, finished, duration_ms,
+                                  outcome, outcome_detail)
+                 SELECT a.id, i.id, i.project_id, 'manual', 'succeeded', 'boot', 'hi', 1, 1, 1,
+                        1, 0, 'needs_person', '{\"question\":\"Which?\"}'
+                 FROM issue i JOIN project p ON p.id = i.project_id, agent a
+                 WHERE p.key = 'ASK' ORDER BY a.id LIMIT 1",
+                [],
+            )?;
+            Ok(tx.last_insert_rowid())
+        })
+        .await
+        .unwrap();
     // An unread notification of the caller, for the mark-as-read sample.
     s.store
         .write(move |tx| {
@@ -1466,6 +1505,7 @@ async fn build_world(s: &Server) -> World {
         planner_chat,
         run_cancel,
         run_held,
+        asking,
         run_waiting,
         contexts,
         project_context,
@@ -2818,6 +2858,16 @@ fn samples(w: &World) -> Vec<Sample> {
             201,
         )
         .body(json!({"body": "hello"}), json!({"body": "hello again"})),
+        sample(
+            "POST",
+            "/projects/{key}/issues/{number}/question",
+            "/projects/ASK/issues/1/question",
+            200,
+        )
+        .body(
+            json!({"run": w.asking, "answer": "Blue"}),
+            json!({"run": w.asking, "answer": "Red"}),
+        ),
         // The body of an upload is the file; the JSON of the sample is stored as one.
         sample(
             "POST",
@@ -3532,7 +3582,8 @@ async fn every_write_tool_applies_a_repeated_request_id_once() {
             // its repeat.
             // `request_approval` is for a planning chat's run; asking twice
             // leaves one request.
-            if name != "attach_artifact" && name != "request_approval" {
+            // `ask_person` is a running run's too; `runner_api` covers it.
+            if !["attach_artifact", "request_approval", "ask_person"].contains(&name.as_str()) {
                 write_tools.insert(name);
             }
         } else {

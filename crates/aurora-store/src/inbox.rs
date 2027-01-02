@@ -8,7 +8,7 @@
 //! | Kind | Open while | Resolved by |
 //! |---|---|---|
 //! | `confirmation` | the card is ready for confirmation | Confirm, Send back, a person moving it to a completed column |
-//! | `needs_person` | a run ended `needs_person` and is still the card's newest run (also on a completed card) | a person's comment on the card after the run ended, a newer run (the inbox's Answer queues one, see [`crate::run_restart::answered`]); archiving or canceling the card |
+//! | `needs_person` | a run ended `needs_person` and is still the card's newest run (also on a completed card) | a person's comment on the card after the run ended, a newer run (an answer queues one, see [`crate::asked::answer_run`]), Dismiss on its question; archiving or canceling the card |
 //! | `needs_person` (uncommitted) | a successful run left files uncommitted in its working copy and is still the card's newest run (also on a completed card) | a person's comment on the card after the run ended, a newer run; archiving or canceling the card |
 //! | `coordinator_question` | the coordinator asked about a stopped card and the run it asked about is still the card's newest | a newer run, a person's comment or a person moving the card to another column after the question, Dismiss. It takes the place of that run's `run_failed` |
 //! | `coordinator_proposal` | a card the coordinator proposed is unanswered, in a backlog column with nobody doing it | Accept, Refuse, giving it a team, moving it on |
@@ -237,6 +237,26 @@ macro_rules! open_card {
     };
 }
 
+/// A run `r` of card `i` in column `c` that still waits for a person: the
+/// inbox's `needs_person` item and the card's open question (see
+/// [`crate::asked`]).
+macro_rules! unanswered_run {
+    () => {
+        "r.outcome = 'needs_person' AND r.question_id IS NULL AND r.dismissed IS NULL
+       AND i.archived = 0 AND c.state_type <> 'canceled'
+       AND NOT EXISTS (SELECT 1 FROM run n WHERE n.issue_id = r.issue_id AND n.id > r.id
+                       AND n.question_id IS NULL
+                       -- A second try that never started answers nothing.
+                       AND NOT (n.restart_of IS r.id AND n.status = 'canceled'
+                                AND n.started IS NULL))
+       AND NOT EXISTS (SELECT 1 FROM comment m JOIN user h ON h.id = m.author_id
+                       WHERE m.issue_id = r.issue_id AND m.deleted IS NULL
+                         AND h.kind = 'human' AND m.body NOT LIKE '[Aurora]%'
+                         AND m.created >= COALESCE(r.finished, r.created))"
+    };
+}
+pub(crate) use unanswered_run;
+
 /// Every open signal: kind, project key, subject, number, title, since, reason,
 /// blocks, run, firing. Each branch starts from an index on its own state.
 const SIGNALS: &str = concat!(
@@ -270,17 +290,9 @@ const SIGNALS: &str = concat!(
      JOIN project p ON p.id = i.project_id
      JOIN agent a ON a.id = r.agent_id
      JOIN user u ON u.id = a.user_id
-     WHERE r.outcome = 'needs_person' AND r.question_id IS NULL
-       AND i.archived = 0 AND c.state_type <> 'canceled'
-       AND NOT EXISTS (SELECT 1 FROM run n WHERE n.issue_id = r.issue_id AND n.id > r.id
-                       AND n.question_id IS NULL
-                       -- A second try that never started answers nothing.
-                       AND NOT (n.restart_of IS r.id AND n.status = 'canceled'
-                                AND n.started IS NULL))
-       AND NOT EXISTS (SELECT 1 FROM comment m JOIN user h ON h.id = m.author_id
-                       WHERE m.issue_id = r.issue_id AND m.deleted IS NULL
-                         AND h.kind = 'human' AND m.body NOT LIKE '[Aurora]%'
-                         AND m.created >= COALESCE(r.finished, r.created))
+     WHERE ",
+    unanswered_run!(),
+    "
      UNION ALL
      SELECT 'needs_person', p.key, 'card', i.number, i.title,
             COALESCE(r.finished, r.created),

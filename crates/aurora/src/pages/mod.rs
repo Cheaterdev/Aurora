@@ -47,6 +47,7 @@ mod plans_view;
 mod project_settings;
 mod project_settings_view;
 mod project_teams;
+mod question;
 mod review_threads;
 mod review_view;
 mod runs_view;

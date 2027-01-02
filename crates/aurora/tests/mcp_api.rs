@@ -312,6 +312,7 @@ async fn tools_list_describes_every_tool() {
         "archive_issue",
         "unarchive_issue",
         "add_comment",
+        "ask_person",
         "list_comments",
         "list_artifacts",
         "get_artifact",

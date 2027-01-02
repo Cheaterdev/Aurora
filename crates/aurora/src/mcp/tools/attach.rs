@@ -37,6 +37,13 @@ pub(super) fn current_run_id() -> Option<i64> {
     CURRENT_RUN.try_with(|run| run.run_id).ok()
 }
 
+/// The card of that run, as `KEY-n`.
+pub(super) fn current_run_card() -> Option<String> {
+    CURRENT_RUN
+        .try_with(|run| format!("{}-{}", run.project, run.issue_number))
+        .ok()
+}
+
 pub(super) const DESCRIPTION: &str = "Attach a file to the task of your current run as an artifact (a screenshot, a report, a build), or as the next revision when the task already has an artifact of that name. Give the file as `path` (inside your working copy, relative to it or absolute) or as `content_base64`. The run, your name and the commit of your working copy are recorded by the server; they cannot be set. Pass request_id so a retry attaches once.";
 
 pub(super) async fn attach_artifact(

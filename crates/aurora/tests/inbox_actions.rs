@@ -369,7 +369,7 @@ async fn a_failed_run_is_dismissed_from_the_inbox() {
     let to = s.act("card", 1, "dismiss_run", &[("run", &run)]).await;
     assert_eq!(to, "/inbox?done=run_dismissed");
     assert!(!s.page("/inbox").await.contains("the run of bot failed"));
-    assert!(s.page(&to).await.contains("dismissed a failed run on"));
+    assert!(s.page(&to).await.contains("dismissed a run on"));
     assert_eq!(
         s.count("SELECT COUNT(*) FROM event WHERE kind = 'run.dismissed'")
             .await,
@@ -451,6 +451,37 @@ async fn confirm_and_send_back_change_the_card_as_its_own_page_does() {
     assert!(body.contains("Recently done from the inbox"));
     assert!(body.contains("owner sent back"));
     assert!(body.contains("owner confirmed"));
+}
+
+#[tokio::test]
+async fn an_asked_question_is_answered_and_quoted_from_the_inbox() {
+    let s = Server::start().await;
+    s.store
+        .write(|tx| {
+            tx.execute(
+                "UPDATE run SET outcome_detail =
+                     '{\"question\":\"Which colour?\",\"suggestions\":[\"Blue\"]}'
+                 WHERE outcome = 'needs_person'",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let page = s.page("/inbox").await;
+    assert!(page.contains("Which colour?"), "{page}");
+    assert!(page.contains("name=\"text\" value=\"Blue\""), "{page}");
+    let to = s.act("card", 3, "answer", &[("text", "Blue")]).await;
+    assert_eq!(to, "/inbox?done=answered");
+    assert!(!s.waits("card", 3).await);
+    assert_eq!(s.count(QUEUED_AGAIN).await, 1);
+    assert_eq!(
+        s.text("SELECT body FROM comment ORDER BY id DESC LIMIT 1")
+            .await,
+        "> Which colour?
+
+Blue"
+    );
 }
 
 #[tokio::test]
