@@ -380,6 +380,12 @@ fn proposal(line: &str) -> Option<Wanted<'_>> {
     })
 }
 
+/// What a line Aurora reads as a proposal asks for, as it was written.
+pub(crate) fn proposal_line(line: &str) -> Option<&str> {
+    proposal(line)?;
+    Some(line.split_once(':')?.1.trim())
+}
+
 /// The card a summons answered on, and who answered.
 struct Asked<'a> {
     run_id: i64,

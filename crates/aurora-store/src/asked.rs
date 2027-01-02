@@ -6,8 +6,6 @@
 //! `needs_person` run, on the same terms as the inbox's item (see
 //! [`crate::inbox`]), so the two cannot differ.
 
-use std::borrow::Cow;
-
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -15,7 +13,7 @@ use serde_json::json;
 use crate::StoreError;
 use crate::auth::Principal;
 use crate::comments::{self, NewComment};
-use crate::outcome::{MAX_QUESTION_CHARS, Statement};
+use crate::outcome::MAX_QUESTION_CHARS;
 use crate::projects::{conflict, emit, get_project, invalid};
 use crate::run_restart;
 
@@ -229,57 +227,9 @@ pub fn reply(
     Ok(Replied { started })
 }
 
-/// An agent's text as it is shown: without the line Aurora reads as its
-/// question. The same words anywhere else stay. A text that is only that line
-/// shows the question itself.
-pub fn shown(text: &str) -> Cow<'_, str> {
-    let lines: Vec<&str> = text.split('\n').collect();
-    let last = lines
-        .iter()
-        .rposition(|line| !line.trim().is_empty() && Statement::in_line(line).is_none());
-    let Some(at) = last else {
-        return Cow::Borrowed(text);
-    };
-    let Some(question) = lines[at]
-        .trim()
-        .strip_prefix(MARKER)
-        .map(str::trim)
-        .filter(|question| !question.is_empty())
-    else {
-        return Cow::Borrowed(text);
-    };
-    let mut kept = lines.clone();
-    kept.remove(at);
-    let kept = kept.join("\n");
-    let kept = kept.trim_end();
-    if kept.trim().is_empty() {
-        Cow::Owned(question.to_string())
-    } else {
-        Cow::Owned(kept.to_string())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_line_read_as_a_question_is_not_shown_and_a_quoted_one_stays() {
-        assert_eq!(shown("Done.\nNEEDS_PERSON: A or B?\n"), "Done.");
-        assert_eq!(
-            shown("Done.\nNEEDS_PERSON: A?\nNOT_FINISHED: no choice"),
-            "Done.\nNOT_FINISHED: no choice"
-        );
-        assert_eq!(shown("NEEDS_PERSON: A or B?"), "A or B?");
-        for kept in [
-            "end with `NEEDS_PERSON: <sentence>`",
-            "NEEDS_PERSON: x\nNot needed.",
-            "NEEDS_PERSON:",
-            "",
-        ] {
-            assert_eq!(shown(kept), kept);
-        }
-    }
 
     #[test]
     fn a_quoted_question_mentions_nobody() {

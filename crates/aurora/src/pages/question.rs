@@ -1,11 +1,12 @@
 //! A team's open question on its card, and how the text of a comment is shown:
-//! without the line Aurora read as a question, and with the question an answer
+//! without the lines Aurora read as marks, and with the question an answer
 //! quotes set apart.
 
 use std::borrow::Cow;
 
-use aurora_store::asked::{self, Open};
+use aurora_store::asked::Open;
 use aurora_store::comments::Comment;
+use aurora_store::marks::{self, Badge, Shown};
 use maud::{Markup, html};
 
 use super::{listing, shell};
@@ -60,16 +61,19 @@ pub(super) fn block(open: Option<&Open>) -> Markup {
     }
 }
 
-/// A comment's body as shown: the quoted lines it starts with, if any, and the
-/// rest.
-pub(super) fn parts(comment: &Comment) -> (Option<String>, Cow<'_, str>) {
-    let text = if comment.author.kind == "human" {
-        Cow::Borrowed(comment.body.as_str())
+/// A comment's body as shown: the quoted lines it starts with, if any, the
+/// rest, and what its hidden marks say.
+pub(super) fn parts(comment: &Comment) -> (Option<String>, Cow<'_, str>, Vec<Badge>) {
+    let Shown { text, badges } = if comment.author.kind == "human" {
+        Shown {
+            text: Cow::Borrowed(comment.body.as_str()),
+            badges: Vec::new(),
+        }
     } else {
-        asked::shown(&comment.body)
+        marks::in_message(&comment.body)
     };
     if !text.starts_with("> ") {
-        return (None, text);
+        return (None, text, badges);
     }
     let mut quote = Vec::new();
     let mut lines = text.split('\n').peekable();
@@ -77,7 +81,7 @@ pub(super) fn parts(comment: &Comment) -> (Option<String>, Cow<'_, str>) {
         quote.push(line.trim_start_matches('>').trim());
     }
     let rest = lines.collect::<Vec<_>>().join("\n").trim().to_string();
-    (Some(quote.join("\n")), Cow::Owned(rest))
+    (Some(quote.join("\n")), Cow::Owned(rest), badges)
 }
 
 #[cfg(test)]

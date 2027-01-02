@@ -301,13 +301,14 @@ fn latest(comments: &[Comment], teams: &Teams) -> Markup {
                         (author_mark(teams, &comment.author))
                         div {
                             strong { (comment.author.name) } " " (when_tag(comment.created))
-                            @let (quote, text) = question::parts(comment);
+                            @let (quote, text, badges) = question::parts(comment);
                             @if let Some(quote) = quote { blockquote.comment-quote { (quote) } }
                             p {
                                 @for (is_mention, piece) in body_pieces(comment, &text) {
                                     @if is_mention { span.mention { (piece) } } @else { (piece) }
                                 }
                             }
+                            (crate::markdown::badges(&badges))
                         }
                     }
                     div {

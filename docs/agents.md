@@ -584,8 +584,15 @@ Either way the card shows one open question, the same one as the inbox item: the
 text, the suggestions as buttons, a field for another answer and Dismiss. An
 answer stays as a comment with the question quoted above it and starts the team
 again. The block shows the card's newest run only, so a later run that asks
-nothing removes it. The `NEEDS_PERSON` line is left out where an agent's
-comment or chat message is shown; the stored text keeps it.
+nothing removes it.
+
+**Marks are not shown as text.** Where an agent's comment, chat message or run
+session is shown, the lines Aurora reads as marks are left out:
+`NEEDS_PERSON:`, `FINISHED`, `NOT_FINISHED:`, `PLAN_OK`, `NEEDS_REPLAN:` and
+`ITEM <n>: DONE|FAILED`, and in a run session also `PROPOSE…:`. All but the
+question leave a small badge with what they said. A line is left out only where
+it would be read, so the same words inside other text stay. The stored text and
+transcript keep every line, and the API returns them unchanged.
 
 **Refused actions.** The `permission_denials` list of a Claude `stream-json`
 result line is recorded as tool and short target (a command's program, a file's

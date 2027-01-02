@@ -471,7 +471,7 @@
       // The agent's turn has begun: its first item carries the avatar.
       turn: false,
       failed: [],
-      lastSaid: '',
+      lastSaid: null,
       working: null,
       count: 0,
       lastAnnounce: 0,
@@ -546,6 +546,12 @@
       put(entry);
     }
 
+    // Markup the server rendered and escaped, parsed inert.
+    function addMarkup(target, html) {
+      var parsed = new DOMParser().parseFromString(html, 'text/html');
+      while (parsed.body.firstChild) { target.appendChild(document.adoptNode(parsed.body.firstChild)); }
+    }
+
     function addAgent(data) {
       var entry = plainItem('agent', false);
       var body = message(entry, 'start', 'ghost');
@@ -559,11 +565,12 @@
         return;
       }
       var md = make('div', 'markdown');
-      var parsed = new DOMParser().parseFromString(data.html, 'text/html');
-      while (parsed.body.firstChild) { md.appendChild(document.adoptNode(parsed.body.firstChild)); }
+      addMarkup(md, data.html);
       wrapMarkdownCode(md);
       body.appendChild(md);
-      st.lastSaid = md.textContent;
+      // The badges of hidden marks are not part of what was said.
+      var badges = md.querySelector('.answer-marks');
+      st.lastSaid = badges ? md.textContent.replace(badges.textContent, '') : md.textContent;
       if (md.textContent.length > LONG_CHARS) {
         md.classList.add('clamped');
         var all = make('button', 'btn', 'Show all');
@@ -947,13 +954,16 @@
       box.appendChild(head);
       // The last thing the agent said is usually the final answer: not twice.
       var bare = function (s) { return String(s).replace(/[^\p{L}\p{N}]+/gu, ''); };
-      var same = data.text && bare(data.text) === bare(st.lastSaid);
+      var same = st.lastSaid !== null && bare(data.text) === bare(st.lastSaid);
       if (data.text && !same) {
         var part = traceLine({ glyph: 'note', title: 'Final answer', collapsible: true });
         part.detail.appendChild(prose(data.text));
         var tr = slot(make('div', 'trace'), 'trace');
         tr.appendChild(part.root);
         box.appendChild(tr);
+      }
+      if (data.marks && !same) {
+        addMarkup(box, data.marks);
       }
       entry.li.appendChild(box);
       put(entry);

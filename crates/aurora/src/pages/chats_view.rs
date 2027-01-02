@@ -109,6 +109,15 @@ pub(super) fn new_dialog(card: &CardChats) -> Markup {
     }
 }
 
+/// The team's words, its marks shown as badges.
+fn said(body: &str) -> Markup {
+    let shown = aurora_store::marks::in_message(body);
+    html! {
+        (markdown::render(&shown.text))
+        (markdown::badges(&shown.badges))
+    }
+}
+
 fn message(message: &Message) -> Markup {
     let mine = !message.from_team;
     html! {
@@ -118,7 +127,7 @@ fn message(message: &Message) -> Markup {
                     data-align=[mine.then_some("end")] {
                     div data-slot="bubble-content" {
                         @if mine { p.chat-said { (message.body) } }
-                        @else { (markdown::render(&aurora_store::asked::shown(&message.body))) }
+                        @else { (said(&message.body)) }
                         @if message.comment_id.is_some() {
                             p.meta { "Posted to the card\u{2019}s comments" }
                         }

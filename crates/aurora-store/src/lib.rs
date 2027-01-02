@@ -70,6 +70,7 @@ pub mod invariants;
 pub mod issues;
 pub mod links;
 mod location;
+pub mod marks;
 mod migrations;
 pub mod move_rules;
 pub mod notes;

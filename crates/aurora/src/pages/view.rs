@@ -2612,13 +2612,14 @@ fn comment_item(
             @if deleted {
                 p.comment-deleted { "This comment was deleted." }
             } @else {
-                @let (quote, text) = super::question::parts(comment);
+                @let (quote, text, badges) = super::question::parts(comment);
                 @if let Some(quote) = quote { blockquote.comment-quote { (quote) } }
                 p.comment-text {
                     @for (is_mention, piece) in body_pieces(comment, &text) {
                         @if is_mention { span.mention { (piece) } } @else { (piece) }
                     }
                 }
+                (markdown::badges(&badges))
                 div.comment-actions {
                     @if top_level {
                         button.btn data-variant="ghost" data-size="xs" type="button" data-action="show-reply" {

@@ -18,6 +18,8 @@
 
 use std::path::Path;
 
+use aurora_store::marks::{self, Shown};
+use maud::html;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
@@ -106,6 +108,9 @@ pub enum Item {
         outcome: String,
         facts: Vec<(&'static str, String)>,
         text: String,
+        /// Badges for the marks left out of `text`, as markup.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        marks: Option<String>,
     },
     Denial {
         tool: String,
@@ -256,18 +261,76 @@ fn summary_of(value: &Value) -> String {
     }
 }
 
-fn agent(text: &str) -> Item {
-    if text.len() > MAX_MARKDOWN {
+fn agent(said: &str) -> Item {
+    let Shown { text, badges } = marks::in_run(said);
+    let badges = markdown::badges(&badges).into_string();
+    // Too long to render, and with no marks to add to it.
+    if text.len() > MAX_MARKDOWN && badges.is_empty() {
         Item::Agent {
             html: None,
-            text: Some(text.to_string()),
+            text: Some(text.into_owned()),
         }
     } else {
+        let html = if text.len() > MAX_MARKDOWN {
+            html! { pre { (text) } }
+        } else {
+            markdown::render(&text)
+        };
         Item::Agent {
-            html: Some(markdown::render(text).into_string()),
+            html: Some(html.into_string() + &badges),
             text: None,
         }
     }
+}
+
+/// An agent whose output is plain text ends it with the same marks: the last
+/// lines of standard output are shown like its words.
+fn clean_plain_end(items: &mut Vec<Item>) {
+    let mut at: Vec<usize> = items
+        .iter()
+        .enumerate()
+        .rev()
+        .filter(|(_, item)| {
+            !matches!(
+                item,
+                Item::Plain {
+                    stream: "e" | "x",
+                    ..
+                }
+            )
+        })
+        .map_while(|(at, item)| matches!(item, Item::Plain { stream: "o", .. }).then_some(at))
+        .collect();
+    at.reverse();
+    let lines: Vec<&str> = at
+        .iter()
+        .filter_map(|at| match &items[*at] {
+            Item::Plain { text, .. } => Some(text.trim_end_matches('\n')),
+            _ => None,
+        })
+        .collect();
+    let said = lines.join("\n");
+    let Shown { text, badges } = marks::in_run(&said);
+    if text == said {
+        return;
+    }
+    let mut shown = Vec::new();
+    if !text.is_empty() {
+        shown.push(plain("o", &text));
+    }
+    if !badges.is_empty() {
+        shown.push(Item::Agent {
+            html: Some(markdown::badges(&badges).into_string()),
+            text: None,
+        });
+    }
+    let Some(&first) = at.first() else {
+        return;
+    };
+    for at in at.into_iter().rev() {
+        items.remove(at);
+    }
+    items.splice(first..first, shown);
 }
 
 /// The first text a line of an unknown kind holds, whatever it is called.
@@ -616,11 +679,14 @@ fn finished(object: &Map<String, Value>, line: &str) -> Vec<Item> {
     {
         facts.push(("Cost", format!("${cost:.4}")));
     }
+    let said = marks::in_run(string(object, "result"));
+    let badges = markdown::badges(&said.badges).into_string();
     let mut items = vec![Item::Final {
         ok,
         outcome,
         facts,
-        text: string(object, "result").to_string(),
+        text: said.text.into_owned(),
+        marks: Some(badges).filter(|badges| !badges.is_empty()),
     }];
     if let Some(denials) = object.get("permission_denials").and_then(Value::as_array) {
         items.extend(denials.iter().map(|denial| {
@@ -847,6 +913,9 @@ pub fn read(
         }
     }
     annotate(&mut items);
+    if complete && at_end {
+        clean_plain_end(&mut items);
+    }
     let truncated = entries
         .iter()
         .any(|e| e.is_marker() && e.d.starts_with("transcript truncated"));
@@ -970,6 +1039,7 @@ mod tests {
                         ("Cost", "$0.5000".into()),
                     ],
                     text: "Done".into(),
+                    marks: None,
                 },
                 Item::Denial {
                     tool: "Bash".into(),
@@ -1523,5 +1593,43 @@ mod tests {
         );
         assert!(matches!(&items[2], Item::Result { summary: Some(s), .. } if s == "2 matches"));
         assert!(matches!(&items[3], Item::Result { summary: None, .. }));
+    }
+
+    #[test]
+    fn marks_are_badges_in_the_words_and_the_result_of_a_run() {
+        let said =
+            one(r#"{"type":"assistant","message":{"content":"Done.\nNOT_FINISHED: no disk"}}"#);
+        let Item::Agent {
+            html: Some(html), ..
+        } = said
+        else {
+            panic!("{said:?}");
+        };
+        assert!(!html.contains("NOT_FINISHED"), "{html}");
+        assert!(html.contains(">Not finished</span>no disk"), "{html}");
+        let end = one(r#"{"type":"result","result":"Done.\nFINISHED"}"#);
+        assert!(
+            matches!(&end, Item::Final { text, marks: Some(marks), .. }
+                if text == "Done." && marks.contains("Finished")),
+            "{end:?}"
+        );
+    }
+
+    #[test]
+    fn marks_that_end_plain_output_are_badges() {
+        let mut items = vec![
+            plain("o", "end with FINISHED"),
+            plain("o", "Done."),
+            plain("o", "FINISHED"),
+            plain("x", "exit 0"),
+        ];
+        clean_plain_end(&mut items);
+        assert_eq!(items[0], plain("o", "end with FINISHED\nDone."));
+        assert!(
+            matches!(&items[1], Item::Agent { html: Some(html), .. } if html.contains("Finished")),
+            "{items:?}"
+        );
+        assert_eq!(items[2], plain("x", "exit 0"));
+        assert_eq!(items.len(), 3);
     }
 }

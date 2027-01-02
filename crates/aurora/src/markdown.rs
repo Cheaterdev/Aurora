@@ -25,7 +25,8 @@
 //! `PreEscaped` from user-controlled text, and only from this function's
 //! output.** Everything else must go through maud's normal escaping.
 
-use maud::{Markup, PreEscaped};
+use aurora_store::marks::Badge;
+use maud::{Markup, PreEscaped, html};
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd};
 
 /// Escapes text for element content and for double-quoted attribute values.
@@ -367,6 +368,30 @@ pub fn render(markdown: &str) -> Markup {
     }
     // Safe: see the module documentation; this is the only PreEscaped of user text.
     PreEscaped(writer.out)
+}
+
+/// What the marks left out of an agent's text said; nothing when there is none.
+pub fn badges(badges: &[Badge]) -> Markup {
+    html! {
+        @if !badges.is_empty() {
+            div.answer-marks {
+                @for badge in badges {
+                    div.answer-mark {
+                        span.badge data-variant=(badge_variant(badge)) { (badge.label()) }
+                        (badge.note())
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn badge_variant(badge: &Badge) -> &'static str {
+    match badge {
+        Badge::NotFinished(_) | Badge::NeedsReplan(_) => "destructive",
+        Badge::Item(mark) if mark.failed => "destructive",
+        _ => "secondary",
+    }
 }
 
 #[cfg(test)]
